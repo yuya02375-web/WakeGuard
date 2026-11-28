@@ -5,8 +5,9 @@
     equipment: "body",
     level: "beginner",
     goal: "habit",
-    days: 3,
+    days: 2,
     minutes: 20,
+    manualDays: false,
   });
 
   const labels = Object.freeze({
@@ -74,23 +75,15 @@
       ["膝をマシンの回転軸に合わせる。", "胴体を安定させ、戻す動作もゆっくり行う。"], true),
   });
 
-  const schedules = {
-    body: [
-      ["squat", "pushup", "crunch", "proneY", "bridge"],
-      ["reverseLunge", "kneePushup", "birdDog", "proneY", "bridge"],
-      ["bridge", "pushup", "plank", "proneY", "squat"],
-    ],
-    dumbbell: [
-      ["dumbbellSquat", "floorPress", "dumbbellRow", "plank", "dumbbellHinge"],
-      ["dumbbellHinge", "dumbbellRow", "floorPress", "birdDog", "reverseLunge"],
-      ["dumbbellSquat", "dumbbellRow", "floorPress", "crunch", "bridge"],
-    ],
-    gym: [
-      ["legPress", "chestPress", "latPulldown", "crunch", "legCurl"],
-      ["legCurl", "latPulldown", "chestPress", "birdDog", "legPress"],
-      ["legPress", "latPulldown", "chestPress", "plank", "legCurl"],
-    ],
+  const movements = {
+    knee: { label: "脚", ids: ["squat", "reverseLunge", "dumbbellSquat", "legPress"] },
+    push: { label: "胸・腕", ids: ["kneePushup", "pushup", "floorPress", "chestPress"] },
+    pull: { label: "背中", ids: ["proneY", "dumbbellRow", "latPulldown"] },
+    hip: { label: "お尻・もも裏", ids: ["bridge", "dumbbellHinge", "legCurl"] },
+    core: { label: "体幹", ids: ["birdDog", "crunch", "plank"] },
   };
+  const movementFor = Object.fromEntries(Object.values(movements).flatMap(group =>
+    group.ids.map(id => [id, group])));
 
   function oneOf(values, value, fallback) {
     return Object.hasOwn(values, value) ? value : fallback;
@@ -99,13 +92,13 @@
   function profile(values = {}) {
     values = values || {};
     const goal = oneOf(labels.goal, values.goal, defaults.goal);
-    const recommendedDays = { strength: 3, habit: 3, endurance: 4 };
     return {
       equipment: oneOf(labels.equipment, values.equipment, defaults.equipment),
       level: oneOf(labels.level, values.level, defaults.level),
       goal,
-      days: [2, 3, 4, 5].includes(Number(values.days)) ? Number(values.days) : recommendedDays[goal],
-      minutes: [10, 20, 30, 45].includes(Number(values.minutes)) ? Number(values.minutes) : defaults.minutes,
+      days: [2, 3, 4, 5].includes(Number(values.days)) ? Number(values.days) : defaults.days,
+      minutes: [5, 10, 20, 30, 45].includes(Number(values.minutes)) ? Number(values.minutes) : defaults.minutes,
+      manualDays: values.manualDays === true,
     };
   }
 
@@ -115,12 +108,31 @@
       (equipment === "gym" && item.equipment === "dumbbell"));
   }
 
+  function alternatives(id, equipment) {
+    if (!Object.hasOwn(movementFor, id)) return [];
+    const settings = typeof equipment === "string" ? { equipment } : equipment;
+    const allowed = new Set(available(settings).map(item => item.id));
+    return movementFor[id].ids.filter(option => option !== id && allowed.has(option))
+      .map(option => catalog[option]);
+  }
+
+  function isDateKey(value) {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const day = new Date(`${value}T12:00:00`);
+    return !Number.isNaN(day.getTime()) && day.getFullYear() === Number(value.slice(0, 4)) &&
+      day.getMonth() + 1 === Number(value.slice(5, 7)) && day.getDate() === Number(value.slice(8));
+  }
+
   function localDate(date = new Date()) {
-    if (typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
+    if (typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)) return isDateKey(date) ? date : "";
     const value = new Date(date);
     if (Number.isNaN(value.getTime())) return "";
     return [value.getFullYear(), value.getMonth() + 1, value.getDate()]
       .map(part => String(part).padStart(2, "0")).join("-");
+  }
+
+  function activityDay(entry) {
+    return isDateKey(entry?.activityDay) ? entry.activityDay : entry?.date ? localDate(entry.date) : "";
   }
 
   function dateAtOffset(date, offset) {
@@ -135,122 +147,232 @@
   }
 
   function setValue(set, exercise) {
-    return positiveNumber(exercise.unit === "sec" ? set.seconds : set.reps);
+    return positiveNumber(exercise.unit === "sec" ? set?.seconds : set?.reps);
   }
 
   function setsFor(workout, id) {
-    return (workout.items || []).filter(item => item.id === id)
+    return (workout.items || []).filter(item => item?.id === id)
       .flatMap(item => Array.isArray(item.sets) ? item.sets.filter(Boolean) : []);
   }
 
-  function latestPerformance(workouts, exercise) {
-    const recent = workouts.find(workout => setsFor(workout, exercise.id).some(set => setValue(set, exercise)));
-    if (!recent) return null;
-    const savedSets = setsFor(recent, exercise.id).filter(set => setValue(set, exercise) > 0);
-    const representative = savedSets.reduce((leading, set) => {
-      const weight = positiveNumber(set.weight);
-      const bestWeight = positiveNumber(leading.weight);
-      if (weight !== bestWeight) return weight > bestWeight ? set : leading;
-      return setValue(set, exercise) < setValue(leading, exercise) ? set : leading;
+  function latestFirst(workouts, day = "9999-12-31") {
+    return workouts.filter(workout => {
+      const recordedDay = activityDay(workout);
+      return recordedDay && recordedDay <= day;
+    }).sort((left, right) => {
+      const leftTime = new Date(left.date || activityDay(left)).getTime();
+      const rightTime = new Date(right.date || activityDay(right)).getTime();
+      return rightTime - leftTime || activityDay(right).localeCompare(activityDay(left));
     });
+  }
+
+  function setWeight(exercise, set) {
+    return exercise.load ? round(positiveNumber(set?.weight), 3) : 0;
+  }
+
+  function comparableSession(workout, exercise, weight) {
+    const items = (workout.items || []).filter(item => item?.id === exercise.id);
+    const valuesAtWeight = item => (item.sets || []).filter(set => setWeight(exercise, set) === weight)
+      .map(set => setValue(set, exercise)).filter(Boolean);
+    const values = items.flatMap(valuesAtWeight);
+    if (!values.length) return null;
+
+    const plannedItem = items.find(item => {
+      const planned = item.planned;
+      return Number.isSafeInteger(planned?.sets) && planned.sets > 0 &&
+        Number.isSafeInteger(planned.target) && planned.target > 0 &&
+        setWeight(exercise, planned) === weight && valuesAtWeight(item).length > 0;
+    });
+    const planned = plannedItem?.planned;
+    const completed = plannedItem ? valuesAtWeight(plannedItem).slice(0, planned.sets) : values;
     return {
-      value: setValue(representative, exercise),
-      weight: positiveNumber(representative.weight),
-      effort: recent.effort,
-      readiness: recent.readiness,
+      workout, planned, minimum: Math.min(...completed), maximum: Math.max(...values),
+      hitsTarget: Boolean(planned && completed.length === planned.sets && completed.every(value => value >= planned.target)),
     };
   }
 
-  function targetFor(item, settings, readiness, previous) {
-    const step = item.unit === "sec" ? 5 : 1;
-    const level = { beginner: 0, regular: 2, advanced: 4 }[settings.level];
-    const goal = settings.goal === "endurance" ? 2 : 0;
-    const starter = item.base + level * step + goal * step;
-    const completed = previous?.value || starter;
-    let target = Math.min(completed, starter);
+  function performance(id, workouts = [], weight = 0) {
+    if (!Object.hasOwn(catalog, id)) return { latest: null, best: null };
+    const exercise = catalog[id];
+    const chosenWeight = setWeight(exercise, { weight });
+    const sessions = latestFirst(workouts).map(workout => comparableSession(workout, exercise, chosenWeight))
+      .filter(Boolean);
+    return {
+      latest: sessions[0]?.maximum ?? null,
+      best: sessions.length ? Math.max(...sessions.map(session => session.maximum)) : null,
+    };
+  }
 
-    if (readiness !== "light" && previous) {
-      target = completed;
-      if (previous.readiness === "light") target = Math.min(starter, completed + step);
-      else if (previous.effort === "easy" || previous.effort === "light" || readiness === "strong") target += step;
-      if (previous.effort === "hard" || previous.effort === "heavy") target = completed - step;
+  function boundedTarget(exercise, value) {
+    const minimum = exercise.unit === "sec" ? 5 : 1;
+    const maximum = exercise.unit === "sec" ? 90 : 24;
+    return Math.max(minimum, Math.min(maximum, Math.floor(value)));
+  }
+
+  function exerciseTarget(id, values, readiness = "normal", workouts = [], options = {}) {
+    if (!Object.hasOwn(catalog, id)) return null;
+    const exercise = catalog[id];
+    const settings = profile(values);
+    const history = latestFirst(workouts, localDate(options.now));
+    const previous = history.flatMap(workout => setsFor(workout, id).slice().reverse())
+      .find(set => setValue(set, exercise));
+    const weight = setWeight(exercise, options.weight === undefined ? previous : { weight: options.weight });
+    const sessions = history.map(workout => comparableSession(workout, exercise, weight)).filter(Boolean);
+    const [latest, earlier] = sessions;
+    const reference = sessions.find(session => session.workout.readiness !== "light") ?? latest;
+    const step = exercise.unit === "sec" ? 5 : 1;
+    const levelBonus = { beginner: 0, regular: 2, advanced: 4 }[settings.level];
+    const enduranceBonus = settings.goal === "endurance" ? 2 : 0;
+    const initial = exercise.base + (levelBonus + enduranceBonus) * step;
+    let target = reference ? Math.min(reference.planned?.target ?? Infinity, reference.minimum) : initial;
+    let reason = reference ? "同じ条件での実績をもとに設定しました。" : "経験と目的に合わせた最初の目安です。";
+
+    if (["hard", "heavy"].includes(latest?.workout.effort)) {
+      target = Math.min(target, latest.minimum, latest.planned?.target ?? Infinity) - step;
+      reason = "前回はきつかったので、目安を一段軽くしました。";
+    } else if (readiness !== "light" && latest?.hitsTarget && earlier?.hitsTarget &&
+      latest.workout.effort === "easy" && earlier.workout.effort === "easy" &&
+      latest.workout.readiness !== "light" && earlier.workout.readiness !== "light" &&
+      latest.planned.sets === earlier.planned.sets && latest.planned.target === earlier.planned.target) {
+      target = latest.planned.target + step;
+      reason = target === boundedTarget(exercise, target) ? "同じ条件で2回余裕をもって達成できたので、目安を一段上げました。"
+        : "目安の上限に達したので、今のペースを維持します。";
     }
-    if (readiness === "light") target *= 0.75;
+    if (readiness === "light") {
+      target *= 0.75;
+      reason = "今日は軽めの目安にしました。";
+    }
+    return { target: boundedTarget(exercise, target), weight, reason };
+  }
 
-    const lowerLimit = item.unit === "sec" ? 5 : 1;
-    const upperLimit = item.unit === "sec" ? 90 : 24;
-    return Math.max(lowerLimit, Math.min(upperLimit, Math.round(target / step) * step));
+  function estimatedSeconds(items, rest) {
+    const workingSeconds = items.reduce((total, item) => {
+      const exercise = catalog[item.id];
+      const secondsPerUnit = exercise.unit === "sec" ? 1 : item.id === "dumbbellRow" ? 8 : 4;
+      return total + item.target * secondsPerUnit * item.sets;
+    }, 0);
+    const sets = items.reduce((total, item) => total + item.sets, 0);
+    return 30 + items.length * 20 + workingSeconds + Math.max(0, sets - 1) * rest;
+  }
+
+  function planCandidates(settings, history, useBodyweight) {
+    const equipment = useBodyweight ? "body" : settings.equipment;
+    const allowed = new Set(available({ equipment }).map(item => item.id));
+    const latestUse = new Map();
+    for (const workout of history) for (const item of workout.items || []) {
+      if (!Object.hasOwn(catalog, item?.id) || !item.sets?.some(set => setValue(set, catalog[item.id]))) continue;
+      const group = movementFor[item.id];
+      const day = activityDay(workout);
+      if (day > (latestUse.get(group) ?? "")) latestUse.set(group, day);
+    }
+    return Object.values(movements)
+      .sort((a, b) => (latestUse.get(a) ?? "").localeCompare(latestUse.get(b) ?? ""))
+      .map(group => {
+        const possible = group.ids.filter(id => allowed.has(id));
+        const equivalentEquipment = possible.filter(id => catalog[id].equipment === equipment);
+        const options = equivalentEquipment.length ? equivalentEquipment : possible;
+        const familiar = history.flatMap(workout => workout.items || [])
+          .find(item => options.includes(item?.id) && item.sets?.some(set => setValue(set, catalog[item.id])));
+        if (familiar) return familiar.id;
+        if (!useBodyweight && settings.level !== "beginner") {
+          if (group === movements.push && options.includes("pushup")) return "pushup";
+          if (group === movements.core) return "plank";
+        }
+        return options[0];
+      });
+  }
+
+  function shortenToFit(items, budget, rest) {
+    while (estimatedSeconds(items, rest) > budget) {
+      const reduce = items.reduce((highest, item) => {
+        const step = catalog[item.id].unit === "sec" ? 5 : 1;
+        return item.target > step && (!highest || item.target > highest.target) ? item : highest;
+      }, null);
+      if (!reduce) break;
+      const exercise = catalog[reduce.id];
+      const step = exercise.unit === "sec" ? 5 : 1;
+      reduce.target = boundedTarget(exercise, reduce.target - step);
+    }
   }
 
   function plan(values, readiness = "normal", workouts = [], now = new Date()) {
     const settings = profile(values);
-    let intensity = oneOf(labels.readiness, readiness, "normal");
-    const today = localDate(now);
-    const history = workouts.filter(workout => {
-      const date = localDate(workout.date);
-      return date && date <= today;
-    }).sort((a, b) => new Date(b.date) - new Date(a.date));
-    const rotation = schedules[settings.equipment];
-    const trainingDates = new Set(history.map(workout => localDate(workout.date)).filter(Boolean));
+    const history = latestFirst(workouts, localDate(now));
     const loadedDates = new Set(history.filter(workout => workout.readiness !== "light")
-      .map(workout => localDate(workout.date)));
-    const needsRecovery = loadedDates.has(dateAtOffset(now, -1)) && loadedDates.has(dateAtOffset(now, -2)) &&
-      !trainingDates.has(today);
-    if (needsRecovery) intensity = "light";
+      .map(activityDay));
+    const needsRecovery = loadedDates.has(dateAtOffset(now, -1)) && loadedDates.has(dateAtOffset(now, -2));
+    const intensity = needsRecovery ? "light" : oneOf(labels.readiness, readiness, "normal");
     const isRecovery = intensity === "light";
-    const minutes = isRecovery ? Math.min(20, settings.minutes) : settings.minutes;
-    const count = { 10: 3, 20: 4, 30: 4, 45: 5 }[minutes];
-    const ids = needsRecovery ? ["bridge", "birdDog", "proneY"] : rotation[trainingDates.size % rotation.length];
-    const items = ids.slice(0, count).map(id => {
-      const item = catalog[id];
-      const previous = latestPerformance(history, item);
-      const sets = isRecovery || minutes === 10 ? 1 : minutes === 20 ? 2 : 3;
-      return {
-        id,
-        sets,
-        target: targetFor(item, settings, intensity, previous),
-        weight: item.load && !isRecovery ? (previous?.weight || 0) : 0,
-      };
+    const budgetMinutes = isRecovery ? Math.min(20, settings.minutes) : settings.minutes;
+    const rest = budgetMinutes === 5 || isRecovery ? 45 : settings.goal === "strength" ? 90 : 60;
+    const budget = budgetMinutes * 60;
+    const maxMovements = { 5: 2, 10: 3, 20: 4, 30: 4, 45: 5 }[budgetMinutes];
+    const maxSets = isRecovery ? 1 : { 5: 1, 10: 2, 20: 2, 30: 3, 45: 4 }[budgetMinutes];
+    const ids = planCandidates(settings, history, isRecovery);
+    const choices = ids.slice(0, maxMovements).map(id => {
+      const { target, weight } = exerciseTarget(id, settings, intensity, history, { now });
+      return { id, sets: 1, target, weight };
     });
+    const items = choices.slice(0, 2);
+    shortenToFit(items, budget, rest);
+    for (const item of choices.slice(2)) {
+      if (estimatedSeconds([...items, item], rest) <= budget) items.push(item);
+    }
+    for (let round = 2; round <= maxSets; round += 1) for (const item of items) {
+      item.sets += 1;
+      if (estimatedSeconds(items, rest) > budget) item.sets -= 1;
+    }
 
-    const title = needsRecovery ? "回復メニュー" : isRecovery ? "軽めの全身トレーニング" : "全身トレーニング";
-    const first = catalog[items[0].id];
-    const firstTarget = `${items[0].target}${first.unit === "sec" ? "秒" : "回"}`;
-    const reason = needsRecovery ? "筋トレが2日続いたので、今日は回復を優先します。" :
-      isRecovery ? "各種目を軽めに1セットずつ。" :
-      history.length ? "前回の記録をもとに目標を調整しました。" : "脚・上半身・体幹を順に動かします。";
-    const description = `${reason}まずは${first.name}を${firstTarget}。`;
-
+    const title = budgetMinutes === 5 ? "5分メニュー" : isRecovery ? "軽めの全身トレーニング" : "全身トレーニング";
+    const reason = needsRecovery ? "筋トレが2日続いたので、今日は自重で軽めに動きます。" :
+      isRecovery ? "各種目を軽めに1セットずつ、無理なく進めます。" :
+      history.length ? `記録をもとに、最近の出番が少ない${movementFor[items[0].id].label}から始めます。` :
+      "使える器具と経験に合わせて、始めやすい種目を組みました。";
+    const estimate = estimatedSeconds(items, rest);
     return {
-      title,
-      description,
-      readiness: intensity,
-      minutes,
-      rest: isRecovery ? 45 : settings.goal === "strength" ? 90 : 60,
-      isRecovery,
-      items,
+      title, reason, description: reason, readiness: intensity, equipment: isRecovery ? "body" : settings.equipment,
+      minutes: Math.ceil(estimate / 60), timeBudgetMinutes: budgetMinutes, estimatedSeconds: estimate,
+      rest, isRecovery, items,
     };
   }
 
+  function mondayOf(value) {
+    const date = new Date(`${localDate(value)}T12:00:00`);
+    return dateAtOffset(value, -((date.getDay() + 6) % 7));
+  }
+
+  function weeklyTarget(values, workouts = [], runs = [], now = new Date()) {
+    const settings = profile(values);
+    if (settings.manualDays) return settings.days;
+
+    const monday = mondayOf(now);
+    const earliest = dateAtOffset(monday, -14);
+    const oldestWeekEnd = dateAtOffset(monday, -8);
+    const recordedDays = [...workouts, ...runs].map(activityDay).filter(Boolean);
+    if (!recordedDays.some(day => day <= oldestWeekEnd)) return defaults.days;
+    const previousDays = new Set(recordedDays.filter(day => day >= earliest && day < monday));
+    return Math.max(2, Math.min(4, Math.round(previousDays.size / 2)));
+  }
+
   function week(workouts = [], runs = [], now = new Date()) {
-    const date = new Date(`${localDate(now)}T12:00:00`);
-    const monday = -((date.getDay() + 6) % 7);
+    const monday = mondayOf(now);
+    const today = localDate(now);
     const sessions = Array.from({ length: 7 }, (_, day) => ({
-      date: dateAtOffset(now, monday + day),
+      date: dateAtOffset(monday, day),
       count: 0,
       minutes: 0,
       distance: 0,
     }));
-    const daily = new Map(sessions.map(session => [session.date, session]));
+    const daily = new Map(sessions.filter(session => session.date <= today).map(session => [session.date, session]));
     for (const workout of workouts) {
-      const session = daily.get(localDate(workout.date));
+      const session = daily.get(activityDay(workout));
       if (session) {
         session.count += 1;
         session.minutes += positiveNumber(workout.duration) / 60;
       }
     }
     for (const run of runs) {
-      const session = daily.get(localDate(run.date));
+      const session = daily.get(activityDay(run));
       if (session) {
         session.count += 1;
         session.minutes += positiveNumber(run.duration) / 60;
@@ -281,7 +403,7 @@
           if (!set) continue;
           const value = setValue(set, movement);
           if (!value) continue;
-          const weight = movement.load ? positiveNumber(set.weight) : 0;
+          const weight = setWeight(movement, set);
           const record = exercises[item.id] ||= { reps: 0, seconds: 0, weight: 0, volume: 0, repsByWeight: {} };
           if (movement.unit === "sec") record.seconds = Math.max(record.seconds, value);
           else record.reps = Math.max(record.reps, value);
@@ -324,21 +446,36 @@
     return [{ label, previous: previous || null, value, delta, unit }];
   }
 
-  function compareWorkout(workout, priorWorkouts = []) {
-    const records = movementBests(priorWorkouts);
+  function compareWorkout(workout, priorWorkouts = [], settings) {
     const results = movementBests([workout]);
+    const history = latestFirst(priorWorkouts.filter(entry => entry !== workout && (!workout.id || entry.id !== workout.id)));
+    const records = movementBests(history);
+    const nextHistory = [workout, ...history];
     return Object.entries(results).flatMap(([id, result]) => {
       const exercise = catalog[id];
-      const previous = records[id];
-      if (exercise.unit === "sec") return difference(exercise.name, previous?.seconds, result.seconds, "秒");
-      if (!exercise.load || result.weight === 0) {
-        return difference(exercise.name, exercise.load ? previous?.repsByWeight[0] : previous?.reps, result.reps, "回");
+      const weights = exercise.load ? Object.keys(result.repsByWeight).map(Number).sort((a, b) => b - a) : [0];
+      const comparisons = weights.map(weight => {
+        const { latest: previous, best } = performance(id, history, weight);
+        const value = exercise.load ? result.repsByWeight[weight] : exercise.unit === "sec" ? result.seconds : result.reps;
+        const next = exerciseTarget(id, settings, "normal", nextHistory, { weight, now: workout.date });
+        return {
+          id, weight, label: exercise.load ? `${exercise.name}（${weight} kg）` : exercise.name,
+          previous, best, value, delta: best === null ? null : value - best,
+          unit: exercise.unit === "sec" ? "秒" : "回", nextTarget: next.target, nextReason: next.reason,
+        };
+      });
+      if (result.weight > 0) {
+        const lastWeightedSession = history.find(entry => setsFor(entry, id)
+          .some(set => setValue(set, exercise) && setWeight(exercise, set)));
+        const previous = lastWeightedSession ? movementBests([lastWeightedSession])[id].weight : null;
+        const best = records[id]?.weight || null;
+        comparisons.push({
+          id, weight: result.weight, label: `${exercise.name}・最高重量`, unit: "kg",
+          previous, best, value: result.weight, delta: best === null ? null : round(result.weight - best, 3),
+          nextTarget: null, nextReason: "",
+        });
       }
-      const bestWeight = result.weight;
-      return [
-        ...difference(`${exercise.name}・最高重量`, previous?.weight, bestWeight, "kg"),
-        ...difference(`${exercise.name}（${bestWeight} kg）`, previous?.repsByWeight[bestWeight], result.repsByWeight[bestWeight], "回"),
-      ];
+      return comparisons;
     });
   }
 
@@ -353,7 +490,8 @@
   }
 
   const training = Object.freeze({
-    available, bests, catalog, compareRun, compareWorkout, defaults, labels, localDate, plan, profile, week,
+    activityDay, alternatives, available, bests, catalog, compareRun, compareWorkout, defaults,
+    exerciseTarget, labels, localDate, performance, plan, profile, week, weeklyTarget,
   });
   if (typeof module !== "undefined" && module.exports) module.exports = training;
   else globalThis.Training = training;

@@ -55,20 +55,33 @@ const equipmentNames = { body: "器具なし", dumbbell: "ダンベル", gym: "�
 const levelNames = { beginner: "初心者", regular: "経験あり", advanced: "上級者" };
 const goalNames = { habit: "習慣をつくる", strength: "筋力をつける", endurance: "持久力を上げる" };
 const readinessNames = { light: "軽め", normal: "いつも通り", strong: "調子がいい" };
+const timeNames = { 5: "5分", 10: "10分", 20: "20分", 30: "30分", 45: "45分" };
+
+function readDraft(draft, profile) {
+  if (!draft || !Array.isArray(draft.items) || !draft.items.length || !draft.items.every((item) => item && Object.hasOwn(T.catalog, item.id)) ||
+      !Number.isInteger(draft.index) || !draft.items[draft.index] || !Array.isArray(draft.sets) || !Number.isFinite(draft.started)) return null;
+  return {
+    ...draft,
+    id: draft.id || newId(),
+    activityDay: T.activityDay({ activityDay: draft.activityDay, date: draft.started }),
+    equipment: Object.hasOwn(equipmentNames, draft.equipment) ? draft.equipment : profile.equipment,
+  };
+}
 
 function readData() {
-  const defaults = { profile: { ...T.defaults }, configured: false, workouts: [], runs: [], draft: null };
+  const defaults = { profile: { ...T.defaults }, configured: false, workouts: [], runs: [], draft: null, today: null };
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
     if (!saved || !Array.isArray(saved.workouts) || !Array.isArray(saved.runs)) return defaults;
-    return { ...defaults, ...saved, profile: { ...defaults.profile, ...saved.profile } };
+    const profile = T.profile(saved.profile);
+    return { ...defaults, ...saved, profile, draft: readDraft(saved.draft, profile) };
   } catch {
     return defaults;
   }
 }
 
 let data = readData();
-let readiness = "normal";
+let lastSetCommit = -Infinity;
 let historyFilter = "all";
 let historyTab = "activity";
 let libraryQuery = "";
@@ -79,19 +92,17 @@ let runState;
 let gpsMode = true;
 let sessionTick = 0;
 let activeMilliseconds = 0;
-let keepRunScreen = false;
 const tracker = new R({ onChange: (value) => {
+  const previous = runState;
   runState = value;
-  if (view === "run") updateRun();
-  const active = value.phase === "running" && value.source === "gps";
-  if (active !== keepRunScreen) {
-    keepRunScreen = active;
-    nativeApp?.keepRunScreenOn(active);
+  if (view === "run" && previous) {
+    if (previous.phase !== value.phase || previous.source !== value.source || previous.recovered !== value.recovered) paint();
+    else updateRun();
   }
 } });
 runState = tracker.snapshot();
 globalThis.repLiftActivityDays = () => [...new Set([...data.workouts, ...data.runs]
-  .filter(({ date }) => Number.isFinite(new Date(date).getTime())).map(({ date }) => localDay(date)))].sort();
+  .map(T.activityDay).filter(Boolean))].sort();
 
 function saveData(next = data) {
   try {
@@ -113,7 +124,7 @@ function notify(message) {
 }
 
 const titleBlock = (heading, summary, action = "") =>
-  `<div class="page-intro"><div><h1>${heading}</h1><p>${summary}</p></div>${action}</div>`;
+  `<div class="page-intro"><div><h1>${heading}</h1>${summary ? `<p>${summary}</p>` : ""}</div>${action}</div>`;
 const button = (label, action, { kind = "secondary", glyph = "", extra = "" } = {}) =>
   `<button type="button" class="button ${kind}" data-action="${action}" ${extra}>${glyph ? icon(glyph) : ""}<span>${label}</span></button>`;
 const linkButton = (label, page, glyph = "") => `<a class="button secondary" href="#${page}">${glyph ? icon(glyph) : ""}<span>${label}</span></a>`;
@@ -128,7 +139,25 @@ const select = (name, label, options, current) =>
   `<label class="field"><span>${label}</span><select name="${name}">${Object.entries(options).map(([value, text]) =>
     `<option value="${value}" ${String(current) === value ? "selected" : ""}>${text}</option>`).join("")}</select></label>`;
 const compactSeconds = (seconds) => seconds >= 60 ? `${Math.floor(seconds / 60)}分${seconds % 60 ? `${seconds % 60}秒` : ""}` : `${seconds}秒`;
-const activeDraft = () => data.draft && data.draft.items.every((item) => T.catalog[item.id]) ? data.draft : null;
+const activeDraft = () => data.draft;
+const todayOptions = () => data.today?.day === localDay(Date.now()) ? data.today : {};
+const dayProfile = () => T.profile({ ...data.profile, equipment: todayOptions().equipment ?? data.profile.equipment,
+  minutes: todayOptions().minutes ?? data.profile.minutes });
+const todayReadiness = () => Object.hasOwn(readinessNames, todayOptions().readiness) ? todayOptions().readiness : "normal";
+const todayPlan = () => T.plan(dayProfile(), todayReadiness(), data.workouts);
+const activityLabel = (entry) => T.activityDay(entry) ? formatDate(`${T.activityDay(entry)}T12:00:00`) : "日付不明";
+
+function updateToday(fields) {
+  if (!saveData({ ...data, today: { ...todayOptions(), ...fields, day: localDay(Date.now()) } })) return;
+  closeDialog();
+  paint();
+}
+
+function shareDay(day) {
+  if (!day) return;
+  if (day === localDay(Date.now())) nativeApp?.recordActivity(day);
+  else nativeApp?.restoreActivityDays(JSON.stringify([day]));
+}
 
 function shell() {
   const activeId = view === "session" ? "train" : view === "result" ? "history" : view;
@@ -143,11 +172,17 @@ function shell() {
 
 function weeklyCard() {
   const week = T.week(data.workouts, data.runs);
-  const target = data.profile.days;
+  let target = T.weeklyTarget(data.profile, data.workouts, data.runs);
+  if (!data.profile.manualDays) {
+    const monday = week.sessions[0].date;
+    const saved = data.weeklyGoal;
+    if (saved?.monday === monday && [2, 3, 4].includes(saved.target)) target = saved.target;
+    else saveData({ ...data, weeklyGoal: { monday, target } });
+  }
   const days = ["月", "火", "水", "木", "金", "土", "日"];
   const today = localDay(Date.now());
   return `<section class="week-card card">
-    ${section("今週の目標", "", `<span class="section-icon">${icon("trophy")}</span>`)}
+    ${section("今週の運動目標", data.profile.manualDays ? "設定した日数" : "これまでの運動ペースから自動設定", `<span class="section-icon">${icon("trophy")}</span>`)}
     <div class="week-core"><div class="week-ring" style="--progress:${Math.min(100, 100 * week.count / target)}%"><span><strong>${week.count}</strong><small> / ${target}日</small></span></div>
     <p>${week.count >= target ? "今週の目標を達成" : `あと <strong>${target - week.count}日</strong> で達成`}<small>${week.minutes}分の運動${week.distance > 0 ? ` · ${number(week.distance, 2)} km` : ""}</small></p></div>
     <div class="week-days" aria-label="今週の運動日">${week.sessions.map((day, index) =>
@@ -166,19 +201,27 @@ function workoutList(items) {
 }
 
 function todayView() {
-  const plan = T.plan(data.profile, readiness, data.workouts);
+  const plan = todayPlan();
   const draft = activeDraft();
   const start = draft
-    ? button("トレーニングを再開", "resume-session", { kind: "primary", glyph: "play" })
+    ? button("筋トレを再開", "resume-session", { kind: "primary", glyph: "play" })
     : button("筋トレを始める", "start-plan", { kind: "primary", glyph: "play" });
-  return `${titleBlock("今日のトレーニング", "器具と今日の調子に合わせたメニュー。",
-    button(`調子：${readinessNames[readiness]}`, "readiness", { glyph: "bolt" }))}
+  const minutes = Math.ceil(plan.estimatedSeconds / 60);
+  const quickMode = dayProfile().minutes === 5;
+  return `${titleBlock("今日のトレーニング", "")}
     <div class="dashboard-grid">
-      <article class="hero">
-        <div class="hero-content"><p class="eyebrow"><span class="indicator"></span> 今日のおすすめ</p>
-        <h2>${plan.title}</h2><p>${plan.description}</p>
-        <div class="chips">${chip(`約${plan.minutes}分`, "clock")}${chip(`${plan.items.length}種目`, "layers")}${chip(equipmentNames[data.profile.equipment], "train")}</div>
-        <div class="hero-actions">${start}${linkButton("ランを計測", "run", "run")}</div></div>
+      <article class="hero coach-hero">
+        <div class="hero-content">
+        <h2>${draft ? escape(draft.title) : escape(plan.title)}</h2>
+        <p>${draft ? `${loggedSets(draft)}セット記録済み。続きから開けます。` : escape(plan.reason)}</p>
+        ${draft ? "" : `<div class="chips">${chip(quickMode ? "5分メニュー" : `約${minutes}分`, "clock")}${chip(`${plan.items.length}種目`, "layers")}${chip(equipmentNames[plan.equipment], "train")}</div>`}
+        <div class="hero-actions">${start}${linkButton("ランを計測", "run", "run")}</div>
+        ${draft ? "" : `<div class="today-controls">
+          ${button(quickMode ? "通常の時間に戻す" : "5分に短縮", "short-plan", { kind: "ghost", glyph: "clock", extra: `aria-pressed="${quickMode}"` })}
+          ${button("今日の条件を変える", "today-options", { kind: "ghost", glyph: "edit" })}
+          ${data.configured ? "" : button("運動の好みを設定", "profile", { kind: "ghost" })}
+        </div>`}
+        </div>
       </article>
       <section class="quick-card card">${section("1種目から記録")}
         <div class="quick-grid quick-actions">
@@ -188,27 +231,27 @@ function todayView() {
         </div>
       </section>
       ${weeklyCard()}
-      <section class="workout-card card">${section("今日のメニュー", `セット間の休憩 ${compactSeconds(plan.rest)}`, button("メニュー調整", "profile", { kind: "ghost", glyph: "edit" }))}<div class="exercise-list">${workoutList(plan.items)}</div></section>
+      <section class="workout-card card">${section("今日のメニュー", `セット間の休憩 ${compactSeconds(plan.rest)}`)}<div class="exercise-list">${workoutList(plan.items)}</div></section>
       ${globalThis.RepLiftLink?.card("today") ?? ""}
     </div>`;
 }
 
 function libraryItems() {
   const query = libraryQuery.trim().toLowerCase();
-  const exercises = T.available(data.profile).map((exercise) => typeof exercise === "string" ? T.catalog[exercise] : exercise);
+  const exercises = T.available(dayProfile());
   const list = exercises.filter((exercise) => [exercise.name, exercise.group, equipmentNames[exercise.equipment]].some((item) => item.toLowerCase().includes(query)));
   if (!list.length) return empty("search", "見つかりませんでした", "種目名や鍛えたい部位を変えて検索してください。");
   return list.map((ex) => `<article class="library-item"><span class="tile-icon">${icon(ex.unit === "sec" ? "clock" : "train")}</span><div><h3>${ex.name}</h3><small>${ex.group} · ${equipmentNames[ex.equipment]}</small></div><div class="action-row">${button("やり方", "detail", { kind: "ghost", extra: `data-id="${ex.id}"` })}${button("記録", "single", { extra: `data-id="${ex.id}"` })}</div></article>`).join("");
 }
 
 function trainView() {
-  const plan = T.plan(data.profile, readiness, data.workouts);
-  return `${titleBlock("筋トレ", "提案メニューで始めるか、好きな種目だけを記録。", button("器具を変更", "profile", { glyph: "train" }))}
+  const plan = todayPlan();
+  return `${titleBlock("筋トレ", "提案メニューで始めるか、好きな種目だけを記録。", button("今日の条件", "today-options", { glyph: "train" }))}
   <div class="subgrid">
-    <section class="card">${section(plan.title, `約${plan.minutes}分 · ${readinessNames[plan.readiness]}`, button("調子を変更", "readiness", { kind: "ghost" }))}
+    <section class="card">${section(plan.title, `約${Math.ceil(plan.estimatedSeconds / 60)}分 · ${readinessNames[plan.readiness]}`)}
     <div class="action-row train-start">${activeDraft() ? button("セッションを再開", "resume-session", { kind: "primary", glyph: "play" }) : button("このメニューで始める", "start-plan", { kind: "primary", glyph: "play" })}</div>
     <div class="exercise-list">${workoutList(plan.items)}</div></section>
-    <section class="card">${section("種目を選ぶ", equipmentNames[data.profile.equipment])}<label class="field"><span>種目・部位を検索</span><input id="library-search" type="search" value="${escape(libraryQuery)}" placeholder="例：脚、ランジ" autocomplete="off"></label><div class="library-grid" id="library-items">${libraryItems()}</div></section>
+    <section class="card">${section("種目を選ぶ", equipmentNames[dayProfile().equipment])}<label class="field"><span>種目・部位を検索</span><input id="library-search" type="search" value="${escape(libraryQuery)}" placeholder="例：脚、ランジ" autocomplete="off"></label><div class="library-grid" id="library-items">${libraryItems()}</div></section>
   </div>`;
 }
 
@@ -219,13 +262,15 @@ function beginSession(plan, single = false) {
 }
 
 function startSession(plan, single) {
+  const started = Date.now();
   const draft = {
-    title: plan.title, items: plan.items, rest: plan.rest, readiness: plan.readiness, single,
-    started: Date.now(), index: 0, sets: [], count: 0, weight: plan.items[0]?.weight || 0,
+    id: newId(), title: plan.title, items: plan.items, rest: plan.rest, readiness: plan.readiness, equipment: plan.equipment, single,
+    started, activityDay: localDay(started), index: 0, sets: [], count: 0, weight: plan.items[0]?.weight || 0,
     elapsedStart: null, restUntil: null, reviewing: false, activeMilliseconds: 0,
   };
   if (!saveData({ ...data, draft })) return;
   activeMilliseconds = 0;
+  lastSetCommit = -Infinity;
   sessionTick = 0;
   closeDialog();
   go("session");
@@ -234,8 +279,11 @@ function startSession(plan, single) {
 function singleSession(id) {
   const ex = T.catalog[id];
   if (!ex) return;
-  const suggested = T.plan(data.profile, readiness, data.workouts).items.find((item) => item.id === id);
-  beginSession({ title: ex.name, readiness, rest: 45, items: [{ id, sets: 1, target: suggested?.target ?? ex.base ?? 8, weight: suggested?.weight ?? 0 }] }, true);
+  const profile = dayProfile();
+  const readiness = todayReadiness();
+  const { target, weight } = T.exerciseTarget(id, profile, readiness, data.workouts);
+  const equipment = T.available(profile).some((item) => item.id === id) ? profile.equipment : ex.equipment;
+  beginSession({ title: ex.name, readiness, equipment, rest: 45, items: [{ id, sets: 1, target, weight }] }, true);
 }
 
 const currentItem = (draft) => draft.items[draft.index];
@@ -243,6 +291,7 @@ const currentGroup = (draft) => draft.sets[draft.index] ?? [];
 const counterValue = (draft) => draft.count + (draft.elapsedStart ? Math.max(0, Math.floor((Date.now() - draft.elapsedStart) / 1000)) : 0);
 const plannedSets = (draft) => draft.items.reduce((sum, item) => sum + item.sets, 0);
 const loggedSets = (draft) => draft.sets.reduce((sum, group) => sum + (group?.length ?? 0), 0);
+const setCommitKey = (draft) => `${draft.id}:${draft.index}:${currentGroup(draft).length}`;
 
 function updateDraft(fields, render = true) {
   const draft = activeDraft();
@@ -261,81 +310,117 @@ function sessionView() {
   const activeSets = currentGroup(draft);
   const logged = loggedSets(draft);
   const attempts = Math.max(plannedSets(draft), logged + 1);
-  const previous = T.bests(data.workouts, []).exercises[ex.id];
-  const previousValue = bestValue(ex, previous, draft.weight);
   const resting = Boolean(draft.restUntil && draft.restUntil > Date.now());
-  return `${titleBlock(draft.title, `種目 ${draft.index + 1} / ${draft.items.length} · ${logged} セット記録済み`, button("終了・保存", "review", { glyph: "check" }))}
+  const actual = counterValue(draft);
+  return `${titleBlock(escape(draft.title), `種目 ${draft.index + 1} / ${draft.items.length} · ${logged} セット記録済み`, button("終了・保存", "review", { glyph: "check" }))}
     <div class="subgrid session-grid">
       <section class="card session-stage">
-        ${section(ex.name, `セット ${activeSets.length + 1} · 目安 ${item.target}${unit(ex)}`, button("やり方", "detail", { kind: "ghost", glyph: "info", extra: `data-id="${ex.id}"` }))}
+        ${section(ex.name, `セット ${activeSets.length + 1} · ${ex.group}`)}
         <progress class="session-progress" aria-label="セットの進捗" value="${logged}" max="${attempts}"></progress>
-        ${resting ? `<div class="rest-box"><span>${icon("clock")}セット間の休憩</span><strong id="rest-left">${R.formatTime(Math.ceil((draft.restUntil - Date.now()) / 1000))}</strong>${button("次のセットへ", "skip-rest")}</div>` : `
-          <div class="counter"><output class="counter-value" id="rep-count">${counterValue(draft)}</output><span>${unit(ex)}</span>
-          <div class="counter-actions">
-            ${ex.unit === "sec" ? button(draft.elapsedStart ? "タイマーを停止" : "タイマー開始", "set-timer", { kind: "primary", glyph: "clock" }) : `${button("−1", "adjust-count", { extra: 'data-delta="-1" aria-label="1回減らす"' })}${button("+1 回", "adjust-count", { kind: "primary", extra: 'data-delta="1"' })}`}
-          </div></div>
-          <label class="field count-field"><span>${ex.unit === "sec" ? "秒数" : "回数"}を直接入力</span><input id="count-input" type="number" inputmode="numeric" min="0" max="9999" step="1" value="${counterValue(draft)}" ${draft.elapsedStart ? "disabled" : ""}></label>
-          ${ex.load ? `<label class="field count-field"><span>使用重量（kg）</span><input id="weight-input" type="number" inputmode="decimal" min="0" max="500" step="0.1" value="${escape(draft.weight)}"></label>` : ""}
-          <div class="action-row">${button("セットを記録", "log-set", { kind: "primary", glyph: "check" })}${button("種目をスキップ", "skip-exercise", { kind: "ghost" })}</div>
-        `}
+        <div class="set-reference"><div><span>目安</span><strong>${number(item.target)}${unit(ex)}</strong></div>
+          <div><span>前回${ex.load ? "・同重量" : ""}</span><strong id="set-previous">—</strong></div>
+          <div><span>自己ベスト</span><strong id="set-best">—</strong></div>
+        </div>
+        ${resting ? `<div class="rest-box"><span>${icon("clock")}セット間の休憩</span><strong id="rest-left">${R.formatTime(Math.ceil((draft.restUntil - Date.now()) / 1000))}</strong>${button("休憩を終了", "skip-rest")}</div>` : `
+          <div class="set-entry">
+            <label class="field count-field"><span>実際の${ex.unit === "sec" ? "秒数" : "回数"}</span><input id="count-input" type="number" inputmode="numeric" min="1" max="9999" step="1" placeholder="${item.target}" value="${actual || (draft.countEdited ? "0" : "")}" ${draft.elapsedStart ? "disabled" : ""}></label>
+            ${ex.load ? `<label class="field count-field"><span>使用重量（kg）</span><input id="weight-input" type="number" inputmode="decimal" min="0" max="500" step="0.1" value="${escape(draft.weight)}"></label>` : ""}
+          </div>
+          ${ex.unit === "sec" ? `<div class="action-row set-timer">${button(draft.elapsedStart ? "タイマーを停止" : "タイマー開始", "set-timer", { glyph: "clock" })}${draft.elapsedStart ? '<output id="rep-count" aria-label="経過秒数">' + actual + '</output>秒' : ""}</div>` : ""}
+          <div class="set-commit">
+            ${button(actual || draft.countEdited || draft.elapsedStart ? "実績を記録" : `${item.target}${unit(ex)}できた`, "log-set", { kind: "primary", glyph: "check", extra: `data-key="${escape(setCommitKey(draft))}"` })}
+            <span id="set-delta" class="chip active" hidden></span>
+          </div>
+          ${ex.unit === "reps" ? `<details class="rep-adjustments"><summary>1回ずつ数える</summary><div class="action-row">
+          ${button("−1回", "adjust-count", { extra: 'data-delta="-1" aria-label="1回減らす"' })}
+          ${button("＋1回", "adjust-count", { extra: 'data-delta="1" aria-label="1回増やす"' })}</div></details>` : ""}`}
+        <details class="session-cues">
+          <summary>フォームのポイント</summary><ul class="cue-list">${ex.cues.map((cue) => `<li>${escape(cue)}</li>`).join("")}</ul>
+        </details>
+        <div class="action-row movement-actions">
+          ${T.alternatives(ex.id, draft.equipment).length ? button("種目を変更", "replace-exercise", { kind: "ghost", glyph: "refresh" }) : ""}
+          ${button("種目をスキップ", "skip-exercise", { kind: "ghost" })}
+        </div>
       </section>
       <section class="card">
-        ${section("前回までの自己ベスト", ex.load ? "同じ重量の回数を表示" : ex.name)}
-        <div class="best-inline"><strong id="set-best">${previousValue ? `${number(previousValue)}${unit(ex)}` : "—"}</strong><span id="set-delta" class="chip active" hidden></span></div>
         ${section("このセッション")}
-        <div class="set-log">${draft.items.map((entry, index) => {
-          const exercise = T.catalog[entry.id];
-          const sets = draft.sets[index] ?? [];
-          return `<div class="record-row"><div><strong>${exercise.name}</strong><small>${sets.length ? sets.map((set) => `${set.reps ?? set.seconds}${unit(exercise)}${set.weight ? ` · ${set.weight}kg` : ""}`).join(" / ") : "記録なし"}</small></div>${sets.length ? `<span class="chip">${sets.length}セット</span>` : ""}</div>`;
-        }).join("")}</div>
+        ${logged ? setLog(draft) : '<p class="form-note">完了したセットがここに並びます。</p>'}
         <div class="action-row">${logged ? button("直前のセットを取り消す", "undo-set", { kind: "ghost" }) : ""}${button("セッションを破棄", "discard-session", { kind: "ghost" })}</div>
       </section>
     </div>`;
 }
 
-function bestValue(ex, record, weight) {
-  return ex.load ? record?.repsByWeight?.[weight] : record?.[ex.unit === "sec" ? "seconds" : "reps"];
+function setLog(draft) {
+  return `<div class="set-log">${draft.items.map((entry, group) => {
+    const ex = T.catalog[entry.id];
+    return (draft.sets[group] ?? []).map((set, index) => `<div class="record-row"><span class="record-content">
+      <strong>${ex.name}</strong><small>${index + 1}セット目 · ${set.reps ?? set.seconds}${unit(ex)}${ex.load ? ` · ${number(set.weight ?? 0)} kg` : ""}</small></span>
+      ${button("修正", "edit-set", { kind: "ghost", extra: `data-group="${group}" data-index="${index}" aria-label="${ex.name}の${index + 1}セット目を修正"` })}</div>`).join("");
+  }).join("")}</div>`;
 }
 
 function updateSetBest(draft = activeDraft()) {
+  const latest = $("#set-previous");
   const best = $("#set-best");
   const delta = $("#set-delta");
-  if (!best || !delta || !draft || view !== "session") return;
+  if (!latest || !best || !draft || view !== "session") return;
   const ex = T.catalog[currentItem(draft).id];
-  const previous = bestValue(ex, T.bests(data.workouts, []).exercises[ex.id], draft.weight);
-  const diff = counterValue(draft) - (previous ?? 0);
-  best.textContent = previous ? `${number(previous)}${unit(ex)}` : "—";
-  delta.hidden = !previous || diff <= 0;
+  const prior = T.performance(ex.id, data.workouts, draft.weight);
+  latest.textContent = prior.latest ? `${number(prior.latest)}${unit(ex)}` : "—";
+  best.textContent = prior.best ? `${number(prior.best)}${unit(ex)}` : "—";
+  if (!delta) return;
+  const countInput = $("#count-input");
+  const actual = draft.elapsedStart ? counterValue(draft) : Number(countInput.value);
+  const diff = actual - (prior.best ?? 0);
+  delta.hidden = !prior.best || diff <= 0;
   if (!delta.hidden) delta.textContent = `+${diff}${unit(ex)}`;
+  $('[data-action="log-set"] span').textContent = countInput.value !== "" || draft.countEdited || draft.elapsedStart
+    ? "実績を記録" : `${currentItem(draft).target}${unit(ex)}できた`;
 }
 
-function logSet() {
+function validatedSet(ex, value, weight) {
+  if (!Number.isSafeInteger(value) || value < 1 || value > 9999) {
+    notify("1以上の回数または秒数を入力してください。");
+    return null;
+  }
+  if (ex.load && (!Number.isFinite(weight) || weight < 0 || weight > 500 || Math.abs(weight * 10 - Math.round(weight * 10)) > 1e-7)) {
+    notify("使用重量は0〜500 kgの範囲で、小数第1位まで入力してください。");
+    return null;
+  }
+  return { [ex.unit === "sec" ? "seconds" : "reps"]: value, ...(ex.load ? { weight } : {}) };
+}
+
+function logSet({ key }) {
   const draft = activeDraft();
+  if (!draft || draft.reviewing || key !== setCommitKey(draft) || (draft.restUntil ?? 0) > Date.now() ||
+      performance.now() - lastSetCommit < 350) return;
   const input = $("#count-input");
-  const value = draft.elapsedStart ? counterValue(draft) : Number(input?.value || draft.count);
   const item = currentItem(draft);
   const ex = T.catalog[item.id];
-  const weight = Number($("#weight-input")?.value || 0);
-  if (!Number.isSafeInteger(value) || value < 1 || value > 9999) return notify("1以上の回数または秒数を入力してください。");
-  if (ex.load && (!Number.isFinite(weight) || weight < 0 || weight > 500)) return notify("使用重量は0〜500kgで入力してください。");
+  if (!input) return;
+  const value = draft.elapsedStart ? counterValue(draft) : input.value !== "" || draft.countEdited || input.validity.badInput
+    ? Number(input.value) : item.target;
+  const weight = ex.load ? Number($("#weight-input").value || 0) : 0;
+  const set = validatedSet(ex, value, weight);
+  if (!set) return;
   const sets = [...draft.sets];
-  sets[draft.index] = [...currentGroup(draft), { [ex.unit === "sec" ? "seconds" : "reps"]: value, ...(ex.load ? { weight } : {}) }];
-  const next = sets[draft.index].length >= item.sets ? draft.index + 1 : draft.index;
-  const ended = next >= draft.items.length && !draft.single;
+  sets[draft.index] = [...currentGroup(draft), set];
+  const next = !draft.single && sets[draft.index].length >= item.sets ? draft.index + 1 : draft.index;
+  const ended = next >= draft.items.length;
   const index = Math.min(next, draft.items.length - 1);
-  updateDraft({
-    sets, index, count: 0, elapsedStart: null,
+  if (updateDraft({
+    sets, index, count: 0, countEdited: false, elapsedStart: null,
     weight: index === draft.index ? weight : draft.items[index].weight || 0,
     reviewing: ended,
-    restUntil: ended || draft.single ? null : Date.now() + draft.rest * 1000,
-  });
+    restUntil: ended ? null : Date.now() + draft.rest * 1000,
+  })) lastSetCommit = performance.now();
 }
 
 function skipExercise() {
   const draft = activeDraft();
   const next = draft.index + 1;
   if (next >= draft.items.length) return updateDraft({ reviewing: true, elapsedStart: null, restUntil: null });
-  updateDraft({ index: next, count: 0, elapsedStart: null, weight: draft.items[next].weight || 0, restUntil: null });
+  updateDraft({ index: next, count: 0, countEdited: false, elapsedStart: null, weight: draft.items[next].weight || 0, restUntil: null });
 }
 
 function undoSet() {
@@ -345,14 +430,75 @@ function undoSet() {
   const sets = [...draft.sets];
   sets[index] = [...sets[index]];
   const last = sets[index].pop();
-  updateDraft({ sets, index, count: last.reps ?? last.seconds, weight: last.weight ?? 0, reviewing: false, elapsedStart: null, restUntil: null });
+  updateDraft({ sets, index, count: last.reps ?? last.seconds, countEdited: true, weight: last.weight ?? 0, reviewing: false, elapsedStart: null, restUntil: null });
+}
+
+function replaceExercise() {
+  const draft = activeDraft();
+  const choices = T.alternatives(currentItem(draft).id, draft.equipment);
+  openDialog("種目を変更", `<div class="replacement-list">${choices.map((ex) => `<div class="record-row">
+    <span class="record-content"><strong>${ex.name}</strong><small>${equipmentNames[ex.equipment]}</small></span>
+    ${button("選ぶ", "use-exercise", { kind: "ghost", extra: `data-id="${ex.id}" aria-label="${ex.name}に変更"` })}</div>`).join("")}</div>`);
+}
+
+function useExercise(id) {
+  const draft = activeDraft();
+  const current = currentItem(draft);
+  if (!T.alternatives(current.id, draft.equipment).some((ex) => ex.id === id)) return;
+  const profile = { ...data.profile, equipment: draft.equipment };
+  const { target, weight } = T.exerciseTarget(id, profile, draft.readiness, data.workouts);
+  const sets = [...draft.sets];
+  const items = [...draft.items];
+  const completed = currentGroup(draft).length;
+  const next = { id, target, weight, sets: Math.max(1, current.sets - completed) };
+  let index = draft.index;
+  if (completed) {
+    items[index] = { ...current, plannedSets: current.plannedSets ?? current.sets, sets: completed };
+    index += 1;
+    items.splice(index, 0, next);
+    sets.splice(index, 0, []);
+  } else {
+    items[index] = next;
+  }
+  if (updateDraft({ items, sets, index, count: 0, countEdited: false, weight, elapsedStart: null })) closeDialog();
+}
+
+function editSet(group, index) {
+  const draft = activeDraft();
+  const ex = T.catalog[draft?.items[group]?.id];
+  const set = draft?.sets[group]?.[index];
+  if (!ex || !set) return;
+  openDialog(`${ex.name}のセットを修正`, `<form data-form="edit-set">
+    <input type="hidden" name="group" value="${group}"><input type="hidden" name="index" value="${index}">
+    <div class="form-grid"><label class="field"><span>${ex.unit === "sec" ? "秒数" : "回数"}</span>
+    <input name="value" type="number" inputmode="numeric" min="1" max="9999" value="${set.reps ?? set.seconds}" required></label>
+    ${ex.load ? `<label class="field"><span>使用重量（kg）</span><input name="weight" type="number" inputmode="decimal" min="0" max="500" step="0.1" value="${set.weight ?? 0}" required></label>` : ""}</div>
+    <div class="dialog-actions"><button class="button primary" type="submit">修正を保存</button>${button("戻る", "close")}</div></form>`);
+}
+
+function saveSetEdit(form) {
+  const draft = activeDraft();
+  const fields = new FormData(form);
+  const group = Number(fields.get("group"));
+  const index = Number(fields.get("index"));
+  const original = draft?.sets[group]?.[index];
+  if (!original) return;
+  const set = validatedSet(T.catalog[draft.items[group].id], Number(fields.get("value")), Number(fields.get("weight")));
+  if (!set) return;
+  const sets = [...draft.sets];
+  sets[group] = [...sets[group]];
+  sets[group][index] = set;
+  if (updateDraft({ sets }, false)) {
+    closeDialog();
+    paint();
+  }
 }
 
 function reviewView(draft) {
   const count = loggedSets(draft);
-  return `${titleBlock("筋トレを保存", `${draft.title} · ${count}セット`)}
+  return `${titleBlock("筋トレを保存", `${escape(draft.title)} · ${count}セット`)}
     <section class="card review-card">${section("今日のきつさは？", "次のメニューの目安回数に反映します。")}
-      ${count ? `<form data-form="save-workout"><fieldset class="effort"><legend>運動のきつさ</legend><div class="segmented">
+      ${count ? `${setLog(draft)}<form data-form="save-workout"><fieldset class="effort"><legend>運動のきつさ</legend><div class="segmented">
         <label><input type="radio" name="effort" value="easy"><span>余裕があった</span></label>
         <label><input type="radio" name="effort" value="normal" checked><span>ちょうどいい</span></label>
         <label><input type="radio" name="effort" value="hard"><span>きつかった</span></label>
@@ -365,16 +511,24 @@ function saveWorkout(form) {
   const draft = activeDraft();
   if (!draft || loggedSets(draft) < 1) return;
   const entry = {
-    id: newId(), date: new Date().toISOString(), title: draft.title,
+    id: draft.id, date: new Date(draft.started).toISOString(), activityDay: draft.activityDay, title: draft.title,
     duration: Math.max(1, Math.floor(((draft.activeMilliseconds ?? 0) + activeMilliseconds) / 1000)),
     readiness: draft.readiness, effort: new FormData(form).get("effort"),
-    items: draft.items.map((item, index) => ({ id: item.id, sets: draft.sets[index] ?? [] })).filter((item) => item.sets.length),
+    items: draft.items.flatMap((item, index) => {
+      const sets = draft.sets[index] ?? [];
+      if (!sets.length) return [];
+      const [first] = sets;
+      const singleWeight = sets.every((set) => (set.weight ?? 0) === (first.weight ?? 0));
+      return [{ id: item.id, sets, planned: { sets: item.plannedSets ?? item.sets, target: item.target,
+        weight: singleWeight ? (first.weight ?? 0) : (item.weight ?? 0) } }];
+    }),
   };
-  const comparison = T.compareWorkout(entry, data.workouts);
+  if (data.workouts.some(({ id }) => id === entry.id)) return;
+  const comparison = T.compareWorkout(entry, data.workouts, { ...data.profile, equipment: draft.equipment });
   if (!saveData({ ...data, workouts: [...data.workouts, entry], draft: null })) return;
-  nativeApp?.recordActivity(localDay(entry.date));
+  shareDay(entry.activityDay);
   activeMilliseconds = 0;
-  result = { title: entry.title, subtitle: `${entry.items.length}種目 · ${entry.items.reduce((total, item) => total + item.sets.length, 0)}セット`, comparison };
+  result = { kind: "workout", title: entry.title, subtitle: `${entry.items.length}種目 · ${entry.items.reduce((total, item) => total + item.sets.length, 0)}セット`, comparison };
   go("result");
 }
 
@@ -386,13 +540,14 @@ const gpsLabels = {
 function runView() {
   const phase = runState.phase;
   const moving = phase === "running" || phase === "paused";
+  const locked = phase !== "idle";
   return `${titleBlock("ランニング", "距離・時間・ペースを記録。屋内ランも残せます。", button("手入力で記録", "manual-run", { glyph: "edit" }))}
   <div class="subgrid">
     <section class="card run-stage">
-      ${section("ランを計測", "屋外でGPSを使うときは、画面を開いたまま走ってください。")}
+      ${section("ランを計測", tracker.isNativeGps ? "GPSで、画面をロックしても距離と時間を計測できます。" : "GPSで計測する間は、画面を開いたままにしてください。")}
       <div class="segmented" role="group" aria-label="計測モード">
-        ${button("屋外 GPS", "run-mode", { kind: gpsMode ? "primary" : "ghost", glyph: "pin", extra: `data-mode="gps" aria-pressed="${gpsMode}" ${moving ? "disabled" : ""}` })}
-        ${button("タイマーのみ", "run-mode", { kind: gpsMode ? "ghost" : "primary", glyph: "clock", extra: `data-mode="timer" aria-pressed="${!gpsMode}" ${moving ? "disabled" : ""}` })}
+        ${button("屋外 GPS", "run-mode", { kind: gpsMode ? "primary" : "ghost", glyph: "pin", extra: `data-mode="gps" aria-pressed="${gpsMode}" ${locked ? "disabled" : ""}` })}
+        ${button("タイマーのみ", "run-mode", { kind: gpsMode ? "ghost" : "primary", glyph: "clock", extra: `data-mode="timer" aria-pressed="${!gpsMode}" ${locked ? "disabled" : ""}` })}
       </div>
       <div class="run-status" role="status" id="run-status"></div>
       <div class="metric-grid">
@@ -402,7 +557,10 @@ function runView() {
       </div>
       <p class="run-split" id="run-split" hidden>最新1kmラップ <strong></strong></p>
       <div class="action-row">
-        ${phase === "running" ? button("一時停止", "pause-run", { kind: "primary", glyph: "clock" }) : phase === "paused" ? button("計測を再開", "resume-run", { kind: "primary", glyph: "play" }) : button(phase === "finished" ? "記録を確認する" : "計測を始める", phase === "finished" ? "review-run" : "start-run", { kind: "primary", glyph: "play" })}
+        ${phase === "starting" ? button("計測を準備中", "start-run", { kind: "primary", glyph: "clock", extra: "disabled" })
+          : phase === "running" ? button("一時停止", "pause-run", { kind: "primary", glyph: "clock" })
+          : phase === "paused" ? button("計測を再開", "resume-run", { kind: "primary", glyph: "play" })
+          : button(phase === "finished" ? "記録を確認する" : "計測を始める", phase === "finished" ? "review-run" : "start-run", { kind: "primary", glyph: "play" })}
         ${moving ? button("終了・保存", "finish-run", { glyph: "check" }) : ""}
         ${phase === "finished" ? button("この計測を破棄", "discard-run", { kind: "ghost" }) : ""}
       </div>
@@ -422,18 +580,23 @@ function updateRun() {
   split.hidden = !runState.splitPaceSeconds;
   if (!split.hidden) split.querySelector("strong").textContent = R.formatPace(runState.splitPaceSeconds);
   let status = gpsLabels[runState.gps];
-  if (runState.phase === "idle") status = gpsMode ? (runState.canGps ? "開始すると位置情報の許可を求めます。" : "GPSが使えない場合は時間を計測し、距離を入力できます。") : "計測した時間に、あとから距離を入力できます。";
-  if (runState.phase === "paused") status = "一時停止中";
+  if (runState.phase === "idle") status = gpsMode ? (runState.canGps ? "GPSを使うには正確な位置情報の許可が必要です。" : "計測した時間に、あとから距離を入力できます。") : "計測した時間に、あとから距離を入力できます。";
+  if (runState.phase === "starting") status = "GPSの準備中";
+  if (runState.source === "manual" && runState.phase === "running") status = runState.gps === "off" ? "時間を計測中" : `${status}。時間を計測中`;
+  if (runState.phase === "paused") status = runState.recovered ? "前回の計測を復元しました。再開または保存できます。"
+    : ["unavailable", "denied", "error"].includes(runState.gps) ? `${status}。ここまでを保存できます。` : "一時停止中";
   if (runState.phase === "finished") status = "計測終了。保存前に距離を確認できます。";
   if (runState.gps === "active" && runState.phase === "running" && Number.isFinite(runState.accuracyMeters)) status += ` · 精度 約${Math.round(runState.accuracyMeters)}m`;
   if ($("#run-status").textContent !== status) $("#run-status").textContent = status;
 }
 
 function runForm(measured = false) {
+  if (measured && runState.phase !== "finished") return;
   const seconds = measured ? Math.max(0, Math.floor(runState.seconds)) : 0;
   const distance = measured ? (Math.round(runState.distanceKm * 1000) / 1000) : "";
   openDialog(measured ? "ランを保存" : "ランを手入力", `<form data-form="save-run">
     <input type="hidden" name="measured" value="${measured ? "1" : "0"}">
+    <input type="hidden" name="entry_id" value="${escape(measured ? runState.id : newId())}">
     <div class="form-grid">
       <label class="field"><span>時間（分）</span><input name="minutes" type="number" inputmode="numeric" min="0" max="1439" step="1" value="${Math.floor(seconds / 60)}" required></label>
       <label class="field"><span>時間（秒）</span><input name="seconds" type="number" inputmode="numeric" min="0" max="59" step="1" value="${seconds % 60}" required></label>
@@ -451,13 +614,27 @@ function saveRun(form) {
   const validated = R.manual({ seconds: duration, distanceKm: distance });
   if (!validated) { notify("1秒以上の時間と、有効な距離を入力してください。"); return; }
   const measured = fields.get("measured") === "1";
+  const id = fields.get("entry_id");
+  if (!id || (measured && (runState.phase !== "finished" || runState.id !== id))) return;
+  const existing = data.runs.find((item) => item.id === id);
+  if (existing) {
+    if (measured) {
+      shareDay(T.activityDay(existing));
+      tracker.acknowledgeSaved(id);
+    }
+    closeDialog();
+    return;
+  }
   const gps = measured && runState.source === "gps" && distance > 0 && Math.abs(runState.distanceKm - distance) < 0.00051;
-  const entry = { id: newId(), date: validated.date, duration, distance, source: gps ? "gps" : "manual" };
+  const date = measured ? runState.date : validated.date;
+  const entry = { id, date, activityDay: T.activityDay({ activityDay: measured ? runState.activityDay : null, date }),
+    duration, distance, source: gps ? "gps" : "manual",
+    ...(gps && duration === runState.seconds ? { lapSeconds: runState.lapSeconds ?? [] } : {}) };
   const comparison = T.compareRun(entry, data.runs);
   if (!saveData({ ...data, runs: [...data.runs, entry] })) return;
-  nativeApp?.recordActivity(localDay(entry.date));
-  if (measured) tracker.reset();
-  result = { title: "ランニング", subtitle: `${R.formatTime(duration)}${distance ? ` · ${number(distance, 3)} km` : ""}`, comparison };
+  shareDay(entry.activityDay);
+  if (measured) tracker.acknowledgeSaved(id);
+  result = { title: "ランニング", subtitle: `${R.formatTime(duration)}${distance ? ` · ${number(distance, 3)} km` : ""}`, comparison, lapSeconds: entry.lapSeconds };
   closeDialog();
   go("result");
 }
@@ -479,7 +656,7 @@ function entryList() {
   if (!entries.length) return empty("history", "記録はまだありません", "筋トレやランを保存すると、ここに並びます。");
   return entries.map((entry) => `<button class="record-row record-button" type="button" data-action="record" data-type="${entry.type}" data-id="${escape(entry.id)}">
     <span class="tile-icon">${icon(entry.type === "run" ? "run" : "train")}</span>
-    <span class="record-content"><strong>${entry.type === "run" ? "ランニング" : escape(entry.title || "筋トレ")}</strong><small>${formatDate(entry.date)} · ${R.formatTime(entry.duration)}</small></span>
+    <span class="record-content"><strong>${entry.type === "run" ? "ランニング" : escape(entry.title || "筋トレ")}</strong><small>${activityLabel(entry)} · ${R.formatTime(entry.duration)}</small></span>
     <b>${entry.type === "run" ? entry.distance ? `${number(entry.distance, 3)} km` : "時間計測" : `${entry.items.reduce((sum, item) => sum + item.sets.length, 0)}セット`}</b>
   </button>`).join("");
 }
@@ -517,13 +694,34 @@ function comparisonMarkup(comparison) {
   return values ? `<div class="result-list">${values}</div>` : empty("history", "運動を記録しました", "履歴から今回の内容を確認できます。");
 }
 
+function workoutComparisonMarkup(comparison, showAdvice = false) {
+  return `<div class="result-list">${comparison.map((item) => {
+    const label = (value) => value == null ? "—" : `${number(value)}${item.unit}`;
+    const gain = item.delta > 0 ? `自己ベスト＋${number(item.delta)}${item.unit}` : item.delta === null ? "初記録" : item.delta === 0 ? "自己ベストと同じ" : "";
+    return `<article class="progress-row">
+      <div class="progress-row-title"><strong>${escape(item.label)}</strong>${gain ? chip(gain, item.delta > 0 ? "trophy" : "") : ""}</div>
+      <dl class="progress-numbers"><div><dt>前回</dt><dd>${label(item.previous)}</dd></div>
+        <div><dt>自己ベスト</dt><dd>${label(item.best)}</dd></div>
+        <div><dt>今回</dt><dd>${label(item.value)}</dd></div></dl>
+      ${showAdvice && item.nextTarget ? `<p class="next-target"><strong>次回 ${label(item.nextTarget)}</strong> <span>${escape(item.nextReason)}</span></p>` : ""}
+      </article>`;
+  }).join("")}</div>`;
+}
+
+function lapMarkup(laps) {
+  if (!Array.isArray(laps) || !laps.length) return "";
+  return `<details class="run-laps"><summary>1 kmごとのラップ</summary><ol>${laps.map((seconds, index) =>
+    `<li><span>${index + 1} km</span><strong>${R.formatTime(seconds)}</strong></li>`).join("")}</ol></details>`;
+}
+
 function resultView() {
   if (!result) return historyView();
   const renewed = result.comparison.some((item) => item.delta > 0);
-  return `${titleBlock(renewed ? "自己ベスト更新！" : "トレーニング完了", `${escape(result.title)} · ${result.subtitle}`)}
+  const workout = result.kind === "workout";
+  return `${titleBlock(renewed ? "自己ベスト更新！" : "運動を記録しました", `${escape(result.title)} · ${result.subtitle}`)}
     <section class="card result-card">
-      ${section("今回の結果", "前回までの最高記録との比較", `<span class="section-icon">${icon(renewed ? "trophy" : "check")}</span>`)}
-      ${comparisonMarkup(result.comparison)}
+      ${section("今回の結果", workout ? "" : "自己ベストとの比較", `<span class="section-icon">${icon(renewed ? "trophy" : "check")}</span>`)}
+      ${workout ? workoutComparisonMarkup(result.comparison, true) : comparisonMarkup(result.comparison) + lapMarkup(result.lapSeconds)}
       <div class="action-row">${linkButton("記録を見る", "history", "history")}${linkButton("今日の画面へ", "today")}</div>
     </section>`;
 }
@@ -532,29 +730,29 @@ function openRecord(type, id) {
   const entries = type === "run" ? data.runs : data.workouts;
   const entry = entries.find((item) => item.id === id);
   if (!entry) return;
-  const prior = entries.slice(0, entries.indexOf(entry));
-  const time = `<p>${formatDate(entry.date)} · ${R.formatTime(entry.duration)}${type === "run" && entry.source === "gps" ? " · GPS" : ""}</p>`;
+  const prior = entries.filter((item) => item.id !== entry.id && new Date(item.date) < new Date(entry.date));
+  const time = `<p>${activityLabel(entry)} · ${R.formatTime(entry.duration)}${type === "run" && entry.source === "gps" ? " · GPS" : ""}</p>`;
   const content = type === "run" ? "" : `<div class="set-log">${entry.items.map(({ id: exId, sets }) => {
     const ex = T.catalog[exId];
     if (!ex) return "";
     return `<div class="record-row"><div><strong>${ex.name}</strong><small>${sets.map((set) => `${set.reps ?? set.seconds}${unit(ex)}${set.weight ? ` × ${number(set.weight)}kg` : ""}`).join(" / ")}</small></div></div>`;
   }).join("")}</div>`;
-  openDialog(type === "run" ? "ランニング" : escape(entry.title), time + content + comparisonMarkup(type === "run" ? T.compareRun(entry, prior) : T.compareWorkout(entry, prior)));
+  openDialog(type === "run" ? "ランニング" : escape(entry.title), time + content +
+    (type === "run" ? comparisonMarkup(T.compareRun(entry, prior)) + lapMarkup(entry.lapSeconds) : workoutComparisonMarkup(T.compareWorkout(entry, prior))));
 }
 
-function profileForm(inDialog = false, startAfter = false) {
+function profileForm(inDialog = false) {
   const profile = data.profile;
   return `<form data-form="profile">
-    ${startAfter ? '<input type="hidden" name="start_on_save" value="1">' : ""}
     <div class="form-grid">
       ${select("equipment", "使える器具", equipmentNames, profile.equipment)}
       ${select("level", "筋トレ経験", levelNames, profile.level)}
       ${select("goal", "運動の目的", goalNames, profile.goal)}
       ${select("minutes", "1回に使える時間", { 10: "10分", 20: "20分", 30: "30分", 45: "45分" }, profile.minutes)}
-      ${select("days", "週の運動日数", { auto: "目的に合わせて自動で決める", 2: "2日", 3: "3日", 4: "4日", 5: "5日" }, profile.manualDays ? profile.days : "auto")}
+      ${select("days", "週の運動日数", { auto: "実績から自動で決める", 2: "2日", 3: "3日", 4: "4日", 5: "5日" }, profile.manualDays ? profile.days : "auto")}
     </div>
     <p class="form-note">目標はいつでも変更できます。記録と当日の調子に合わせて、次のメニューを調整します。</p>
-    <div class="${inDialog ? "dialog-actions" : "action-row"}"><button type="submit" class="button primary">${icon("check")}${startAfter ? "保存して始める" : "設定を保存"}</button>${inDialog ? button("閉じる", "close") : ""}</div>
+    <div class="${inDialog ? "dialog-actions" : "action-row"}"><button type="submit" class="button primary">${icon("check")}設定を保存</button>${inDialog ? button("閉じる", "close") : ""}</div>
   </form>`;
 }
 
@@ -592,7 +790,7 @@ globalThis.__repliftCloseDialog = () => {
 function detail(id) {
   const ex = T.catalog[id];
   if (!ex) return;
-  const isCurrent = view === "session" && currentItem(activeDraft() ?? { items: [] })?.id === id;
+  const isCurrent = view === "session" && activeDraft() && currentItem(activeDraft()).id === id;
   openDialog(ex.name, `<div class="chips">${chip(ex.group)}${chip(equipmentNames[ex.equipment])}</div>
     <p>${ex.description}</p>
     <h3>フォームのポイント</h3>
@@ -600,16 +798,18 @@ function detail(id) {
     <div class="dialog-actions">${isCurrent ? button("セットに戻る", "close", { kind: "primary" }) : button("この種目を記録", "single", { kind: "primary", glyph: "play", extra: `data-id="${id}"` })}${isCurrent ? "" : button("閉じる", "close")}</div>`);
 }
 
-function readinessDialog() {
-  openDialog("今日の調子", `<p>回数とセット数を調整します。</p><div class="segmented" role="group" aria-label="今日の調子">${Object.entries(readinessNames).map(([value, label]) => button(label, "set-readiness", { kind: readiness === value ? "primary" : "secondary", extra: `data-value="${value}" aria-pressed="${readiness === value}"` })).join("")}</div>`);
+function todayDialog() {
+  const profile = dayProfile();
+  openDialog("今日の条件", `<form data-form="today-options"><div class="form-grid">
+    ${select("equipment", "今日使える器具", equipmentNames, profile.equipment)}
+    ${select("minutes", "今日使える時間", timeNames, profile.minutes)}
+    ${select("readiness", "今日の調子", readinessNames, todayReadiness())}
+    </div><div class="dialog-actions">${button("いつもの条件に戻す", "reset-today", { kind: "ghost" })}
+    <button class="button primary" type="submit">今日のメニューを更新</button></div></form>`);
 }
 
 function startPlan() {
-  if (!data.configured) {
-    openDialog("最初に、あなたの運動条件を設定", profileForm(true, true));
-    return;
-  }
-  beginSession(T.plan(data.profile, readiness, data.workouts));
+  beginSession(todayPlan());
 }
 
 function fileExport() {
@@ -652,7 +852,7 @@ async function importFile(file) {
       profile: data.configured ? data.profile : { ...T.profile(parsed.profile), manualDays: Boolean(parsed.profile?.manualDays) },
       configured: data.configured || Boolean(parsed.configured),
     })) return;
-    const restoredDays = [...new Set([...parsed.workouts, ...parsed.runs].map((entry) => localDay(entry.date)))];
+    const restoredDays = [...new Set([...parsed.workouts, ...parsed.runs].map(T.activityDay).filter(Boolean))];
     nativeApp?.restoreActivityDays(JSON.stringify(restoredDays));
     paint();
     notify("バックアップを読み込みました。");
@@ -725,8 +925,11 @@ function updateSessionDOM() {
 
 const actions = {
   profile: () => openDialog("トレーニング設定", profileForm(true)),
-  readiness: readinessDialog,
-  "set-readiness": ({ value }) => { readiness = value; closeDialog(); paint(); },
+  "today-options": todayDialog,
+  "short-plan": () => updateToday({ minutes: dayProfile().minutes === 5 ? data.profile.minutes : 5 }),
+  "reset-today": () => {
+    if (saveData({ ...data, today: null })) { closeDialog(); paint(); }
+  },
   "start-plan": startPlan,
   "resume-session": () => { closeDialog(); go("session"); },
   "replace-session": () => confirmAction?.(),
@@ -736,20 +939,22 @@ const actions = {
     const draft = activeDraft();
     const value = Number($("#count-input")?.value);
     const count = Math.max(0, Math.min(9999, Math.round((Number.isFinite(value) ? value : draft.count) + Number(delta))));
-    if (!updateDraft({ count }, false)) return;
+    if (!updateDraft({ count, countEdited: true }, false)) return;
     $("#count-input").value = count;
-    $("#rep-count").textContent = count;
     updateSetBest();
   },
   "set-timer": () => {
     const draft = activeDraft();
-    updateDraft(draft.elapsedStart ? { count: counterValue(draft), elapsedStart: null } :
-      { count: Number($("#count-input").value) || 0, elapsedStart: Date.now() });
+    updateDraft(draft.elapsedStart ? { count: counterValue(draft), countEdited: true, elapsedStart: null } :
+      { count: Number($("#count-input").value) || 0, countEdited: true, elapsedStart: Date.now() });
   },
   "log-set": logSet,
   "skip-exercise": skipExercise,
   "skip-rest": () => updateDraft({ restUntil: null }),
   "undo-set": undoSet,
+  "replace-exercise": replaceExercise,
+  "use-exercise": ({ id }) => useExercise(id),
+  "edit-set": ({ group, index }) => editSet(Number(group), Number(index)),
   review: () => updateDraft({ reviewing: true, restUntil: null, elapsedStart: null, count: counterValue(activeDraft()) }),
   "back-session": () => updateDraft({ reviewing: false }),
   "discard-session": () => openDialog("このセッションを破棄しますか？", `<p>まだ保存していないセットの記録が削除されます。</p><div class="dialog-actions">${button("破棄する", "confirm")}${button("続ける", "close", { kind: "primary" })}</div>`, () => {
@@ -759,7 +964,12 @@ const actions = {
   "start-run": () => { tracker.start({ gps: gpsMode }); paint(); },
   "pause-run": () => { tracker.pause(); paint(); },
   "resume-run": () => { tracker.resume(); paint(); },
-  "finish-run": () => { tracker.finish(); paint(); runForm(true); },
+  "finish-run": async () => {
+    const finished = await tracker.finish();
+    if (view !== "run") return;
+    if (finished?.phase === "finished") runForm(true);
+    else notify("計測の終了を確認できませんでした。もう一度お試しください。");
+  },
   "review-run": () => runForm(true),
   "manual-run": () => runForm(false),
   "discard-run": () => openDialog("この計測を破棄しますか？", `<div class="dialog-actions">${button("破棄する", "confirm")}${button("計測を残す", "close", { kind: "primary" })}</div>`, () => { tracker.reset(); closeDialog(); paint(); }),
@@ -783,12 +993,10 @@ document.addEventListener("input", (event) => {
     $("#library-items").innerHTML = libraryItems();
   }
   if (input.id === "count-input") {
-    const count = Number(input.value);
-    if (Number.isInteger(count) && count >= 0 && count <= 9999) {
-      $("#rep-count").textContent = count;
-      updateDraft({ count }, false);
-      updateSetBest();
-    }
+    const parsed = Number(input.value);
+    const count = Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 9999 ? parsed : 0;
+    updateDraft({ count, countEdited: input.value !== "" || input.validity.badInput }, false);
+    updateSetBest();
   }
   if (input.id === "weight-input" && input.validity.valid) {
     updateDraft({ weight: Number(input.value) }, false);
@@ -804,12 +1012,16 @@ document.addEventListener("submit", (event) => {
   event.preventDefault();
   if (form.dataset.form === "save-workout") return saveWorkout(form);
   if (form.dataset.form === "save-run") return saveRun(form);
+  if (form.dataset.form === "edit-set") return saveSetEdit(form);
+  if (form.dataset.form === "today-options") {
+    const { equipment, minutes, readiness } = Object.fromEntries(new FormData(form));
+    return updateToday({ equipment, minutes: Number(minutes), readiness });
+  }
   if (form.dataset.form === "profile") {
     const values = Object.fromEntries(new FormData(form));
     const profile = { ...T.profile(values), manualDays: values.days !== "auto" };
     if (!saveData({ ...data, profile, configured: true })) return;
     closeDialog();
-    if (values.start_on_save) return beginSession(T.plan(profile, readiness, data.workouts));
     paint();
     notify("トレーニング設定を保存しました。");
   }
@@ -824,4 +1036,5 @@ window.addEventListener("pagehide", () => {
   if (activeMilliseconds && activeDraft()) updateDraft({}, false);
 });
 setInterval(updateSessionDOM, 250);
+if (runState.phase === "finished" && data.runs.some(({ id }) => id === runState.id)) tracker.acknowledgeSaved(runState.id);
 route();

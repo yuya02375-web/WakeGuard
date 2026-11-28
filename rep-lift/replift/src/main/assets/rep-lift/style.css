@@ -278,6 +278,38 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .result-card .action-row { margin-top: 17px; }
 .result-list .chip { flex: 0 0 auto; max-width: 45%; text-align: center; }
 
+.coach-hero .hero-content { display: grid; gap: 13px; }
+.coach-hero .hero-content > * { margin-block: 0; }
+.coach-hero .hero-content > p { max-width: 33ch; line-height: 1.65; }
+.today-controls { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.today-controls .button { min-height: 44px; padding: 5px 1px; }
+.today-controls .button:focus-visible { outline-offset: 2px; }
+.set-reference, .progress-numbers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 15px 0; }
+.set-reference > div, .progress-numbers > div { display: grid; align-content: center; gap: 3px; min-width: 0; padding: 9px 8px; border: 1px solid var(--border); border-radius: 10px; background: #26161b; }
+.set-reference > div:first-child, .progress-numbers > div:last-child { border-color: #945340; background: #3b2323; }
+.set-reference span, .progress-numbers dt { color: var(--muted); font-size: .74rem; }
+.set-reference strong, .progress-numbers dd { margin: 0; color: var(--text); font-size: clamp(1rem, 3.7vw, 1.32rem); font-weight: 800; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.set-entry { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 10px; }
+.set-entry .count-field { display: grid; width: auto; margin: 0; }
+.set-entry .count-field input { min-height: 55px; padding-inline: 12px; font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.set-entry .count-field input::placeholder { color: #a38b8d; }
+.set-commit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.set-commit .button { min-height: 53px; flex: 1 0 min(100%, 180px); }
+.set-timer output { color: var(--accent); font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.session-cues, .rep-adjustments, .run-laps { margin-top: 11px; border-top: 1px solid var(--border); }
+:is(.session-cues, .rep-adjustments, .run-laps) summary { min-height: 44px; padding: 9px 0; color: var(--text); font-weight: 650; cursor: pointer; }
+.session-cues .cue-list { margin: 0 0 9px; padding-inline-start: 1.25em; color: var(--muted); line-height: 1.6; }
+.replacement-list .record-row, .set-log .record-row { min-width: 0; gap: 8px; }
+.replacement-list .record-row .button, .set-log .record-row .button { flex-shrink: 0; min-height: 44px; }
+.review-card .set-log { margin-bottom: 15px; }
+.progress-row { padding: 12px 0 14px; border-bottom: 1px solid var(--border); }
+.progress-row-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 9px; }
+.progress-numbers { margin-block: 8px; }
+.next-target { margin-top: 10px; color: var(--muted); font-size: .86rem; line-height: 1.55; }
+.next-target strong { display: inline-block; margin-right: 6px; color: var(--accent); font-weight: 800; }
+.run-laps ol { margin: 0; padding: 0; list-style: none; }
+.run-laps li { display: flex; justify-content: space-between; gap: 10px; padding: 6px 2px; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+
 .modal { position: fixed; inset: 0; max-width: min(100% - 24px, 580px); width: 100%; max-height: calc(100dvh - 24px); padding: 0; overflow: auto; overscroll-behavior: contain; border: 1px solid #72404b; border-radius: 21px; background: var(--panel); color: var(--text); box-shadow: 0 25px 90px #000b; }
 .modal::backdrop { background: rgb(18 6 12 / 81%); backdrop-filter: blur(4px); }
 .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 15px; margin: -16px -18px 14px; padding: 15px 18px; border-bottom: 1px solid var(--border); }

@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Exercise the signed upgrade and Android GPS on the private CI emulator."""
+
+import json
+import re
+import subprocess
+import time
+from xml.etree import ElementTree
+
+from verify_rep_lift_link import (
+    TRAINING, WAKE, adb, launch, read_node, save_run, scroll_to_settings_bottom,
+    shell, tap, tap_label, visible_nodes,
+)
+
+BASELINE = "test-apks/REP-LIFT-1.0.6.apk"
+RELEASE = "android-release/REP-LIFT-1.1.0.apk"
+CHECKPOINT = f"/data/user/0/{TRAINING}/shared_prefs/gps_run.xml"
+
+
+def fill_first_value(number):
+    for node in visible_nodes():
+        if node.get("class") == "android.widget.EditText":
+            tap(node)
+            shell("input", "keyevent", "KEYCODE_MOVE_END")
+            shell("input", "keyevent", "KEYCODE_DEL")
+            shell("input", "text", str(number))
+            shell("input", "keyevent", "KEYCODE_BACK")
+            return
+    raise AssertionError("The set editor is missing its numeric field")
+
+
+def verify_upgrade():
+    # The linking smoke ran on a private CI-only emulator before this script.
+    adb("uninstall", TRAINING)
+    adb("install", BASELINE)
+    launch(TRAINING)
+    save_run(10)
+    launch(TRAINING)
+    tap_label("設定")
+    scroll_to_settings_bottom()
+    tap_label("WakeGuard と連携", scroll=True)
+    read_node("連携中", scroll=True)
+    tap_label("今日")
+    tap(read_node("スクワット", exact=False, scroll=True))
+    read_node("セットを記録", scroll=True)
+    fill_first_value(7)
+    tap_label("セットを記録", scroll=True)
+    read_node("7回", exact=False, scroll=True)
+
+    adb("install", "-r", RELEASE)
+    assert "versionName=1.1.0" in shell("dumpsys", "package", TRAINING)
+    launch(TRAINING)
+    tap(read_node(("筋トレを再開", "トレーニングを再開")))
+    read_node("7回", exact=False, scroll=True)
+    tap_label("終了・保存", scroll=True)
+    tap_label("保存する", scroll=True)
+    read_node("今回の結果", exact=False, scroll=True)
+    read_node("7回", exact=False, scroll=True)
+    tap_label("記録")
+    read_node("10:00", exact=False, scroll=True)
+    tap_label("設定")
+    scroll_to_settings_bottom()
+    read_node("連携中", scroll=True)
+    assert f"package:{WAKE}" in shell("pm", "list", "packages", WAKE)
+    print("Verified signed upgrade, prior run, unfinished workout, and saved link", flush=True)
+
+
+def checkpoint():
+    try:
+        data = ElementTree.fromstring(shell("cat", CHECKPOINT))
+        record = data.find("string[@name='checkpoint']")
+        return json.loads(record.text) if record is not None and record.text else None
+    except (ElementTree.ParseError, ValueError, OSError, subprocess.SubprocessError):
+        return None
+
+
+def await_checkpoint(predicate, description, seconds=16):
+    deadline = time.monotonic() + seconds
+    current = None
+    while time.monotonic() < deadline:
+        current = checkpoint()
+        if current and predicate(current):
+            return current
+        time.sleep(1)
+    raise AssertionError(f"{description}: {current!r}")
+
+
+def fix(step):
+    adb("emu", "geo", "fix", "139.7000", f"{35.6000 + step * .000275:.6f}")
+
+
+def wake_screen():
+    shell("input", "keyevent", "KEYCODE_WAKEUP")
+    shell("wm", "dismiss-keyguard")
+
+
+def notification_action(action):
+    shell("cmd", "statusbar", "expand-notifications")
+    try:
+        try:
+            node = read_node(action)
+        except AssertionError:
+            nodes = visible_nodes()
+            expand = next((node for node in nodes if node.get("resource-id", "").endswith(":id/expand_button")), None)
+            if expand is None:
+                raise
+            tap(expand)
+            node = read_node(action)
+        assert node.get("package") == "com.android.systemui", f"Missing Android notification action {action}"
+        tap(node)
+    finally:
+        shell("cmd", "statusbar", "collapse")
+
+
+def verify_background_run():
+    for permission in ("ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION", "POST_NOTIFICATIONS"):
+        shell("pm", "grant", TRAINING, f"android.permission.{permission}")
+    shell("cmd", "location", "set-location-enabled", "true")
+    launch(TRAINING)
+    tap_label("ラン")
+    tap_label("計測を始める", scroll=True)
+    started = await_checkpoint(lambda value: value["phase"] == "running", "GPS never started")
+    fix(0)
+    time.sleep(3)
+
+    shell("input", "keyevent", "KEYCODE_SLEEP")
+    time.sleep(.6)
+    assert re.search(r"mWakefulness=(?:Asleep|Dozing)|Display Power: state=OFF", shell("dumpsys", "power"))
+    try:
+        for step in range(1, 6):
+            fix(step)
+            time.sleep(3.5)
+        locked = await_checkpoint(
+            lambda value: value["id"] == started["id"] and value["distanceMeters"] >= 55,
+            "GPS distance did not advance with the display off",
+        )
+        assert locked["elapsedMillis"] > started["elapsedMillis"]
+        adb("emu", "geo", "fix", "141.0000", "36.0000")
+        time.sleep(6)
+        assert checkpoint()["distanceMeters"] - locked["distanceMeters"] < 100
+    finally:
+        wake_screen()
+
+    notification_action("一時停止")
+    paused = await_checkpoint(lambda value: value["phase"] == "paused", "Notification did not pause GPS")
+    fix(6)
+    time.sleep(5)
+    assert checkpoint()["distanceMeters"] == paused["distanceMeters"]
+    assert checkpoint()["elapsedMillis"] == paused["elapsedMillis"]
+    notification_action("再開")
+    resumed = await_checkpoint(lambda value: value["phase"] == "running", "Notification did not resume GPS")
+    assert resumed["id"] == started["id"]
+
+    launch(TRAINING)  # Force-stop the process, then recover the last checkpoint.
+    tap_label("ラン")
+    read_node("計測を再開", scroll=True)
+    recovery = await_checkpoint(lambda value: value["phase"] == "paused", "GPS checkpoint did not recover")
+    assert recovery["id"] == started["id"]
+    assert recovery["activityDay"] == started["activityDay"]
+    assert recovery["distanceMeters"] >= locked["distanceMeters"]
+    tap_label("計測を再開", scroll=True)
+    await_checkpoint(lambda value: value["phase"] == "running", "Recovered run could not resume")
+    notification_action("終了")
+    await_checkpoint(lambda value: value["phase"] == "finished", "Notification did not finish GPS")
+    tap_label("記録を確認する", scroll=True)
+    tap_label("保存する", scroll=True)
+    print("Verified screen-off GPS distance, notification actions, and recovery", flush=True)
+
+
+def verify_location_denial():
+    for name in ("ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"):
+        permission = f"android.permission.{name}"
+        shell("pm", "revoke", TRAINING, permission)
+        shell("pm", "clear-permission-flags", TRAINING, permission, "user-set", "user-fixed")
+    launch(TRAINING)
+    tap_label("ラン")
+    tap_label("計測を始める", scroll=True)
+    tap(read_node(("Don't allow", "Don’t allow", "許可しない")))
+    read_node("時間を計測中", exact=False, scroll=True)
+    read_node("一時停止", scroll=True)
+    assert checkpoint() is None
+    tap_label("終了・保存", scroll=True)
+    read_node("ランを保存", scroll=True)
+    print("Verified Android permission denial falls back to the run timer", flush=True)
+
+
+def main():
+    assert "uid=0" in shell("id"), "This test requires the private rootable CI emulator"
+    verify_upgrade()
+    verify_background_run()
+    verify_location_denial()
+
+
+if __name__ == "__main__":
+    main()
