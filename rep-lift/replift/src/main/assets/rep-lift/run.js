@@ -36,6 +36,15 @@
     return seconds > 0 && result > 0 && Number.isFinite(result) ? result : null;
   }
 
+  function localDay(timestamp) {
+    const date = new Date(timestamp);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  }
+
+  function newId() {
+    return global.crypto?.randomUUID?.() ?? `run-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+
   class RunTracker {
     constructor({
       onChange = () => {},
@@ -43,15 +52,22 @@
       secureContext = global.isSecureContext !== false || typeof global.RepLiftNative?.requestLocation === "function",
       document = global.document,
       now = Date.now,
+      native = global.RepLiftNative,
     } = {}) {
       this.onChange = onChange;
       this.geolocation = secureContext ? geolocation : null;
       this.document = document;
       this.now = now;
+      this.native = typeof native?.getGpsRun === 'function' ? native : null;
+      this.nativeRun = null;
+      this.nativeStarting = false;
+      this.finishRequest = null;
       this.phase = 'idle';
       this.gps = 'off';
       this.source = 'manual';
       this.date = null;
+      this.id = null;
+      this.activityDay = null;
       this.distanceMeters = 0;
       this.splitDistanceMeters = 0;
       this.splitSeconds = 0;
@@ -66,38 +82,73 @@
       this.lastFix = null;
       this.accuracyMeters = null;
       this.onVisibility = this.onVisibility.bind(this);
+      if (this.native) {
+        const snapshot = JSON.parse(this.native.getGpsRun());
+        if (snapshot.id) this.nativeRun = snapshot;
+        global.__repliftGpsRun = (state) => this.acceptNative(state);
+      }
     }
 
+    get isNativeGps() { return Boolean(this.native); }
+
     get canGps() {
-      return typeof this.geolocation?.watchPosition === 'function';
+      return this.isNativeGps || typeof this.geolocation?.watchPosition === 'function';
     }
 
     snapshot() {
+      if (this.nativeRun) return this.nativeRun;
       const elapsed = this.accumulatedMs + this.currentIntervalMs();
       const seconds = Math.floor(elapsed / 1000);
       const distanceKm = Math.round(this.distanceMeters) / 1000;
       return {
-        phase: this.phase,
+        phase: this.nativeStarting ? 'starting' : this.phase,
         seconds,
         distanceKm,
         paceSeconds: pace(seconds, distanceKm),
         splitPaceSeconds: this.splitPaceSeconds,
         gps: this.gps,
         canGps: this.canGps,
-        source: this.source,
+        source: this.nativeStarting ? 'gps' : this.source,
         date: this.date,
+        id: this.id,
+        activityDay: this.activityDay,
         accuracyMeters: this.accuracyMeters,
         foreground: !this.document?.hidden,
       };
     }
 
-    start({ gps = true } = {}) {
-      if (this.phase === 'running' || this.phase === 'paused') return this.snapshot();
+    acceptNative(state) {
+      if (!state || typeof state.phase !== 'string') return;
+      if (state.id) {
+        this.nativeStarting = false;
+        this.nativeRun = state;
+        this.emit();
+        if (state.phase === 'finished' && this.finishRequest?.id === state.id) this.settleFinish(state);
+      } else if (this.nativeStarting && ['denied', 'unavailable', 'error'].includes(state.gps)) {
+        this.nativeStarting = false;
+        this.start({ gps: false, fallback: state.gps });
+      } else if (this.nativeRun) {
+        this.nativeRun = null;
+        this.settleFinish(null);
+        this.emit();
+      }
+    }
+
+    start({ gps = true, fallback = 'off' } = {}) {
+      if (this.nativeRun || this.nativeStarting || this.phase !== 'idle') return this.snapshot();
+      if (gps && this.native) {
+        this.nativeStarting = true;
+        this.emit();
+        this.native.startGpsRun();
+        return this.snapshot();
+      }
       this.clearSession();
       this.source = gps ? 'gps' : 'manual';
-      this.gps = gps ? (this.canGps ? 'searching' : 'unavailable') : 'off';
+      this.gps = gps ? (this.canGps ? 'searching' : 'unavailable') : fallback;
       this.startedAt = this.now();
       this.date = new Date(this.startedAt).toISOString();
+      this.id = newId();
+      this.activityDay = localDay(this.startedAt);
       this.phase = 'running';
       this.document?.addEventListener('visibilitychange', this.onVisibility);
       this.startTicker();
@@ -106,6 +157,10 @@
     }
 
     pause() {
+      if (this.nativeRun) {
+        if (this.nativeRun.phase === 'running') this.native.pauseGpsRun(this.nativeRun.id);
+        return this.snapshot();
+      }
       if (this.phase !== 'running') return this.snapshot();
       this.accumulatedMs += this.currentIntervalMs();
       this.startedAt = null;
@@ -116,6 +171,10 @@
     }
 
     resume() {
+      if (this.nativeRun) {
+        if (this.nativeRun.phase === 'paused') this.native.resumeGpsRun(this.nativeRun.id);
+        return this.snapshot();
+      }
       if (this.phase !== 'paused') return this.snapshot();
       this.startedAt = this.now();
       this.phase = 'running';
@@ -125,6 +184,16 @@
     }
 
     finish() {
+      if (this.nativeRun) {
+        const { id, phase } = this.nativeRun;
+        if (phase === 'finished') return this.nativeRun;
+        if (this.finishRequest) return this.finishRequest.promise;
+        let resolve;
+        const promise = new Promise((done) => { resolve = done; });
+        this.finishRequest = { id, promise, resolve, timeout: setTimeout(() => this.settleFinish(null), 8000) };
+        this.native.finishGpsRun(id);
+        return promise;
+      }
       if (this.phase === 'idle') return null;
       if (this.phase === 'running') this.accumulatedMs += this.currentIntervalMs();
       this.startedAt = null;
@@ -132,11 +201,27 @@
       this.stopTicker();
       this.stopWatch();
       this.document?.removeEventListener('visibilitychange', this.onVisibility);
-      const { seconds, distanceKm, paceSeconds, source, date } = this.emit();
-      return { seconds, distanceKm, paceSeconds, source, date };
+      return this.emit();
+    }
+
+    settleFinish(state) {
+      if (!this.finishRequest) return;
+      const request = this.finishRequest;
+      this.finishRequest = null;
+      clearTimeout(request.timeout);
+      request.resolve(state);
+    }
+
+    acknowledgeSaved(id) {
+      const snapshot = this.snapshot();
+      if (snapshot.phase === 'finished' && snapshot.id === id) this.reset();
     }
 
     reset() {
+      if (this.nativeRun) {
+        this.native.clearGpsRun(this.nativeRun.id);
+        return this.snapshot();
+      }
       this.clearSession();
       return this.emit();
     }
@@ -149,6 +234,8 @@
       this.gps = 'off';
       this.source = 'manual';
       this.date = null;
+      this.id = null;
+      this.activityDay = null;
       this.distanceMeters = 0;
       this.splitDistanceMeters = 0;
       this.splitSeconds = 0;

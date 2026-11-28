@@ -1,0 +1,192 @@
+package jp.replift.training;
+
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
+
+import java.util.Locale;
+
+/** Collects GPS only for the run explicitly started by the user. */
+public final class GpsRunService extends Service implements LocationListener {
+    static final String START = "start";
+    static final String RESUME = "resume";
+    static final String PAUSE = "pause";
+    static final String FINISH = "finish";
+    static final String DISCARD = "discard";
+    static final String OPEN_RUN = "jp.replift.training.OPEN_RUN";
+    private static final String RUN_ID = "id";
+    private static final String CHANNEL = "run_tracking";
+    private static final int NOTIFICATION_ID = 7330;
+    private static final long SAVE_INTERVAL_MS = 5000;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private GpsRunSession run;
+    private LocationManager locationManager;
+    private NotificationManager notifications;
+    private boolean watching;
+    private long lastSave;
+
+    private final Runnable ticker = new Runnable() {
+        @Override public void run() {
+            if (!GpsRunService.this.run.isRunning()) return;
+            if (!hasPreciseLocation(GpsRunService.this)) {
+                GpsRunService.this.run.pause(true);
+                leaveForeground();
+                return;
+            }
+            GpsRunService.this.run.tick();
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastSave >= SAVE_INTERVAL_MS) {
+                GpsRunService.this.run.checkpoint();
+                lastSave = now;
+                notifications.notify(NOTIFICATION_ID, notification());
+            }
+            handler.postDelayed(this, 1000);
+        }
+    };
+
+    static boolean hasPreciseLocation(Context context) {
+        return context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    static Intent command(Context context, String action, String id) {
+        return new Intent(context, GpsRunService.class).setAction(action).putExtra(RUN_ID, id);
+    }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        run = GpsRunSession.get(this);
+        locationManager = getSystemService(LocationManager.class);
+        notifications = getSystemService(NotificationManager.class);
+        NotificationChannel channel = new NotificationChannel(CHANNEL, "ラン計測", NotificationManager.IMPORTANCE_LOW);
+        channel.setShowBadge(false);
+        notifications.createNotificationChannel(channel);
+    }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent == null ? null : intent.getAction();
+        if (action == null) {
+            if (!run.hasForegroundService()) stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        String id = intent.getStringExtra(RUN_ID);
+        if ((START.equals(action) && run.isIdle()) || (RESUME.equals(action) && run.isPaused() && run.matches(id))) {
+            enterTracking();
+        } else if (run.matches(id) && PAUSE.equals(action)) {
+            run.pause(false);
+            stopWatching();
+            notifications.notify(NOTIFICATION_ID, notification());
+        } else if (run.matches(id) && FINISH.equals(action)) {
+            run.finish();
+            leaveForeground();
+        } else if (run.matches(id) && DISCARD.equals(action)) {
+            run.discard();
+            leaveForeground();
+        } else if (!run.hasForegroundService()) {
+            stopSelf(startId);
+        }
+        return START_NOT_STICKY;
+    }
+
+    private void enterTracking() {
+        if (!hasPreciseLocation(this) || locationManager == null
+                || !locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            run.reportStartFailure(hasPreciseLocation(this) ? "unavailable" : "denied");
+            leaveForeground();
+            return;
+        }
+        try {
+            if (!run.hasForegroundService()) {
+                startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+                run.setForegroundService(true);
+            }
+            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper());
+            watching = true;
+        } catch (IllegalStateException | IllegalArgumentException | SecurityException failure) {
+            run.reportStartFailure(hasPreciseLocation(this) ? "unavailable" : "denied");
+            leaveForeground();
+            return;
+        }
+        if (run.isIdle()) run.start();
+        else run.resume();
+        lastSave = SystemClock.elapsedRealtime();
+        handler.removeCallbacks(ticker);
+        handler.postDelayed(ticker, 1000);
+        notifications.notify(NOTIFICATION_ID, notification());
+    }
+
+    @Override public void onLocationChanged(Location location) { run.onFix(location); }
+
+    @Override public void onProviderDisabled(String provider) { run.onProviderStatus("unavailable"); }
+
+    @Override public void onProviderEnabled(String provider) { run.onProviderStatus("searching"); }
+
+    @Override public void onStatusChanged(String provider, int status, Bundle extras) { }
+
+    private void stopWatching() {
+        handler.removeCallbacks(ticker);
+        if (watching && locationManager != null) locationManager.removeUpdates(this);
+        watching = false;
+    }
+
+    private void leaveForeground() {
+        stopWatching();
+        run.setForegroundService(false);
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    private Notification notification() {
+        Intent open = new Intent(this, MainActivity.class).setAction(OPEN_RUN)
+                .setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent content = PendingIntent.getActivity(this, 0, open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        long seconds = run.seconds();
+        String progress = String.format(Locale.JAPAN, "%d:%02d  ·  %.2f km", seconds / 60, seconds % 60, run.distanceKm());
+        Notification.Builder notice = new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setContentTitle(run.isPaused() ? "REP LIFT · ラン一時停止中" : "REP LIFT · ラン計測中")
+                .setContentText(progress)
+                .setContentIntent(content)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setShowWhen(false);
+        if (run.id() != null) {
+            notice.addAction(run.isPaused() ? android.R.drawable.ic_media_play : android.R.drawable.ic_media_pause,
+                    run.isPaused() ? "再開" : "一時停止", serviceAction(run.isPaused() ? RESUME : PAUSE, 1));
+            notice.addAction(android.R.drawable.ic_menu_close_clear_cancel, "終了", serviceAction(FINISH, 2));
+        }
+        return notice.build();
+    }
+
+    private PendingIntent serviceAction(String action, int request) {
+        return PendingIntent.getService(this, request, command(this, action, run.id()),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    @Override public void onDestroy() {
+        stopWatching();
+        if (run.hasForegroundService()) run.pause(true);
+        run.setForegroundService(false);
+        super.onDestroy();
+    }
+
+    @Override public IBinder onBind(Intent ignored) { return null; }
+}

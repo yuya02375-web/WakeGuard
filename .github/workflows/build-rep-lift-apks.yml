@@ -8,6 +8,7 @@ on:
       - 'rep-lift/**'
       - '.github/workflows/build-rep-lift-apks.yml'
       - 'tools/verify_rep_lift_link.py'
+      - 'tools/verify_rep_lift_upgrade.py'
 
 permissions:
   contents: read
@@ -19,6 +20,13 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
+      - name: Check out REP LIFT 1.0.6 for the upgrade test
+        uses: actions/checkout@v4
+        with:
+          ref: 0aa071752ef933afe1eb4ef5f70c3b58774d737d
+          path: rep-lift-baseline
+          sparse-checkout: rep-lift
+          persist-credentials: false
 
       - uses: actions/setup-java@v5
         with:
@@ -63,6 +71,7 @@ jobs:
           cp -R app WakeGuard/app
           (cd WakeGuard && gradle -Pandroid.useAndroidX=true :app:assembleRelease --stacktrace)
           (cd rep-lift && gradle :replift:assembleRelease --stacktrace)
+          (cd rep-lift-baseline/rep-lift && gradle :replift:assembleRelease --stacktrace)
 
       - name: Restore stable signing key
         env:
@@ -91,7 +100,9 @@ jobs:
           EXPECTED="DB95A00E32A6B4C3F54D43B91CF67155DCA7057C2C0EE145F5FB98178F311C2E"
           mkdir -p android-release
           sign() {
-            local input="$1" output="android-release/$2.apk" pkg="$3" code="$4" version="$5"
+            local input="$1" pkg="$3" code="$4" version="$5" folder="${6:-android-release}"
+            local output="$folder/$2.apk"
+            mkdir -p "$folder"
             "$SIGNER" sign --ks "$KEY" --ks-type PKCS12 \
               --ks-key-alias "$WAKEGUARD_KEY_ALIAS" --ks-pass env:WAKEGUARD_KEYSTORE_PASSWORD \
               --key-pass env:WAKEGUARD_KEY_PASSWORD --v2-signing-enabled true \
@@ -99,24 +110,25 @@ jobs:
             "$SIGNER" verify --verbose --print-certs "$output" > "$RUNNER_TEMP/apk-signature.txt"
             test "$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-signature.txt" | tr '[:lower:]' '[:upper:]')" = "$EXPECTED"
             "$AAPT" dump badging "$output" | grep -F "package: name='$pkg' versionCode='$code' versionName='$version'"
-            (cd android-release && sha256sum "$2.apk" > "$2.apk.sha256")
+            (cd "$folder" && sha256sum "$2.apk" > "$2.apk.sha256")
           }
           sign WakeGuard/app/build/outputs/apk/release/app-release-unsigned.apk WakeGuard-2.17.54-link jp.wakeguard.alarm 262 2.17.54
-          sign rep-lift/replift/build/outputs/apk/release/replift-release-unsigned.apk REP-LIFT-1.0.6 jp.replift.training 7 1.0.6
+          sign rep-lift/replift/build/outputs/apk/release/replift-release-unsigned.apk REP-LIFT-1.1.0 jp.replift.training 8 1.1.0
+          sign rep-lift-baseline/rep-lift/replift/build/outputs/apk/release/replift-release-unsigned.apk REP-LIFT-1.0.6 jp.replift.training 7 1.0.6 test-apks
           "$AAPT" dump xmltree android-release/WakeGuard-2.17.54-link.apk AndroidManifest.xml > "$RUNNER_TEMP/wakeguard-manifest.txt"
           if grep -Fq 'WorkoutActivity' "$RUNNER_TEMP/wakeguard-manifest.txt"; then exit 1; fi
           if unzip -Z1 android-release/WakeGuard-2.17.54-link.apk | grep '^assets/rep-lift/' > /dev/null; then exit 1; fi
           "$AAPT" dump resources android-release/WakeGuard-2.17.54-link.apk > "$RUNNER_TEMP/wakeguard-resources.txt"
           grep -F 'drawable/ic_ignido_action_flame_foreground' "$RUNNER_TEMP/wakeguard-resources.txt"
           grep -F 'drawable/ic_ignido_action_flame_monochrome' "$RUNNER_TEMP/wakeguard-resources.txt"
-          unzip -Z1 android-release/REP-LIFT-1.0.6.apk > "$RUNNER_TEMP/rep-lift-entries.txt"
+          unzip -Z1 android-release/REP-LIFT-1.1.0.apk > "$RUNNER_TEMP/rep-lift-entries.txt"
           for stage in egg ember flame hatchling adult stellar infinite; do
             grep -Fx "assets/rep-lift/wakeguard-art/ignido_stage_${stage}_motion.webp" "$RUNNER_TEMP/rep-lift-entries.txt"
             grep -Fx "assets/rep-lift/wakeguard-art/ignido_stage_${stage}_still.webp" "$RUNNER_TEMP/rep-lift-entries.txt"
             grep -F "drawable/ignido_stage_${stage}" "$RUNNER_TEMP/wakeguard-resources.txt"
           done
           if grep -Eq 'ignido_burst_|ignido_ignition_art' "$RUNNER_TEMP/rep-lift-entries.txt" "$RUNNER_TEMP/wakeguard-resources.txt"; then exit 1; fi
-          "$AAPT" dump resources android-release/REP-LIFT-1.0.6.apk > "$RUNNER_TEMP/rep-lift-resources.txt"
+          "$AAPT" dump resources android-release/REP-LIFT-1.1.0.apk > "$RUNNER_TEMP/rep-lift-resources.txt"
           grep -F 'drawable/ignido_replift_foreground' "$RUNNER_TEMP/rep-lift-resources.txt"
           grep -F 'drawable/ignido_replift_monochrome' "$RUNNER_TEMP/rep-lift-resources.txt"
           if grep -Fq 'drawable/ic_replift_launcher_foreground' "$RUNNER_TEMP/rep-lift-resources.txt"; then exit 1; fi
@@ -129,16 +141,26 @@ jobs:
             android-release/*.apk.sha256
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: REP-LIFT-Upgrade-Baseline
+          path: test-apks/REP-LIFT-1.0.6.apk
+          if-no-files-found: error
+
   verify-link:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: REP-LIFT-Android-APKs
           path: android-release
+      - uses: actions/download-artifact@v4
+        with:
+          name: REP-LIFT-Upgrade-Baseline
+          path: test-apks
       - name: Enable KVM access
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -146,7 +168,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Install the image decoder for the motion check
         run: sudo apt-get install -y --no-install-recommends python3-pil
-      - name: Open both independent apps and check optional linking
+      - name: Check independent linking, signed upgrade, and lock-screen GPS
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -154,7 +176,7 @@ jobs:
           arch: x86_64
           profile: pixel_5
           disable-animations: false
-          script: /usr/bin/python3 tools/verify_rep_lift_link.py
+          script: /usr/bin/python3 tools/verify_rep_lift_link.py && /usr/bin/python3 tools/verify_rep_lift_upgrade.py
       - uses: actions/upload-artifact@v4
         with:
           name: REP-LIFT-Link-Preview

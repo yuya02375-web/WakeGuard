@@ -7,16 +7,11 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
-import android.location.Location;
-import android.location.LocationListener;
-import android.location.LocationManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Looper;
 import android.view.View;
 import android.view.WindowInsets;
-import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -34,16 +29,14 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 public final class MainActivity extends Activity {
@@ -58,31 +51,44 @@ public final class MainActivity extends Activity {
     private static final int GPS_PERMISSION = 7301;
     private static final int IMPORT_BACKUP = 7302;
     private static final int EXPORT_BACKUP = 7303;
+    private static final int RUN_NOTIFICATION_PERMISSION = 7304;
     private static final int MAX_BACKUP_BYTES = 20 * 1024 * 1024;
     private static final ExecutorService FILE_WORKER = Executors.newSingleThreadExecutor();
 
-    private final Set<Integer> requestedWatches = new HashSet<>();
-    private final Map<Integer, LocationListener> nativeWatches = new HashMap<>();
     private final AtomicReference<Backup> stagedImport = new AtomicReference<>();
-    private LocationManager locations;
+    private final Consumer<String> runObserver = snapshot -> {
+        evaluate("window.__repliftGpsRun?.(" + snapshot + ");");
+        offerRunNotifications();
+    };
+    private GpsRunSession gpsRun;
     private WakeGuardLink link;
     private WebView webView;
     private boolean running;
     private boolean requestingLocationPermission;
+    private String queuedRunAction;
+    private String queuedRunId;
     private byte[] stagedExport;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        locations = getSystemService(LocationManager.class);
+        gpsRun = GpsRunSession.get(this);
         link = new WakeGuardLink(this, progress -> runOnUiThread(() ->
                 evaluate("window.__repliftWakeGuardState?.(" + progress + ");")));
         configureWindow();
         configureWebView();
+        gpsRun.observe(runObserver);
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
-        if (state == null || webView.restoreState(state) == null) webView.loadUrl(INDEX);
+        if (GpsRunService.OPEN_RUN.equals(getIntent().getAction())) webView.loadUrl(INDEX + "#run");
+        else if (state == null || webView.restoreState(state) == null) webView.loadUrl(INDEX);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (GpsRunService.OPEN_RUN.equals(intent.getAction())) evaluate("window.location.hash = 'run';");
     }
 
     private void configureWindow() {
@@ -135,7 +141,10 @@ public final class MainActivity extends Activity {
             }
 
             @Override public void onPageFinished(WebView view, String url) {
-                if (isIndex(Uri.parse(url))) link.refresh();
+                if (isIndex(Uri.parse(url))) {
+                    link.refresh();
+                    runObserver.accept(gpsRun.snapshot());
+                }
             }
         });
         root.addView(webView, new FrameLayout.LayoutParams(-1, -1));
@@ -211,22 +220,26 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void recordActivity(String date) { link.record(date); }
         @JavascriptInterface public void restoreActivityDays(String dates) { link.restore(dates); }
 
-        @JavascriptInterface public void requestLocation(int id) {
-            runOnUiThread(() -> beginWatch(id));
+        @JavascriptInterface public String getGpsRun() { return gpsRun.snapshot(); }
+
+        @JavascriptInterface public void startGpsRun() {
+            runOnUiThread(() -> requestRunStart(GpsRunService.START, null));
         }
 
-        @JavascriptInterface public void stopLocation(int id) {
-            runOnUiThread(() -> {
-                requestedWatches.remove(id);
-                stopNativeWatch(id);
-            });
+        @JavascriptInterface public void resumeGpsRun(String id) {
+            runOnUiThread(() -> requestRunStart(GpsRunService.RESUME, id));
         }
 
-        @JavascriptInterface public void keepRunScreenOn(boolean active) {
-            runOnUiThread(() -> {
-                if (active) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            });
+        @JavascriptInterface public void pauseGpsRun(String id) {
+            runOnUiThread(() -> changeRun(GpsRunService.PAUSE, id));
+        }
+
+        @JavascriptInterface public void finishGpsRun(String id) {
+            runOnUiThread(() -> changeRun(GpsRunService.FINISH, id));
+        }
+
+        @JavascriptInterface public void clearGpsRun(String id) {
+            runOnUiThread(() -> changeRun(GpsRunService.DISCARD, id));
         }
 
         @JavascriptInterface public void openBackup() {
@@ -242,91 +255,60 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean preciseLocation() {
-        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-    }
-
-    private boolean hasLocationPermission() {
-        return preciseLocation() || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED;
-    }
-
-    private void beginWatch(int id) {
-        if (id <= 0 || requestedWatches.size() >= 4) return;
-        requestedWatches.add(id);
-        if (hasLocationPermission()) {
-            if (running) startNativeWatch(id);
-        } else if (!requestingLocationPermission) {
+    private void requestRunStart(String action, String id) {
+        boolean ready = GpsRunService.START.equals(action) ? gpsRun.isIdle() : gpsRun.isPaused() && gpsRun.matches(id);
+        if (queuedRunAction != null || !ready) return;
+        queuedRunAction = action;
+        queuedRunId = id;
+        if (!GpsRunService.hasPreciseLocation(this)) {
             requestingLocationPermission = true;
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION}, GPS_PERMISSION);
-        }
+        } else startQueuedRun();
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode != GPS_PERMISSION) return;
         requestingLocationPermission = false;
-        if (!hasLocationPermission()) {
-            for (int id : requestedWatches) locationError(id, 1);
-            requestedWatches.clear();
-        } else if (running) {
-            for (int id : requestedWatches) startNativeWatch(id);
+        if (GpsRunService.hasPreciseLocation(this)) startQueuedRun();
+        else {
+            queuedRunAction = null;
+            queuedRunId = null;
+            gpsRun.reportStartFailure("denied");
         }
     }
 
-    private void startNativeWatch(int id) {
-        if (nativeWatches.containsKey(id)) return;
-        if (locations == null) { locationError(id, 2); return; }
-        String provider = preciseLocation() ? LocationManager.GPS_PROVIDER : LocationManager.NETWORK_PROVIDER;
-        LocationListener listener = new LocationListener() {
-            private boolean first = true;
-
-            @Override public void onLocationChanged(Location location) {
-                if (nativeWatches.get(id) != this || !running) return;
-                float accuracy = location.hasAccuracy() ? location.getAccuracy() : -1f;
-                if (!Float.isFinite(accuracy) || !Double.isFinite(location.getLatitude())
-                        || !Double.isFinite(location.getLongitude())) return;
-                evaluate("window.__repliftLocation?.(" + id + "," + location.getLatitude() + ","
-                        + location.getLongitude() + "," + accuracy + "," + location.getTime() + "," + first + ");");
-                first = false;
-            }
-
-            @Override public void onProviderDisabled(String provider) {
-                if (nativeWatches.get(id) == this) locationError(id, 2);
-                first = true;
-            }
-
-            @Override public void onProviderEnabled(String provider) { first = true; }
-
-            @Override public void onStatusChanged(String provider, int status, Bundle extras) {
-                // Android 10's LocationListener requires this callback.
-            }
-        };
-        nativeWatches.put(id, listener);
+    private void startQueuedRun() {
+        if (!running || requestingLocationPermission || queuedRunAction == null) return;
+        Intent command = GpsRunService.command(this, queuedRunAction, queuedRunId);
+        queuedRunAction = null;
+        queuedRunId = null;
         try {
-            locations.requestLocationUpdates(provider, 1000L, 0f, listener, Looper.getMainLooper());
-            if (!locations.isProviderEnabled(provider)) locationError(id, 2);
-        } catch (SecurityException | IllegalArgumentException e) {
-            stopNativeWatch(id);
-            locationError(id, 2);
+            if (gpsRun.hasForegroundService()) startService(command);
+            else startForegroundService(command);
+        } catch (IllegalStateException | SecurityException failure) {
+            gpsRun.reportStartFailure("unavailable");
         }
     }
 
-    private void locationError(int id, int code) {
-        evaluate("window.__repliftLocationError?.(" + id + "," + code + ");");
-    }
-
-    private void stopNativeWatch(int id) {
-        LocationListener listener = nativeWatches.remove(id);
-        if (listener != null && locations != null) {
-            try { locations.removeUpdates(listener); }
-            catch (SecurityException ignored) { /* Permission changed; no update can be delivered. */ }
+    private void offerRunNotifications() {
+        if (running && gpsRun.isRunning() && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED && !getPreferences(MODE_PRIVATE).getBoolean("asked_run_notification", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("asked_run_notification", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, RUN_NOTIFICATION_PERMISSION);
         }
     }
 
-    private void stopNativeWatches() {
-        for (int id : new ArrayList<>(nativeWatches.keySet())) stopNativeWatch(id);
+    private void changeRun(String action, String id) {
+        if (!gpsRun.matches(id)) return;
+        if (gpsRun.hasForegroundService()) {
+            startService(GpsRunService.command(this, action, id));
+        } else if (GpsRunService.FINISH.equals(action)) {
+            gpsRun.finish();
+        } else if (GpsRunService.DISCARD.equals(action)) {
+            gpsRun.discard();
+        }
     }
 
     private void pickBackup() {
@@ -410,20 +392,19 @@ public final class MainActivity extends Activity {
         super.onResume();
         running = true;
         if (webView != null) webView.onResume();
-        if (hasLocationPermission()) for (int id : requestedWatches) startNativeWatch(id);
+        startQueuedRun();
+        runObserver.accept(gpsRun.snapshot());
         link.refresh();
     }
 
     @Override protected void onPause() {
         running = false;
-        stopNativeWatches();
         if (webView != null) webView.onPause();
         super.onPause();
     }
 
     @Override protected void onDestroy() {
-        requestedWatches.clear();
-        stopNativeWatches();
+        gpsRun.removeObserver(runObserver);
         stagedImport.set(null);
         if (webView != null) {
             webView.removeJavascriptInterface(SCRIPT_BRIDGE);

@@ -1,0 +1,90 @@
+package jp.replift.training;
+
+import java.util.ArrayList;
+import java.util.List;
+
+final class GpsRunMetrics {
+    private static final double EARTH_RADIUS_METERS = 6_371_000;
+    private static final double LAP_METERS = 1000;
+    private static final long MAX_FIX_AGE_MS = 20_000;
+    private static final long MAX_FIX_GAP_MS = 30_000;
+    private static final double MAX_SPEED_METERS_PER_SECOND = 12;
+
+    enum Quality { GOOD, WEAK, STALE }
+
+    private record Fix(double latitude, double longitude, double accuracy,
+                       long time, long activeMillis) { }
+
+    private Fix baseline;
+    private double distanceMeters;
+    private double lapDistanceMeters;
+    private long lapStartedAtActiveMillis;
+    private final List<Integer> laps = new ArrayList<>();
+
+    GpsRunMetrics() { }
+
+    GpsRunMetrics(double distanceMeters, double lapDistanceMeters,
+                  long lapStartedAtActiveMillis, List<Integer> laps) {
+        this.distanceMeters = distanceMeters;
+        this.lapDistanceMeters = lapDistanceMeters;
+        this.lapStartedAtActiveMillis = lapStartedAtActiveMillis;
+        this.laps.addAll(laps);
+    }
+
+    Quality addFix(double latitude, double longitude, double accuracy, long fixTime,
+                   long now, long startedAt, long activeMillis) {
+        if (fixTime < now - MAX_FIX_AGE_MS || fixTime > now + 1000 || fixTime < startedAt) {
+            return Quality.STALE;
+        }
+        if (!Double.isFinite(latitude) || Math.abs(latitude) > 90
+                || !Double.isFinite(longitude) || Math.abs(longitude) > 180
+                || !Double.isFinite(accuracy) || accuracy < 0 || accuracy > 45) {
+            return Quality.WEAK;
+        }
+
+        Fix current = new Fix(latitude, longitude, accuracy, fixTime, activeMillis);
+        if (baseline == null || current.time() - baseline.time() >= MAX_FIX_GAP_MS) {
+            baseline = current;
+            return Quality.GOOD;
+        }
+
+        long interval = current.time() - baseline.time();
+        if (interval <= 0) return Quality.STALE;
+        double meters = distanceBetween(baseline, current);
+        if (meters / (interval / 1000.0) > MAX_SPEED_METERS_PER_SECOND) return Quality.WEAK;
+        if (meters < Math.max(5, (baseline.accuracy() + current.accuracy()) * 0.55)) {
+            return Quality.GOOD;
+        }
+
+        distanceMeters += meters;
+        double remaining = LAP_METERS - lapDistanceMeters;
+        if (meters >= remaining) {
+            long boundaryTime = baseline.activeMillis() + Math.round(
+                    (current.activeMillis() - baseline.activeMillis()) * remaining / meters);
+            laps.add(Math.max(1, (int) Math.round((boundaryTime - lapStartedAtActiveMillis) / 1000.0)));
+            lapStartedAtActiveMillis = boundaryTime;
+            lapDistanceMeters = meters - remaining;
+        } else {
+            lapDistanceMeters += meters;
+        }
+        baseline = current;
+        return Quality.GOOD;
+    }
+
+    private static double distanceBetween(Fix from, Fix to) {
+        double lat = Math.toRadians(to.latitude() - from.latitude());
+        double lon = Math.toRadians(to.longitude() - from.longitude());
+        double sinLat = Math.sin(lat / 2);
+        double sinLon = Math.sin(lon / 2);
+        double square = sinLat * sinLat + Math.cos(Math.toRadians(from.latitude()))
+                * Math.cos(Math.toRadians(to.latitude())) * sinLon * sinLon;
+        return EARTH_RADIUS_METERS * 2 * Math.asin(Math.sqrt(Math.min(1, square)));
+    }
+
+    void resetBaseline() { baseline = null; }
+    double distanceMeters() { return distanceMeters; }
+    double lapDistanceMeters() { return lapDistanceMeters; }
+    long lapStartedAtActiveMillis() { return lapStartedAtActiveMillis; }
+    List<Integer> lapSeconds() { return laps; }
+    int lastLapSeconds() { return laps.isEmpty() ? 0 : laps.get(laps.size() - 1); }
+}
