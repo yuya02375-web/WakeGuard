@@ -10,6 +10,7 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.View;
 import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
@@ -258,6 +259,7 @@ public final class MainActivity extends Activity {
     private void requestRunStart(String action, String id) {
         boolean ready = GpsRunService.START.equals(action) ? gpsRun.isIdle() : gpsRun.isPaused() && gpsRun.matches(id);
         if (queuedRunAction != null || !ready) return;
+        Log.d("RepLiftRun", "GPS start requested from the app");
         queuedRunAction = action;
         queuedRunId = id;
         if (!GpsRunService.hasPreciseLocation(this)) {
@@ -288,6 +290,7 @@ public final class MainActivity extends Activity {
             if (gpsRun.hasForegroundService()) startService(command);
             else startForegroundService(command);
         } catch (IllegalStateException | SecurityException failure) {
+            Log.w("RepLiftRun", "Could not launch the GPS foreground service", failure);
             gpsRun.reportStartFailure("unavailable");
         }
     }

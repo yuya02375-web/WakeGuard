@@ -28,7 +28,9 @@ def launch(package):
 
 
 def visible_nodes():
-    shell("uiautomator", "dump", "/sdcard/replift-ui.xml")
+    output = shell("uiautomator", "dump", "/sdcard/replift-ui.xml")
+    if "dumped to:" not in output:
+        raise ElementTree.ParseError("Android accessibility hierarchy was not available")
     xml = shell("cat", "/sdcard/replift-ui.xml")
     return list(ElementTree.fromstring(xml).iter("node"))
 
@@ -40,7 +42,7 @@ def label_matches(node, label, exact):
     )
 
 
-def read_node(label, *, exact=True, scroll=False):
+def read_node(label, *, exact=True, scroll=False, package=None):
     labels = (label,) if isinstance(label, str) else label
     last = []
     for attempt in range(8 if scroll else 6):
@@ -51,7 +53,8 @@ def read_node(label, *, exact=True, scroll=False):
             continue
         last = nodes
         for node in nodes:
-            if any(label_matches(node, wanted, exact) for wanted in labels):
+            if (package is None or node.get("package") == package) and any(
+                    label_matches(node, wanted, exact) for wanted in labels):
                 return node
         if scroll and attempt in (1, 3, 5):
             size = re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x")
@@ -81,6 +84,7 @@ def verify_portrait_motion(node, name):
 
 def tap(node):
     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+    assert x2 > x1 and y2 > y1, f"Invisible control: {node.attrib}"
     shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
 
