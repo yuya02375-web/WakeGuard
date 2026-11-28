@@ -151,6 +151,10 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [link-and-upgrade, gps]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -158,6 +162,7 @@ jobs:
           name: REP-LIFT-Android-APKs
           path: android-release
       - uses: actions/download-artifact@v4
+        if: matrix.scenario == 'link-and-upgrade'
         with:
           name: REP-LIFT-Upgrade-Baseline
           path: test-apks
@@ -168,7 +173,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Install the image decoder for the motion check
         run: sudo apt-get install -y --no-install-recommends python3-pil
-      - name: Check independent linking, signed upgrade, and lock-screen GPS
+      - name: Run Android verification
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -176,8 +181,9 @@ jobs:
           arch: x86_64
           profile: pixel_5
           disable-animations: false
-          script: /usr/bin/python3 tools/verify_rep_lift_link.py && /usr/bin/python3 tools/verify_rep_lift_upgrade.py
+          script: ${{ matrix.scenario == 'gps' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py --gps-only' || '/usr/bin/python3 tools/verify_rep_lift_link.py && /usr/bin/python3 tools/verify_rep_lift_upgrade.py' }}
       - uses: actions/upload-artifact@v4
+        if: matrix.scenario == 'link-and-upgrade'
         with:
           name: REP-LIFT-Link-Preview
           path: |

@@ -4,6 +4,7 @@
 import json
 import re
 import subprocess
+import sys
 import time
 from xml.etree import ElementTree
 
@@ -88,7 +89,12 @@ def await_checkpoint(predicate, description, seconds=16):
 
 
 def fix(step):
-    adb("emu", "geo", "fix", "139.7000", f"{35.6000 + step * .000275:.6f}")
+    test_location(35.6000 + step * .000275, 139.7000)
+
+
+def test_location(latitude, longitude):
+    shell("cmd", "location", "providers", "set-test-provider-location", "gps",
+          "--location", f"{latitude:.6f},{longitude:.6f}", "--accuracy", "5")
 
 
 def wake_screen():
@@ -100,14 +106,14 @@ def notification_action(action):
     shell("cmd", "statusbar", "expand-notifications")
     try:
         try:
-            node = read_node(action)
+            node = read_node(action, package="com.android.systemui")
         except AssertionError:
             nodes = visible_nodes()
             expand = next((node for node in nodes if node.get("resource-id", "").endswith(":id/expand_button")), None)
             if expand is None:
                 raise
             tap(expand)
-            node = read_node(action)
+            node = read_node(action, package="com.android.systemui")
         assert node.get("package") == "com.android.systemui", f"Missing Android notification action {action}"
         tap(node)
     finally:
@@ -118,10 +124,21 @@ def verify_background_run():
     for permission in ("ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION", "POST_NOTIFICATIONS"):
         shell("pm", "grant", TRAINING, f"android.permission.{permission}")
     shell("cmd", "location", "set-location-enabled", "true")
+    fix(0)
     launch(TRAINING)
     tap_label("ラン")
+    read_node("画面をロックしても距離と時間を計測できます", exact=False, scroll=True)
+    tap_label("屋外 GPS", scroll=True)
     tap_label("計測を始める", scroll=True)
-    started = await_checkpoint(lambda value: value["phase"] == "running", "GPS never started")
+    try:
+        started = await_checkpoint(lambda value: value["phase"] == "running", "GPS never started")
+    except AssertionError:
+        display = {node.get("text") or node.get("content-desc") for node in visible_nodes()}
+        print("GPS startup UI:", sorted(label for label in display if label), flush=True)
+        print("Location enabled:", shell("cmd", "location", "is-location-enabled"), flush=True)
+        print(shell("dumpsys", "activity", "services", TRAINING), flush=True)
+        print(adb("logcat", "-d", "-t", "1500", "-s", "RepLiftRun:V", "AndroidRuntime:E"), flush=True)
+        raise
     fix(0)
     time.sleep(3)
 
@@ -137,7 +154,7 @@ def verify_background_run():
             "GPS distance did not advance with the display off",
         )
         assert locked["elapsedMillis"] > started["elapsedMillis"]
-        adb("emu", "geo", "fix", "141.0000", "36.0000")
+        test_location(36.0000, 141.0000)
         time.sleep(6)
         assert checkpoint()["distanceMeters"] - locked["distanceMeters"] < 100
     finally:
@@ -187,10 +204,23 @@ def verify_location_denial():
 
 
 def main():
+    if "--gps-only" in sys.argv:
+        adb("root")
+        adb("wait-for-device")
     assert "uid=0" in shell("id"), "This test requires the private rootable CI emulator"
-    verify_upgrade()
-    verify_background_run()
-    verify_location_denial()
+    if "--gps-only" in sys.argv:
+        adb("install", "-r", RELEASE)
+        shell("cmd", "appops", "set", "com.android.shell", "android:mock_location", "allow")
+        shell("cmd", "location", "providers", "add-test-provider", "gps", "--requiresSatellite")
+        try:
+            shell("cmd", "location", "providers", "set-test-provider-enabled", "gps", "true")
+            verify_background_run()
+            verify_location_denial()
+        finally:
+            shell("cmd", "location", "providers", "remove-test-provider", "gps")
+            shell("cmd", "appops", "set", "com.android.shell", "android:mock_location", "default")
+    else:
+        verify_upgrade()
 
 
 if __name__ == "__main__":

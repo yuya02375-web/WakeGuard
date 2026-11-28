@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Log;
 
 import java.util.Locale;
 
@@ -105,13 +106,14 @@ public final class GpsRunService extends Service implements LocationListener {
     }
 
     private void enterTracking() {
-        if (!hasPreciseLocation(this) || locationManager == null
-                || !locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-            run.reportStartFailure(hasPreciseLocation(this) ? "unavailable" : "denied");
-            leaveForeground();
-            return;
-        }
         try {
+            boolean precise = hasPreciseLocation(this);
+            if (!precise || locationManager == null || !locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                Log.w("RepLiftRun", "GPS provider unavailable or precise permission missing");
+                run.reportStartFailure(precise ? "unavailable" : "denied");
+                leaveForeground();
+                return;
+            }
             if (!run.hasForegroundService()) {
                 startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
                 run.setForegroundService(true);
@@ -119,6 +121,7 @@ public final class GpsRunService extends Service implements LocationListener {
             locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper());
             watching = true;
         } catch (IllegalStateException | IllegalArgumentException | SecurityException failure) {
+            Log.w("RepLiftRun", "Could not enable GPS tracking", failure);
             run.reportStartFailure(hasPreciseLocation(this) ? "unavailable" : "denied");
             leaveForeground();
             return;
