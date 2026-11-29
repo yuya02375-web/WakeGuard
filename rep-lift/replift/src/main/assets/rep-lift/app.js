@@ -30,6 +30,7 @@ const iconPaths = {
   refresh: '<path d="M20 8a8 8 0 1 0-.5 9M20 4v5h-5"/>',
   download: '<path d="M12 3v12m-4-4 4 4 4-4M4 17v4h16v-4"/>',
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/>',
+  camera: '<path d="M8 6l1.5-2h5L16 6h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><circle cx="12" cy="13" r="3.5"/>',
 };
 const icon = (name) => `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${iconPaths[name] ?? iconPaths.train}</svg>`;
 const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => (
@@ -208,6 +209,7 @@ function todayView() {
     : button("筋トレを始める", "start-plan", { kind: "primary", glyph: "play" });
   const minutes = Math.ceil(plan.estimatedSeconds / 60);
   const quickMode = dayProfile().minutes === 5;
+  const cameraAvailable = nativeApp?.supportsCameraRepCount?.("pushup");
   return `${titleBlock("今日のトレーニング", "")}
     <div class="dashboard-grid">
       <article class="hero coach-hero">
@@ -223,7 +225,7 @@ function todayView() {
         </div>`}
         </div>
       </article>
-      <section class="quick-card card">${section("1種目から記録")}
+      <section class="quick-card card">${section("1種目から記録", cameraAvailable ? "カメラで回数を数えられます。" : "")}
         <div class="quick-grid quick-actions">
           ${quick("腕立て伏せ", "上半身", "train", "single", 'data-id="pushup"')}
           ${quick("スクワット", "下半身", "bolt", "single", 'data-id="squat"')}
@@ -292,14 +294,30 @@ const counterValue = (draft) => draft.count + (draft.elapsedStart ? Math.max(0, 
 const plannedSets = (draft) => draft.items.reduce((sum, item) => sum + item.sets, 0);
 const loggedSets = (draft) => draft.sets.reduce((sum, group) => sum + (group?.length ?? 0), 0);
 const setCommitKey = (draft) => `${draft.id}:${draft.index}:${currentGroup(draft).length}`;
+const cameraSetKey = (draft) => `${currentItem(draft).id}:${setCommitKey(draft)}`;
 
-function updateDraft(fields, render = true) {
+function updateDraft(fields, render = true, addedMilliseconds = 0) {
   const draft = activeDraft();
-  if (!draft || !saveData({ ...data, draft: { ...draft, ...fields, activeMilliseconds: (draft.activeMilliseconds ?? 0) + activeMilliseconds } })) return false;
+  if (!draft || !saveData({ ...data, draft: { ...draft, ...fields,
+    activeMilliseconds: (draft.activeMilliseconds ?? 0) + activeMilliseconds + addedMilliseconds,
+  } })) return false;
   activeMilliseconds = 0;
   if (render) paint();
   return true;
 }
+
+function receiveCameraRepResult() {
+  const value = nativeApp?.getCameraRepResult?.();
+  if (!value) return;
+  const { setKey, count, activeMilliseconds: cameraTime } = JSON.parse(value);
+  const draft = activeDraft();
+  if (!draft || draft.reviewing || cameraSetKey(draft) !== setKey || !Number.isSafeInteger(count) || count < 1 || count > 9999) return;
+  const duration = Number.isSafeInteger(cameraTime) && cameraTime > 0 ? cameraTime : 0;
+  if (updateDraft({ count, countEdited: true }, view === "session", duration) && view === "session") {
+    notify(`カメラで数えた${count}回を入力しました。`);
+  }
+}
+globalThis.__repliftCameraRepResult = receiveCameraRepResult;
 
 function sessionView() {
   const draft = activeDraft();
@@ -322,6 +340,7 @@ function sessionView() {
           <div><span>自己ベスト</span><strong id="set-best">—</strong></div>
         </div>
         ${resting ? `<div class="rest-box"><span>${icon("clock")}セット間の休憩</span><strong id="rest-left">${R.formatTime(Math.ceil((draft.restUntil - Date.now()) / 1000))}</strong>${button("休憩を終了", "skip-rest")}</div>` : `
+          ${nativeApp?.supportsCameraRepCount?.(ex.id) ? `<div class="camera-actions">${button("カメラで数える", "camera-reps", { glyph: "camera" })}</div>` : ""}
           <div class="set-entry">
             <label class="field count-field"><span>実際の${ex.unit === "sec" ? "秒数" : "回数"}</span><input id="count-input" type="number" inputmode="numeric" min="1" max="9999" step="1" placeholder="${item.target}" value="${actual || (draft.countEdited ? "0" : "")}" ${draft.elapsedStart ? "disabled" : ""}></label>
             ${ex.load ? `<label class="field count-field"><span>使用重量（kg）</span><input id="weight-input" type="number" inputmode="decimal" min="0" max="500" step="0.1" value="${escape(draft.weight)}"></label>` : ""}
@@ -936,6 +955,11 @@ const actions = {
   "replace-session": () => confirmAction?.(),
   single: ({ id }) => { closeDialog(); singleSession(id); },
   detail: ({ id }) => detail(id),
+  "camera-reps": () => {
+    const draft = activeDraft();
+    if (view !== "session" || !draft || draft.reviewing || (draft.restUntil ?? 0) > Date.now()) return;
+    nativeApp?.openCameraRepCount?.(currentItem(draft).id, cameraSetKey(draft));
+  },
   "adjust-count": ({ delta }) => {
     const draft = activeDraft();
     const value = Number($("#count-input")?.value);
@@ -1039,3 +1063,4 @@ window.addEventListener("pagehide", () => {
 setInterval(updateSessionDOM, 250);
 if (runState.phase === "finished" && data.runs.some(({ id }) => id === runState.id)) tracker.acknowledgeSaved(runState.id);
 route();
+receiveCameraRepResult();

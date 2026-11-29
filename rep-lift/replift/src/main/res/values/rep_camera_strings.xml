@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rep_camera_title">カメラで回数を測る</string>
+    <string name="rep_camera_pushup">腕立て伏せ</string>
+    <string name="rep_camera_squat">スクワット</string>
+    <string name="rep_camera_crunch">腹筋</string>
+    <string name="rep_camera_pushup_hint">体の横にスマホを置きます。腕を伸ばした姿勢から、下りて元の高さに戻ると1回です。</string>
+    <string name="rep_camera_squat_hint">体の横にスマホを置きます。立った姿勢からしゃがみ、立ち上がると1回です。</string>
+    <string name="rep_camera_crunch_hint">体の横にスマホを置きます。ひざを曲げて仰向けになり、上体を起こして戻すと1回です。</string>
+    <string name="rep_camera_preparing">カメラを準備しています</string>
+    <string name="rep_camera_framing">横から全身を映してください</string>
+    <string name="rep_camera_ready_pose">最初の姿勢をとってください</string>
+    <string name="rep_camera_counting">計測中</string>
+    <string name="rep_camera_denied">カメラの利用が許可されていません</string>
+    <string name="rep_camera_allow">カメラを許可する</string>
+    <string name="rep_camera_unavailable">カメラを起動できませんでした</string>
+    <string name="rep_camera_retry">もう一度試す</string>
+    <string name="rep_camera_manual">手動で入力</string>
+    <string name="rep_camera_confirm">この回数を使う</string>
+    <string name="rep_camera_rear">背面に切替</string>
+    <string name="rep_camera_front">前面に切替</string>
+    <string name="rep_camera_count_suffix">回</string>
+    <string name="rep_camera_count_description">計測 %1$d 回</string>
+    <string name="rep_camera_local">映像は端末で処理し、保存しません。</string>
+</resources>

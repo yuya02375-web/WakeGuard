@@ -23,6 +23,8 @@ import android.widget.FrameLayout;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
 
+import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -53,10 +55,12 @@ public final class MainActivity extends Activity {
     private static final int IMPORT_BACKUP = 7302;
     private static final int EXPORT_BACKUP = 7303;
     private static final int RUN_NOTIFICATION_PERMISSION = 7304;
+    private static final int CAMERA_REP_COUNT = 7305;
     private static final int MAX_BACKUP_BYTES = 20 * 1024 * 1024;
     private static final ExecutorService FILE_WORKER = Executors.newSingleThreadExecutor();
 
     private final AtomicReference<Backup> stagedImport = new AtomicReference<>();
+    private final AtomicReference<String> cameraRepResult = new AtomicReference<>();
     private final Consumer<String> runObserver = snapshot -> {
         evaluate("window.__repliftGpsRun?.(" + snapshot + ");");
         offerRunNotifications();
@@ -69,9 +73,14 @@ public final class MainActivity extends Activity {
     private String queuedRunAction;
     private String queuedRunId;
     private byte[] stagedExport;
+    private String cameraSetKey;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null) {
+            cameraSetKey = state.getString("cameraSetKey");
+            cameraRepResult.set(state.getString("cameraRepResult"));
+        }
         gpsRun = GpsRunSession.get(this);
         link = new WakeGuardLink(this, progress -> runOnUiThread(() ->
                 evaluate("window.__repliftWakeGuardState?.(" + progress + ");")));
@@ -145,6 +154,7 @@ public final class MainActivity extends Activity {
                 if (isIndex(Uri.parse(url))) {
                     link.refresh();
                     runObserver.accept(gpsRun.snapshot());
+                    if (cameraRepResult.get() != null) notifyCameraRepResult();
                 }
             }
         });
@@ -221,6 +231,19 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void recordActivity(String date) { link.record(date); }
         @JavascriptInterface public void restoreActivityDays(String dates) { link.restore(dates); }
 
+        @JavascriptInterface public boolean supportsCameraRepCount(String exercise) {
+            return PoseRepCounter.supports(exercise)
+                    && getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY);
+        }
+
+        @JavascriptInterface public void openCameraRepCount(String exercise, String setKey) {
+            if (setKey != null && setKey.length() <= 2048 && supportsCameraRepCount(exercise)) {
+                runOnUiThread(() -> startCameraRepCount(exercise, setKey));
+            }
+        }
+
+        @JavascriptInterface public String getCameraRepResult() { return cameraRepResult.getAndSet(null); }
+
         @JavascriptInterface public String getGpsRun() { return gpsRun.snapshot(); }
 
         @JavascriptInterface public void startGpsRun() {
@@ -255,6 +278,20 @@ public final class MainActivity extends Activity {
             }
         }
     }
+
+    private void startCameraRepCount(String exercise, String setKey) {
+        if (!running || cameraSetKey != null) return;
+        Intent camera = new Intent(this, RepCameraActivity.class).putExtra(RepCameraActivity.EXTRA_EXERCISE, exercise);
+        cameraSetKey = setKey;
+        try {
+            startActivityForResult(camera, CAMERA_REP_COUNT);
+        } catch (ActivityNotFoundException | SecurityException failure) {
+            cameraSetKey = null;
+            toast("カメラを開けません。回数を入力できます。");
+        }
+    }
+
+    private void notifyCameraRepResult() { evaluate("window.__repliftCameraRepResult?.();"); }
 
     private void requestRunStart(String action, String id) {
         boolean ready = GpsRunService.START.equals(action) ? gpsRun.isIdle() : gpsRun.isPaused() && gpsRun.matches(id);
@@ -343,6 +380,20 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == CAMERA_REP_COUNT) {
+            String setKey = cameraSetKey;
+            cameraSetKey = null;
+            if (resultCode == RESULT_OK && data != null && setKey != null) {
+                int count = data.getIntExtra(RepCameraActivity.EXTRA_COUNT, 0);
+                long active = Math.max(0, data.getLongExtra(RepCameraActivity.EXTRA_ACTIVE_MILLISECONDS, 0));
+                if (count >= 1 && count <= 9999) {
+                    cameraRepResult.set("{\"setKey\":" + JSONObject.quote(setKey) + ",\"count\":" + count
+                            + ",\"activeMilliseconds\":" + active + "}");
+                    notifyCameraRepResult();
+                }
+            }
+            return;
+        }
         Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
         if (requestCode == EXPORT_BACKUP) {
             byte[] bytes = stagedExport;
@@ -391,6 +442,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         if (webView != null) webView.saveState(state);
+        state.putString("cameraSetKey", cameraSetKey);
+        state.putString("cameraRepResult", cameraRepResult.get());
         super.onSaveInstanceState(state);
     }
 
