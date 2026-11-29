@@ -97,6 +97,38 @@ def tap_label(label, *, scroll=False):
     tap(read_node(label, scroll=scroll))
 
 
+def tap_settings_control(label):
+    """Only tap settings content inside the actual WebView scrollport."""
+    width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
+    for _ in range(9):
+        try:
+            nodes = visible_nodes()
+        except (subprocess.SubprocessError, ElementTree.ParseError):
+            time.sleep(0.4)
+            continue
+        nav = next((node for node in nodes if node.get("package") == TRAINING and
+                    label_matches(node, "メイン", True) and has_screen_bounds(node)), None)
+        safe_bottom = min(height * 4 // 5, int(re.findall(r"-?\d+", nav.get("bounds"))[1]) - 6) if nav is not None else height * 4 // 5
+        matches = [node for node in nodes if node.get("package") == TRAINING and
+                   label_matches(node, label, True) and has_screen_bounds(node)]
+        direction = -1
+        if matches:
+            x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", matches[0].get("bounds")))
+            top = max(y1, height // 8)
+            bottom = min(y2, safe_bottom)
+            if bottom - top > 14:
+                x, y = (x1 + x2) // 2, (top + bottom) // 2
+                print(f"Tapping {label} inside settings at {x}, {y}", flush=True)
+                shell("input", "tap", str(x), str(y))
+                return
+            if y2 <= height // 8:
+                direction = 1
+        shell("input", "swipe", str(width // 2), str(height // 2), str(width // 2),
+              str(height // 2 + direction * height // 8), "440")
+        time.sleep(0.25)
+    raise AssertionError(f"No tappable settings control found for {label!r}")
+
+
 def scroll_to_settings_bottom():
     size = re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x")
     width, height = map(int, size)
@@ -156,6 +188,7 @@ def seed_wake_history():
 
 
 def main():
+    shell("wm", "density", "320")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
     for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         shell("settings", "put", "global", key, "1")
@@ -175,9 +208,7 @@ def main():
     launch(TRAINING)
     tap_label("設定")
     scroll_to_settings_bottom()
-    connect = read_node("WakeGuard と連携", scroll=True)
-    print(f"Connect button at {connect.attrib['bounds']}", flush=True)
-    tap(connect)
+    tap_settings_control("WakeGuard と連携")
     read_node("連携中", scroll=True)
     scroll_to_settings_bottom()
     read_node("REP LIFTの運動ストリーク", exact=False)
@@ -192,7 +223,7 @@ def main():
     with Path("rep-lift-linked-zero-workouts.png").open("wb") as screenshot:
         subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True, timeout=15)
     print("Verified exercise 0 with a closed shared summary and a Lv. 51 dragon", flush=True)
-    tap_label("WakeGuardとの共有ストリーク", scroll=True)
+    tap_settings_control("WakeGuardとの共有ストリーク")
     read_node("共有の現在", exact=False, scroll=True)
     read_node(("8", "8日", "8 日"))
     read_node("共有の最長", exact=False)

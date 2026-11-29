@@ -12,11 +12,11 @@ curl --fail --location --retry 3 --user-agent 'RepLiftCameraTest/1.0' --output "
   'https://upload.wikimedia.org/wikipedia/commons/1/18/Muscle_Strengthening_at_Home_-_Push-ups.webm'
 echo "829b88e24298123845dc024ac4cc03904d669fc91043463ea387a61316d10a4e  $source_video" | sha256sum --check
 frame='fps=20,crop=320:180:0:40,pad=640:480:24:136,setsar=1'
-hold='tpad=start_mode=clone:start_duration=4.5'
+hold='tpad=start_mode=clone:start_duration=8'
 case "${1:-camera-video}" in
   camera-video)
     ffmpeg -hide_banner -loglevel error -y -ss 66.8 -t 3.2 -i "$source_video" -an \
-      -filter_complex "[0:v]${frame},split[down][reverse];[reverse]reverse[up];[down][up]concat=n=2:v=1:a=0,${hold}[out]" \
+      -filter_complex "[0:v]${frame},split[down][reverse];[reverse]reverse[up];[down][up]concat=n=2:v=1:a=0,setpts=1.2*PTS,${hold}[out]" \
       -map '[out]' -c:v libx264 -pix_fmt yuv420p -crf 26 -movflags +faststart "$cycle_video"
     ;;
   camera-knee)
@@ -25,5 +25,5 @@ case "${1:-camera-video}" in
     ;;
   *) exit 2 ;;
 esac
-ffmpeg -hide_banner -loglevel error -y -stream_loop 7 -i "$cycle_video" \
+ffmpeg -hide_banner -loglevel error -y -stream_loop 11 -i "$cycle_video" \
   -an -c:v copy -movflags +faststart camera-fixture.mp4
