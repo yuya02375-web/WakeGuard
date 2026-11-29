@@ -93,8 +93,14 @@ def fix(step):
 
 
 def test_location(latitude, longitude):
-    shell("cmd", "location", "providers", "set-test-provider-location", "gps",
-          "--location", f"{latitude:.6f},{longitude:.6f}", "--accuracy", "5")
+    test_provider("set-test-provider-location", "gps", "--location",
+                  f"{latitude:.6f},{longitude:.6f}", "--accuracy", "5")
+
+
+def test_provider(*args):
+    # Root adbd is needed to read checkpoints. Android's mock-location AppOp
+    # belongs to the ordinary shell package, so issue these commands as shell.
+    return shell("su", "2000", "cmd", "location", "providers", *args)
 
 
 def wake_screen():
@@ -211,13 +217,13 @@ def main():
     if "--gps-only" in sys.argv:
         adb("install", "-r", RELEASE)
         shell("cmd", "appops", "set", "com.android.shell", "android:mock_location", "allow")
-        shell("cmd", "location", "providers", "add-test-provider", "gps", "--requiresSatellite")
+        test_provider("add-test-provider", "gps", "--requiresSatellite")
         try:
-            shell("cmd", "location", "providers", "set-test-provider-enabled", "gps", "true")
+            test_provider("set-test-provider-enabled", "gps", "true")
             verify_background_run()
             verify_location_denial()
         finally:
-            shell("cmd", "location", "providers", "remove-test-provider", "gps")
+            test_provider("remove-test-provider", "gps")
             shell("cmd", "appops", "set", "com.android.shell", "android:mock_location", "default")
     else:
         verify_upgrade()
