@@ -8,7 +8,7 @@ import subprocess
 import time
 from xml.etree import ElementTree
 
-from verify_rep_lift_link import TRAINING, adb, launch, read_node, shell, tap, tap_label, visible_nodes
+from verify_rep_lift_link import TRAINING, adb, label_matches, launch, read_node, shell, tap, tap_label, visible_nodes
 
 
 CAMERA = "android.permission.CAMERA"
@@ -16,8 +16,34 @@ CAMERA_TITLE = "カメラで回数を測る"
 CONFIRM = "この回数を使う"
 
 
+def has_visible_bounds(node):
+    coords = tuple(map(int, re.findall(r"-?\d+", node.get("bounds", ""))))
+    return len(coords) == 4 and coords[2] > coords[0] and coords[3] > coords[1]
+
+
+def tap_workout_action(label):
+    for attempt in range(8):
+        try:
+            nodes = visible_nodes()
+        except (ElementTree.ParseError, subprocess.SubprocessError):
+            time.sleep(0.6)
+            continue
+        for node in nodes:
+            if (node.get("package") == TRAINING and label_matches(node, label, True)
+                    and node.get("clickable") == "true" and has_visible_bounds(node)):
+                tap(node)
+                return
+        if attempt in (1, 3, 5) and nodes and has_visible_bounds(nodes[0]):
+            x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", nodes[0].get("bounds")))
+            x, height = (x1 + x2) // 2, y2 - y1
+            shell("input", "swipe", str(x), str(y1 + height * 6 // 8),
+                  str(x), str(y1 + height * 3 // 8), "400")
+        time.sleep(0.6)
+    raise AssertionError(f"No visible clickable workout action matched {label!r}")
+
+
 def open_camera(*, wait_for_title=True):
-    tap_label("カメラで数える", scroll=True)
+    tap_workout_action("カメラで数える")
     if wait_for_title:
         read_node(CAMERA_TITLE, package=TRAINING)
 
@@ -31,7 +57,7 @@ def read_detected_count():
             time.sleep(0.5)
             continue
         confirm = next((node for node in nodes if node.get("text") == CONFIRM), None)
-        if confirm is not None and confirm.get("enabled") == "true":
+        if confirm is not None and confirm.get("enabled") == "true" and has_visible_bounds(confirm):
             for node in nodes:
                 label = node.get("content-desc") or ""
                 value = node.get("text") or ""
@@ -85,7 +111,7 @@ def verify_camera(args):
     assert shell("pm", "clear", TRAINING) == "Success"
     launch(TRAINING)
     read_node("今日のトレーニング")
-    tap_label("腕立て伏せ 上半身", scroll=True)
+    tap_workout_action("腕立て伏せ 上半身")
     open_camera(wait_for_title=False)
     tap(read_node(("DON’T ALLOW", "DON'T ALLOW", "Don’t allow", "Don't allow", "許可しない")))
     read_node("カメラの利用が許可されていません", package=TRAINING)
@@ -103,7 +129,7 @@ def verify_camera(args):
         actual = entered_count()
         # An additional rep can arrive between reading the screen and pressing confirm.
         assert actual >= shown, f"Camera displayed {shown}, but only {actual} returned"
-        tap_label("実績を記録", scroll=True)
+        tap_workout_action("実績を記録")
         read_node(f"{actual}回", exact=False, scroll=True)
         print(f"Verified {actual} camera repetitions were returned and recorded in the workout set", flush=True)
     else:
