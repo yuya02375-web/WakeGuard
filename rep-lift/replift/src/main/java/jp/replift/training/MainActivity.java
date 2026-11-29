@@ -258,8 +258,11 @@ public final class MainActivity extends Activity {
 
     private void requestRunStart(String action, String id) {
         boolean ready = GpsRunService.START.equals(action) ? gpsRun.isIdle() : gpsRun.isPaused() && gpsRun.matches(id);
-        if (queuedRunAction != null || !ready) return;
-        Log.d("RepLiftRun", "GPS start requested from the app");
+        if (queuedRunAction != null || !ready) {
+            Log.d("RepLiftRun", "Ignored GPS " + action + " because the requested run is no longer ready");
+            return;
+        }
+        Log.d("RepLiftRun", "GPS " + action + " requested from the app");
         queuedRunAction = action;
         queuedRunId = id;
         if (!GpsRunService.hasPreciseLocation(this)) {

@@ -550,12 +550,6 @@ function runView() {
         ${button("タイマーのみ", "run-mode", { kind: gpsMode ? "ghost" : "primary", glyph: "clock", extra: `data-mode="timer" aria-pressed="${!gpsMode}" ${locked ? "disabled" : ""}` })}
       </div>
       <div class="run-status" role="status" id="run-status"></div>
-      <div class="metric-grid">
-        <div class="metric"><span>計測時間</span><strong id="run-time">00:00</strong></div>
-        <div class="metric"><span>距離</span><strong id="run-distance">0.00</strong><small>km</small></div>
-        <div class="metric"><span>平均ペース</span><strong id="run-pace">—</strong><small>/km</small></div>
-      </div>
-      <p class="run-split" id="run-split" hidden>最新1kmラップ <strong></strong></p>
       <div class="action-row">
         ${phase === "starting" ? button("計測を準備中", "start-run", { kind: "primary", glyph: "clock", extra: "disabled" })
           : phase === "running" ? button("一時停止", "pause-run", { kind: "primary", glyph: "clock" })
@@ -564,6 +558,12 @@ function runView() {
         ${moving ? button("終了・保存", "finish-run", { glyph: "check" }) : ""}
         ${phase === "finished" ? button("この計測を破棄", "discard-run", { kind: "ghost" }) : ""}
       </div>
+      <div class="metric-grid">
+        <div class="metric"><span>計測時間</span><strong id="run-time">00:00</strong></div>
+        <div class="metric"><span>距離</span><strong id="run-distance">0.00</strong><small>km</small></div>
+        <div class="metric"><span>平均ペース</span><strong id="run-pace">—</strong><small>/km</small></div>
+      </div>
+      <p class="run-split" id="run-split" hidden>最新1kmラップ <strong></strong></p>
     </section>
     <section class="card">${section("ランの自己ベスト", "ペースは1 km以上のランで比較します。")}
     ${runBests(T.bests([], data.runs).run)}
@@ -583,8 +583,9 @@ function updateRun() {
   if (runState.phase === "idle") status = gpsMode ? (runState.canGps ? "GPSを使うには正確な位置情報の許可が必要です。" : "計測した時間に、あとから距離を入力できます。") : "計測した時間に、あとから距離を入力できます。";
   if (runState.phase === "starting") status = "GPSの準備中";
   if (runState.source === "manual" && runState.phase === "running") status = runState.gps === "off" ? "時間を計測中" : `${status}。時間を計測中`;
-  if (runState.phase === "paused") status = runState.recovered ? "前回の計測を復元しました。再開または保存できます。"
-    : ["unavailable", "denied", "error"].includes(runState.gps) ? `${status}。ここまでを保存できます。` : "一時停止中";
+  if (runState.phase === "paused") status = ["unavailable", "denied", "error"].includes(runState.gps)
+    ? `${status}。ここまでを保存できます。`
+    : runState.recovered ? "前回の計測を復元しました。再開または保存できます。" : "一時停止中";
   if (runState.phase === "finished") status = "計測終了。保存前に距離を確認できます。";
   if (runState.gps === "active" && runState.phase === "running" && Number.isFinite(runState.accuracyMeters)) status += ` · 精度 約${Math.round(runState.accuracyMeters)}m`;
   if ($("#run-status").textContent !== status) $("#run-status").textContent = status;

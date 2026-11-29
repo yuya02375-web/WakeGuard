@@ -108,6 +108,17 @@ def wake_screen():
     shell("wm", "dismiss-keyguard")
 
 
+def report_gps_state():
+    try:
+        display = {node.get("text") or node.get("content-desc") for node in visible_nodes()}
+        print("GPS screen:", sorted(label for label in display if label), flush=True)
+    except (ElementTree.ParseError, subprocess.SubprocessError):
+        print("GPS screen unavailable", flush=True)
+    print("Location enabled:", shell("cmd", "location", "is-location-enabled"), flush=True)
+    print(shell("dumpsys", "activity", "services", TRAINING), flush=True)
+    print(adb("logcat", "-d", "-t", "1500", "-s", "RepLiftRun:V", "AndroidRuntime:E"), flush=True)
+
+
 def notification_action(action):
     shell("cmd", "statusbar", "expand-notifications")
     try:
@@ -139,11 +150,7 @@ def verify_background_run():
     try:
         started = await_checkpoint(lambda value: value["phase"] == "running", "GPS never started")
     except AssertionError:
-        display = {node.get("text") or node.get("content-desc") for node in visible_nodes()}
-        print("GPS startup UI:", sorted(label for label in display if label), flush=True)
-        print("Location enabled:", shell("cmd", "location", "is-location-enabled"), flush=True)
-        print(shell("dumpsys", "activity", "services", TRAINING), flush=True)
-        print(adb("logcat", "-d", "-t", "1500", "-s", "RepLiftRun:V", "AndroidRuntime:E"), flush=True)
+        report_gps_state()
         raise
     fix(0)
     time.sleep(3)
@@ -178,13 +185,19 @@ def verify_background_run():
 
     launch(TRAINING)  # Force-stop the process, then recover the last checkpoint.
     tap_label("ラン")
-    read_node("計測を再開", scroll=True)
+    read_node("前回の計測を復元しました", exact=False, scroll=True)
     recovery = await_checkpoint(lambda value: value["phase"] == "paused", "GPS checkpoint did not recover")
     assert recovery["id"] == started["id"]
     assert recovery["activityDay"] == started["activityDay"]
     assert recovery["distanceMeters"] >= locked["distanceMeters"]
-    tap_label("計測を再開", scroll=True)
-    await_checkpoint(lambda value: value["phase"] == "running", "Recovered run could not resume")
+    resume_control = read_node("計測を再開", scroll=True, package=TRAINING)
+    print("Recovered GPS resume control:", resume_control.get("bounds"), flush=True)
+    tap(resume_control)
+    try:
+        await_checkpoint(lambda value: value["phase"] == "running", "Recovered run could not resume")
+    except AssertionError:
+        report_gps_state()
+        raise
     notification_action("終了")
     await_checkpoint(lambda value: value["phase"] == "finished", "Notification did not finish GPS")
     tap_label("記録を確認する", scroll=True)
