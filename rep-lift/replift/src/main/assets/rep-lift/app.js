@@ -990,6 +990,7 @@ function profileForm(inDialog = false) {
 function settingsView() {
   return `${titleBlock("設定", "使う器具や週の目標を変更。")}
   <div class="subgrid">
+    ${globalThis.RepLiftLink?.card("settings") ?? ""}
     <section class="card">${section("トレーニングの条件")}${profileForm()}</section>
     <section class="card">${section("トレーニングの合図")}
       <label class="settings-sound-option"><input type="checkbox" id="camera-sounds" ${data.cameraSounds ? "checked" : ""}>開始・目標到達・休憩終了の音を鳴らす</label>
@@ -998,7 +999,6 @@ function settingsView() {
       <div class="action-row">${button("バックアップを保存", "export", { glyph: "download" })}${button("読み込む", "import", { glyph: "refresh" })}<input type="file" id="import-file" accept=".json,application/json" hidden></div>
       <p class="form-note">機種変更時は、保存したバックアップを新しい端末で読み込めます。</p>
     </section>
-    ${globalThis.RepLiftLink?.card("settings") ?? ""}
   </div>`;
 }
 

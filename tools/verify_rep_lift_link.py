@@ -26,11 +26,13 @@ def root_test_emulator():
     for _ in range(7):
         try:
             adb("wait-for-device")
-            if shell("id -u") == "0":
+            if not any(shell("getprop", prop) == "1" for prop in ("ro.kernel.qemu", "ro.boot.qemu")):
+                raise AssertionError("Run the verifier on the private disposable emulator")
+            if shell("id", "-u") == "0":
                 return
             adb("root")
             adb("wait-for-device")
-            if shell("id -u") == "0":
+            if shell("id", "-u") == "0":
                 return
         except subprocess.SubprocessError:
             pass
@@ -185,14 +187,20 @@ def seed_wake_history():
     for offset in offsets:
         ElementTree.SubElement(dates, "string").text = (today - timedelta(days=offset)).isoformat()
     ElementTree.SubElement(prefs, "int", name="total_wakeups", value=str(len(offsets)))
-    file = Path("wake-verify-fixture.xml")
+    write_test_preferences(WAKE, "wake_guard", prefs)
+    return today
+
+
+def write_test_preferences(package, name, prefs):
+    """Seed known preference values in a disposable CI emulator."""
+    file = Path(f"{name}-verify-fixture.xml")
     ElementTree.ElementTree(prefs).write(file, encoding="utf-8", xml_declaration=True)
     try:
-        app_dir = f"/data/user/0/{WAKE}"
+        app_dir = f"/data/user/0/{package}"
         prefs_dir = f"{app_dir}/shared_prefs"
-        prefs_file = f"{prefs_dir}/wake_guard.xml"
+        prefs_file = f"{prefs_dir}/{name}.xml"
         owner = shell("stat", "-c", "%u:%g", app_dir)
-        shell("am", "force-stop", WAKE)
+        shell("am", "force-stop", package)
         shell("mkdir", "-p", prefs_dir)
         shell("chown", owner, prefs_dir)
         shell("chmod", "770", prefs_dir)
@@ -202,11 +210,10 @@ def seed_wake_history():
         shell("restorecon", "-RF", prefs_dir)
     finally:
         file.unlink(missing_ok=True)
-    return today
 
 
 def main():
-    shell("wm", "density", "240")
+    shell("wm", "density", "320")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
     for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         shell("settings", "put", "global", key, "1")
@@ -228,7 +235,6 @@ def main():
     read_node("トレーニングの条件")
     tap_settings_control("WakeGuard と連携")
     read_node("連携中", scroll=True)
-    scroll_to_settings_bottom()
     read_node("REP LIFTの運動ストリーク", exact=False)
     read_node("保存した筋トレ・ランはまだありません。", exact=False)
     read_node(("0", "0日", "0 日"))
@@ -260,7 +266,6 @@ def main():
     day_ja = f"{saved_day.month}月{saved_day.day}日"
     day_en = f"{saved_day.strftime('%b')} {saved_day.day}"
     tap_label("設定")
-    scroll_to_settings_bottom()
     read_node("この端末で運動した日", exact=False, scroll=True)
     read_node(("1", "1日", "1 日"))
     read_node("Lv. 52", exact=False, scroll=True)
