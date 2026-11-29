@@ -11,8 +11,8 @@ import time
 from xml.etree import ElementTree
 
 from verify_rep_lift_link import (
-    TRAINING, WAKE, adb, has_screen_bounds, label_matches, launch, read_node, save_run,
-    scroll_to_settings_bottom, shell, tap, tap_label, tap_settings_control, visible_nodes,
+    TRAINING, WAKE, adb, has_screen_bounds, label_matches, launch, read_node, root_test_emulator,
+    save_run, scroll_to_settings_bottom, shell, tap, tap_label, tap_settings_control, visible_nodes,
 )
 
 BASELINE = "test-apks/REP-LIFT-1.2.0.apk"
@@ -35,14 +35,15 @@ def fill_first_value(number):
 
 
 def verify_upgrade():
-    # The linking smoke ran on a private CI-only emulator before this script.
-    adb("uninstall", TRAINING)
+    shell("wm", "density", "240")
+    shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
+    adb("install", "-r", "android-release/WakeGuard-2.17.54-link.apk")
     adb("install", BASELINE)
     launch(TRAINING)
     save_run(10)
     launch(TRAINING)
     tap_label("設定")
-    scroll_to_settings_bottom()
+    read_node("トレーニングの条件")
     tap_settings_control("WakeGuard と連携")
     read_node("連携中", scroll=True)
     tap_label("今日")
@@ -331,9 +332,7 @@ def verify_location_denial():
 
 def main():
     if "--gps-only" in sys.argv:
-        adb("root")
-        adb("wait-for-device")
-    assert "uid=0" in shell("id"), "This test requires the private rootable CI emulator"
+        root_test_emulator()
     if "--gps-only" in sys.argv:
         adb("install", "-r", RELEASE)
         shell("cmd", "appops", "set", "com.android.shell", "android:mock_location", "allow")

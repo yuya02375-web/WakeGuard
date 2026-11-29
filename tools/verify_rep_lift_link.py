@@ -22,6 +22,22 @@ def shell(*args):
     return adb("shell", *args)
 
 
+def root_test_emulator():
+    for _ in range(7):
+        try:
+            adb("wait-for-device")
+            if shell("id -u") == "0":
+                return
+            adb("root")
+            adb("wait-for-device")
+            if shell("id -u") == "0":
+                return
+        except subprocess.SubprocessError:
+            pass
+        time.sleep(0.8)
+    raise AssertionError("The private test emulator did not become root-ready")
+
+
 def launch(package):
     shell("am", "force-stop", package)
     shell("am", "start", "-W", "-n", f"{package}/.MainActivity")
@@ -100,6 +116,7 @@ def tap_label(label, *, scroll=False):
 def tap_settings_control(label):
     """Only tap settings content inside the actual WebView scrollport."""
     width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
+    nodes = []
     for _ in range(9):
         try:
             nodes = visible_nodes()
@@ -126,7 +143,9 @@ def tap_settings_control(label):
         shell("input", "swipe", str(width // 2), str(height // 2), str(width // 2),
               str(height // 2 + direction * height // 8), "440")
         time.sleep(0.25)
-    raise AssertionError(f"No tappable settings control found for {label!r}")
+    matching_bounds = [node.get("bounds") for node in nodes if label_matches(node, label, True)]
+    labels = [node.get("text") for node in nodes if has_screen_bounds(node) and node.get("text")]
+    raise AssertionError(f"No tappable settings control found for {label!r}; bounds={matching_bounds}, visible={labels}")
 
 
 def scroll_to_settings_bottom():
@@ -157,8 +176,7 @@ def save_run(minutes):
 
 def seed_wake_history():
     # Synthetic wakeups on the private CI emulator. No REP LIFT workouts exist yet.
-    adb("root")
-    adb("wait-for-device")
+    root_test_emulator()
     assert "uid=0" in shell("id")
     today = date.fromisoformat(shell("date", "+%Y-%m-%d"))
     offsets = [*range(1, 9), *range(44, 65), *range(70, 112, 2)]
@@ -188,7 +206,7 @@ def seed_wake_history():
 
 
 def main():
-    shell("wm", "density", "320")
+    shell("wm", "density", "240")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
     for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         shell("settings", "put", "global", key, "1")
@@ -207,7 +225,7 @@ def main():
 
     launch(TRAINING)
     tap_label("設定")
-    scroll_to_settings_bottom()
+    read_node("トレーニングの条件")
     tap_settings_control("WakeGuard と連携")
     read_node("連携中", scroll=True)
     scroll_to_settings_bottom()
