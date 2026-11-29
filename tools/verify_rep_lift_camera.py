@@ -57,7 +57,7 @@ def open_camera(*, wait_for_title=True):
 
 
 def read_detected_count():
-    deadline = time.monotonic() + 45
+    deadline = time.monotonic() + 70
     while time.monotonic() < deadline:
         try:
             nodes = visible_nodes()

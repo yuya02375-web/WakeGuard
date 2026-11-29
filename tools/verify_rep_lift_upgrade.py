@@ -11,8 +11,8 @@ import time
 from xml.etree import ElementTree
 
 from verify_rep_lift_link import (
-    TRAINING, WAKE, adb, launch, read_node, save_run, scroll_to_settings_bottom,
-    shell, tap, tap_label, visible_nodes,
+    TRAINING, WAKE, adb, has_screen_bounds, label_matches, launch, read_node, save_run,
+    scroll_to_settings_bottom, shell, tap, tap_label, tap_settings_control, visible_nodes,
 )
 
 BASELINE = "test-apks/REP-LIFT-1.2.0.apk"
@@ -43,7 +43,7 @@ def verify_upgrade():
     launch(TRAINING)
     tap_label("設定")
     scroll_to_settings_bottom()
-    tap_label("WakeGuard と連携", scroll=True)
+    tap_settings_control("WakeGuard と連携")
     read_node("連携中", scroll=True)
     tap_label("今日")
     read_node("今日のトレーニング")
@@ -178,7 +178,15 @@ def notification_action(action):
             node = read_node(action, package="com.android.systemui")
         except AssertionError:
             nodes = visible_nodes()
-            expand = next((node for node in nodes if node.get("resource-id", "").endswith(":id/expand_button")), None)
+            parents = {child: parent for parent in nodes for child in parent}
+            title = next((node for node in nodes if label_matches(node, "REP LIFT · ラン計測中", True) or
+                          label_matches(node, "REP LIFT · ラン一時停止中", True)), None)
+            expand = None
+            while title is not None and expand is None:
+                expand = next((node for node in title.iter("node") if has_screen_bounds(node) and
+                               (node.get("resource-id", "").endswith(":id/expand_button") or
+                                label_matches(node, "Expand", True))), None)
+                title = parents.get(title)
             if expand is None:
                 raise
             tap(expand)
