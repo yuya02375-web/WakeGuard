@@ -213,7 +213,7 @@ jobs:
           emulator-options: >-
             -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
             -camera-front ${{ matrix.scenario == 'camera-video' && format('videofile:{0}/camera-fixture.mp4', github.workspace) || 'emulated' }}
-            -camera-back ${{ matrix.scenario == 'camera-video' && 'none' || 'emulated' }}
+            -camera-back emulated
           script: >-
             /usr/bin/python3 tools/verify_rep_lift_camera.py android-release/REP-LIFT-1.2.0.apk
             ${{ matrix.scenario == 'camera-video' && '--fixture-reps' || '' }}
