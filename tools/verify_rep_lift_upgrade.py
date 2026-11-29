@@ -58,6 +58,10 @@ def verify_upgrade():
     launch(TRAINING)
     tap(read_node(("筋トレを再開", "トレーニングを再開")))
     read_node("1セット目 · 7回", exact=False, scroll=True)
+    width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
+    for _ in range(2):
+        shell("input", "swipe", str(width // 2), str(height // 3),
+              str(width // 2), str(height * 3 // 4), "400")
     tap_label("終了・保存", scroll=True)
     tap_label("保存する", scroll=True)
     read_node("今回の結果", exact=False, scroll=True)
