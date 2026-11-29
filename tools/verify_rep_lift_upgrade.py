@@ -201,8 +201,15 @@ def verify_background_run():
     notification_action("終了")
     await_checkpoint(lambda value: value["phase"] == "finished", "Notification did not finish GPS")
     tap_label("記録を確認する", scroll=True)
+    read_node("ランを保存", scroll=True, package=TRAINING)
     tap_label("保存する", scroll=True)
-    print("Verified screen-off GPS distance, notification actions, and recovery", flush=True)
+    read_node("今回の結果", scroll=True, package=TRAINING)
+    deadline = time.monotonic() + 15
+    while checkpoint() is not None:
+        if time.monotonic() >= deadline:
+            raise AssertionError("The saved GPS run was not acknowledged")
+        time.sleep(.5)
+    print("Verified screen-off GPS distance, notification actions, recovery, and saving", flush=True)
 
 
 def verify_location_denial():
