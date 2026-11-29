@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -56,11 +58,13 @@ public final class MainActivity extends Activity {
     private static final int EXPORT_BACKUP = 7303;
     private static final int RUN_NOTIFICATION_PERMISSION = 7304;
     private static final int CAMERA_REP_COUNT = 7305;
+    private static final String CAMERA_RESULT_ID = "cameraResultId";
+    private static final String CAMERA_RESULT_JSON = "cameraResultJson";
     private static final int MAX_BACKUP_BYTES = 20 * 1024 * 1024;
     private static final ExecutorService FILE_WORKER = Executors.newSingleThreadExecutor();
 
     private final AtomicReference<Backup> stagedImport = new AtomicReference<>();
-    private final AtomicReference<String> cameraRepResult = new AtomicReference<>();
+    private final AtomicReference<CameraRepResult> cameraRepResult = new AtomicReference<>();
     private final Consumer<String> runObserver = snapshot -> {
         evaluate("window.__repliftGpsRun?.(" + snapshot + ");");
         offerRunNotifications();
@@ -72,14 +76,18 @@ public final class MainActivity extends Activity {
     private boolean requestingLocationPermission;
     private String queuedRunAction;
     private String queuedRunId;
+    private int queuedRunGoalSeconds;
     private byte[] stagedExport;
     private String cameraSetKey;
+    private ToneGenerator workoutCue;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (state != null) {
-            cameraSetKey = state.getString("cameraSetKey");
-            cameraRepResult.set(state.getString("cameraRepResult"));
+        if (state != null) cameraSetKey = state.getString("cameraSetKey");
+        String cameraResultId = getPreferences(MODE_PRIVATE).getString(CAMERA_RESULT_ID, null);
+        String cameraResultJson = getPreferences(MODE_PRIVATE).getString(CAMERA_RESULT_JSON, null);
+        if (cameraResultId != null && cameraResultJson != null) {
+            cameraRepResult.set(new CameraRepResult(cameraResultId, cameraResultJson));
         }
         gpsRun = GpsRunSession.get(this);
         link = new WakeGuardLink(this, progress -> runOnUiThread(() ->
@@ -236,22 +244,37 @@ public final class MainActivity extends Activity {
                     && getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY);
         }
 
-        @JavascriptInterface public void openCameraRepCount(String exercise, String setKey) {
+        @JavascriptInterface public void openCameraRepCount(String exercise, String setKey, int target, boolean sounds) {
             if (setKey != null && setKey.length() <= 2048 && supportsCameraRepCount(exercise)) {
-                runOnUiThread(() -> startCameraRepCount(exercise, setKey));
+                runOnUiThread(() -> startCameraRepCount(exercise, setKey, target, sounds));
             }
         }
 
-        @JavascriptInterface public String getCameraRepResult() { return cameraRepResult.getAndSet(null); }
+        @JavascriptInterface public String getCameraRepResult() {
+            CameraRepResult result = cameraRepResult.get();
+            return result == null ? null : result.json();
+        }
+
+        @JavascriptInterface public void acknowledgeCameraRepResult(String resultId) {
+            runOnUiThread(() -> {
+                CameraRepResult result = cameraRepResult.get();
+                if (result != null && result.id().equals(resultId)) {
+                    getPreferences(MODE_PRIVATE).edit().remove(CAMERA_RESULT_ID).remove(CAMERA_RESULT_JSON).apply();
+                    cameraRepResult.set(null);
+                }
+            });
+        }
+
+        @JavascriptInterface public void playRestCue() { runOnUiThread(MainActivity.this::playRestCue); }
 
         @JavascriptInterface public String getGpsRun() { return gpsRun.snapshot(); }
 
-        @JavascriptInterface public void startGpsRun() {
-            runOnUiThread(() -> requestRunStart(GpsRunService.START, null));
+        @JavascriptInterface public void startGpsRun(int goalSeconds) {
+            runOnUiThread(() -> requestRunStart(GpsRunService.START, null, goalSeconds));
         }
 
         @JavascriptInterface public void resumeGpsRun(String id) {
-            runOnUiThread(() -> requestRunStart(GpsRunService.RESUME, id));
+            runOnUiThread(() -> requestRunStart(GpsRunService.RESUME, id, 0));
         }
 
         @JavascriptInterface public void pauseGpsRun(String id) {
@@ -279,9 +302,12 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void startCameraRepCount(String exercise, String setKey) {
-        if (!running || cameraSetKey != null) return;
-        Intent camera = new Intent(this, RepCameraActivity.class).putExtra(RepCameraActivity.EXTRA_EXERCISE, exercise);
+    private void startCameraRepCount(String exercise, String setKey, int target, boolean sounds) {
+        if (!running || cameraSetKey != null || cameraRepResult.get() != null) return;
+        Intent camera = new Intent(this, RepCameraActivity.class)
+                .putExtra(RepCameraActivity.EXTRA_EXERCISE, exercise)
+                .putExtra(RepCameraActivity.EXTRA_TARGET, target)
+                .putExtra(RepCameraActivity.EXTRA_SOUNDS, sounds);
         cameraSetKey = setKey;
         try {
             startActivityForResult(camera, CAMERA_REP_COUNT);
@@ -293,7 +319,17 @@ public final class MainActivity extends Activity {
 
     private void notifyCameraRepResult() { evaluate("window.__repliftCameraRepResult?.();"); }
 
-    private void requestRunStart(String action, String id) {
+    private void playRestCue() {
+        if (!running) return;
+        try {
+            if (workoutCue == null) workoutCue = new ToneGenerator(AudioManager.STREAM_MUSIC, 65);
+            workoutCue.startTone(ToneGenerator.TONE_PROP_ACK, 250);
+        } catch (RuntimeException failure) {
+            Log.w("RepLiftRest", "Could not play rest cue", failure);
+        }
+    }
+
+    private void requestRunStart(String action, String id, int goalSeconds) {
         boolean ready = GpsRunService.START.equals(action) ? gpsRun.isIdle() : gpsRun.isPaused() && gpsRun.matches(id);
         if (queuedRunAction != null || !ready) {
             Log.d("RepLiftRun", "Ignored GPS " + action + " because the requested run is no longer ready");
@@ -302,6 +338,7 @@ public final class MainActivity extends Activity {
         Log.d("RepLiftRun", "GPS " + action + " requested from the app");
         queuedRunAction = action;
         queuedRunId = id;
+        queuedRunGoalSeconds = goalSeconds;
         if (!GpsRunService.hasPreciseLocation(this)) {
             requestingLocationPermission = true;
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
@@ -317,15 +354,19 @@ public final class MainActivity extends Activity {
         else {
             queuedRunAction = null;
             queuedRunId = null;
+            queuedRunGoalSeconds = 0;
             gpsRun.reportStartFailure("denied");
         }
     }
 
     private void startQueuedRun() {
         if (!running || requestingLocationPermission || queuedRunAction == null) return;
-        Intent command = GpsRunService.command(this, queuedRunAction, queuedRunId);
+        Intent command = GpsRunService.START.equals(queuedRunAction)
+                ? GpsRunService.startCommand(this, queuedRunGoalSeconds)
+                : GpsRunService.command(this, queuedRunAction, queuedRunId);
         queuedRunAction = null;
         queuedRunId = null;
+        queuedRunGoalSeconds = 0;
         try {
             if (gpsRun.hasForegroundService()) startService(command);
             else startForegroundService(command);
@@ -387,8 +428,11 @@ public final class MainActivity extends Activity {
                 int count = data.getIntExtra(RepCameraActivity.EXTRA_COUNT, 0);
                 long active = Math.max(0, data.getLongExtra(RepCameraActivity.EXTRA_ACTIVE_MILLISECONDS, 0));
                 if (count >= 1 && count <= 9999) {
-                    cameraRepResult.set("{\"setKey\":" + JSONObject.quote(setKey) + ",\"count\":" + count
-                            + ",\"activeMilliseconds\":" + active + "}");
+                    String id = UUID.randomUUID().toString();
+                    String json = "{\"id\":" + JSONObject.quote(id) + ",\"setKey\":" + JSONObject.quote(setKey)
+                            + ",\"count\":" + count + ",\"activeMilliseconds\":" + active + "}";
+                    getPreferences(MODE_PRIVATE).edit().putString(CAMERA_RESULT_ID, id).putString(CAMERA_RESULT_JSON, json).apply();
+                    cameraRepResult.set(new CameraRepResult(id, json));
                     notifyCameraRepResult();
                 }
             }
@@ -443,7 +487,6 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         if (webView != null) webView.saveState(state);
         state.putString("cameraSetKey", cameraSetKey);
-        state.putString("cameraRepResult", cameraRepResult.get());
         super.onSaveInstanceState(state);
     }
 
@@ -451,6 +494,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         running = true;
         if (webView != null) webView.onResume();
+        if (cameraRepResult.get() != null) notifyCameraRepResult();
         startQueuedRun();
         runObserver.accept(gpsRun.snapshot());
         link.refresh();
@@ -458,6 +502,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         running = false;
+        if (workoutCue != null) {
+            workoutCue.release();
+            workoutCue = null;
+        }
         if (webView != null) webView.onPause();
         super.onPause();
     }
@@ -484,6 +532,8 @@ public final class MainActivity extends Activity {
             else finish();
         });
     }
+
+    private record CameraRepResult(String id, String json) {}
 
     private static final class Backup {
         private final String path;

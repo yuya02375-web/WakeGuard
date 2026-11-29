@@ -14,7 +14,7 @@ final class PoseRepCounter {
     private static final double CRUNCH_RETURN_ANGLE = 2.2;
     private static final double MAX_CRUNCH_SUPPORT_SHIFT = 13;
 
-    private enum Exercise { PUSHUP, SQUAT, CRUNCH }
+    private enum Exercise { PUSHUP, KNEE_PUSHUP, SQUAT, CRUNCH }
     private enum Position { UNSUITABLE, START, MIDDLE, TURN }
     private enum Phase { FIND_START, FIND_TURN, RETURN_TO_START }
 
@@ -52,11 +52,64 @@ final class PoseRepCounter {
         final int count;
         final boolean tracking;
         final boolean ready;
+        final boolean atStart;
 
-        Update(int count, boolean tracking, boolean ready) {
+        Update(int count, boolean tracking, boolean ready, boolean atStart) {
             this.count = count;
             this.tracking = tracking;
             this.ready = ready;
+            this.atStart = atStart;
+        }
+    }
+
+    /** Keeps a first set countdown and pose reacquisition independent of camera frame rate. */
+    static final class StartGate {
+        private static final long STABLE_POSE_MS = 600;
+        private static final long COUNTDOWN_MS = 3_000;
+        private boolean started;
+        private boolean counting;
+        private long stableSince = -1;
+        private long lastFrame = -1;
+        private long lastTracked = -1;
+
+        StartGate(boolean started) { this.started = started; }
+
+        boolean hasStarted() { return started; }
+        boolean isCounting() { return counting; }
+
+        void suspend() {
+            counting = false;
+            stableSince = -1;
+            lastTracked = -1;
+            lastFrame = -1;
+        }
+
+        /** Returns -1 while waiting, 1–3 during countdown, and 0 when counting. */
+        int observe(long now, Update pose) {
+            boolean continuous = lastFrame < 0 || now - lastFrame <= CAMERA_FRAME_GAP_MS;
+            lastFrame = now;
+            if (counting) {
+                if (continuous && pose.ready) {
+                    lastTracked = now;
+                    return 0;
+                }
+                if (continuous && now - lastTracked <= TRACKING_GAP_MS) return -1;
+                counting = false;
+                stableSince = -1;
+            }
+            if (!continuous || !pose.atStart) {
+                stableSince = -1;
+                return -1;
+            }
+            if (stableSince < 0) stableSince = now;
+            long held = now - stableSince;
+            if (held < STABLE_POSE_MS) return -1;
+            long left = (started ? 0 : COUNTDOWN_MS) + STABLE_POSE_MS - held;
+            if (left > 0) return (int) ((left + 999) / 1_000);
+            started = true;
+            counting = true;
+            lastTracked = now;
+            return 0;
         }
     }
 
@@ -81,7 +134,7 @@ final class PoseRepCounter {
         exercise = exerciseFor(exerciseId);
         if (exercise == null) throw new IllegalArgumentException("Unsupported exercise");
         count = Math.max(0, Math.min(MAX_COUNT, initialCount));
-        latest = new Update(count, false, false);
+        latest = new Update(count, false, false, false);
     }
 
     static boolean supports(String exerciseId) {
@@ -90,6 +143,7 @@ final class PoseRepCounter {
 
     private static Exercise exerciseFor(String id) {
         if ("pushup".equals(id)) return Exercise.PUSHUP;
+        if ("kneePushup".equals(id)) return Exercise.KNEE_PUSHUP;
         if ("squat".equals(id)) return Exercise.SQUAT;
         if ("crunch".equals(id)) return Exercise.CRUNCH;
         return null;
@@ -99,7 +153,7 @@ final class PoseRepCounter {
     void resetTracking() {
         clearCycle();
         lastFrame = -1;
-        latest = new Update(count, false, false);
+        latest = new Update(count, false, false, false);
     }
 
     private void clearCycle() {
@@ -113,6 +167,10 @@ final class PoseRepCounter {
 
     /** Uses upright image coordinates (x right, y down) and monotonic milliseconds. */
     Update update(long elapsedMillis, Side left, Side right) {
+        return update(elapsedMillis, left, right, true);
+    }
+
+    Update update(long elapsedMillis, Side left, Side right, boolean allowCounting) {
         if (elapsedMillis <= lastFrame) return latest;
         if (lastPosition >= 0 && (elapsedMillis - lastFrame > CAMERA_FRAME_GAP_MS
                 || (lastPosition != lastFrame && elapsedMillis - lastPosition > TRACKING_GAP_MS))) {
@@ -139,18 +197,19 @@ final class PoseRepCounter {
         if (trackedSide == -1 || position == Position.UNSUITABLE) {
             if (lastPosition >= 0 && elapsedMillis - lastPosition > TRACKING_GAP_MS) clearCycle();
             candidateSince = -1;
-            latest = new Update(count, tracking, false);
+            latest = new Update(count, tracking, false, false);
             return latest;
         }
 
         lastPosition = elapsedMillis;
-        advance(position, elapsedMillis, trackedSide == 0 ? left : right);
-        latest = new Update(count, true, phase != Phase.FIND_START);
+        advance(position, elapsedMillis, trackedSide == 0 ? left : right, allowCounting);
+        latest = new Update(count, true, phase != Phase.FIND_START,
+                phase == Phase.FIND_TURN && position == Position.START);
         return latest;
     }
 
-    private void advance(Position position, long now, Side side) {
-        Position expected = phase == Phase.FIND_TURN ? Position.TURN : Position.START;
+    private void advance(Position position, long now, Side side, boolean allowCounting) {
+        if (!allowCounting && phase == Phase.RETURN_TO_START) phase = Phase.FIND_TURN;
         if (phase == Phase.FIND_TURN && position == Position.START) {
             lastAtStart = now;
             if (exercise == Exercise.CRUNCH) {
@@ -159,7 +218,8 @@ final class PoseRepCounter {
                 crunchRestLift += Math.max(-0.35, lowerRest);
             }
         }
-        if (position != expected) {
+        Position expected = phase == Phase.FIND_TURN ? Position.TURN : Position.START;
+        if ((!allowCounting && phase == Phase.FIND_TURN) || position != expected) {
             candidateSince = -1;
             return;
         }
@@ -197,7 +257,7 @@ final class PoseRepCounter {
         if (side == null) return 0;
         float confidence = Math.min(Math.min(confidenceOf(side.shoulder), confidenceOf(side.hip)),
                 Math.min(confidenceOf(side.knee), confidenceOf(side.ankle)));
-        if (exercise == Exercise.PUSHUP) {
+        if (exercise == Exercise.PUSHUP || exercise == Exercise.KNEE_PUSHUP) {
             confidence = Math.min(confidence, Math.min(confidenceOf(side.elbow), confidenceOf(side.wrist)));
         }
         return confidence;
@@ -218,6 +278,7 @@ final class PoseRepCounter {
         double hip = angle(side.shoulder, side.hip, side.knee);
         switch (exercise) {
             case PUSHUP: return pushup(side, torso, knee);
+            case KNEE_PUSHUP: return kneePushup(side, torso, knee, hip);
             case SQUAT: return squat(side, torso, thigh, shin, knee, hip);
             case CRUNCH: return crunch(side, torso, thigh, knee);
             default: throw new AssertionError(exercise);
@@ -227,8 +288,25 @@ final class PoseRepCounter {
     private static Position pushup(Side s, double torso, double knee) {
         if (Math.abs(s.shoulder.x - s.ankle.x) < torso * 1.25
                 || Math.abs(s.shoulder.y - s.ankle.y) > Math.abs(s.shoulder.x - s.ankle.x) * 0.70
-                || angle(s.shoulder, s.hip, s.ankle) < 140 || knee < 145
-                || s.wrist.y - s.shoulder.y < -torso * 0.08
+                || angle(s.shoulder, s.hip, s.ankle) < 140 || knee < 145) {
+            return Position.UNSUITABLE;
+        }
+        return pushupElbow(s, torso);
+    }
+
+    private static Position kneePushup(Side s, double torso, double knee, double hip) {
+        double span = Math.abs(s.shoulder.x - s.knee.x);
+        double contactHeight = s.wrist.y - s.knee.y;
+        if (knee < 55 || knee > 125 || hip < 133 || span < torso * 1.20
+                || Math.abs(s.shoulder.y - s.knee.y) > span * 0.65
+                || contactHeight < -torso * 0.35 || contactHeight > torso * 0.86) {
+            return Position.UNSUITABLE;
+        }
+        return pushupElbow(s, torso);
+    }
+
+    private static Position pushupElbow(Side s, double torso) {
+        if (s.wrist.y - s.shoulder.y < -torso * 0.08
                 || distance(s.shoulder, s.elbow) < torso * 0.12
                 || distance(s.wrist, s.elbow) < torso * 0.12) {
             return Position.UNSUITABLE;

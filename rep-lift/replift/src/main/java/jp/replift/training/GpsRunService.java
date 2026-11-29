@@ -31,8 +31,11 @@ public final class GpsRunService extends Service implements LocationListener {
     static final String DISCARD = "discard";
     static final String OPEN_RUN = "jp.replift.training.OPEN_RUN";
     private static final String RUN_ID = "id";
+    private static final String RUN_GOAL_SECONDS = "goalSeconds";
     private static final String CHANNEL = "run_tracking";
+    private static final String GOAL_CHANNEL = "run_goal";
     private static final int NOTIFICATION_ID = 7330;
+    private static final int GOAL_NOTIFICATION_ID = 7331;
     private static final long SAVE_INTERVAL_MS = 5000;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -51,6 +54,7 @@ public final class GpsRunService extends Service implements LocationListener {
                 return;
             }
             GpsRunService.this.run.tick();
+            notifyGoalIfReached();
             long now = SystemClock.elapsedRealtime();
             if (now - lastSave >= SAVE_INTERVAL_MS) {
                 GpsRunService.this.run.checkpoint();
@@ -70,6 +74,10 @@ public final class GpsRunService extends Service implements LocationListener {
         return new Intent(context, GpsRunService.class).setAction(action).putExtra(RUN_ID, id);
     }
 
+    static Intent startCommand(Context context, int goalSeconds) {
+        return command(context, START, null).putExtra(RUN_GOAL_SECONDS, goalSeconds);
+    }
+
     @Override public void onCreate() {
         super.onCreate();
         run = GpsRunSession.get(this);
@@ -78,6 +86,9 @@ public final class GpsRunService extends Service implements LocationListener {
         NotificationChannel channel = new NotificationChannel(CHANNEL, "ラン計測", NotificationManager.IMPORTANCE_LOW);
         channel.setShowBadge(false);
         notifications.createNotificationChannel(channel);
+        NotificationChannel goalChannel = new NotificationChannel(GOAL_CHANNEL, "ランの時間目標", NotificationManager.IMPORTANCE_DEFAULT);
+        goalChannel.setShowBadge(false);
+        notifications.createNotificationChannel(goalChannel);
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -88,13 +99,15 @@ public final class GpsRunService extends Service implements LocationListener {
         }
         String id = intent.getStringExtra(RUN_ID);
         if ((START.equals(action) && run.isIdle()) || (RESUME.equals(action) && run.isPaused() && run.matches(id))) {
-            enterTracking();
+            enterTracking(intent.getIntExtra(RUN_GOAL_SECONDS, 0));
         } else if (run.matches(id) && PAUSE.equals(action)) {
             run.pause(false);
+            notifyGoalIfReached();
             stopWatching();
             notifications.notify(NOTIFICATION_ID, notification());
         } else if (run.matches(id) && FINISH.equals(action)) {
             run.finish();
+            notifyGoalIfReached();
             leaveForeground();
         } else if (run.matches(id) && DISCARD.equals(action)) {
             run.discard();
@@ -105,7 +118,7 @@ public final class GpsRunService extends Service implements LocationListener {
         return START_NOT_STICKY;
     }
 
-    private void enterTracking() {
+    private void enterTracking(int goalSeconds) {
         try {
             boolean precise = hasPreciseLocation(this);
             if (!precise || locationManager == null || !locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
@@ -126,11 +139,14 @@ public final class GpsRunService extends Service implements LocationListener {
             leaveForeground();
             return;
         }
-        if (run.isIdle()) run.start();
-        else run.resume();
+        if (run.isIdle()) {
+            notifications.cancel(GOAL_NOTIFICATION_ID);
+            run.start(goalSeconds);
+        } else run.resume();
         lastSave = SystemClock.elapsedRealtime();
         handler.removeCallbacks(ticker);
         handler.postDelayed(ticker, 1000);
+        notifyGoalIfReached();
         notifications.notify(NOTIFICATION_ID, notification());
     }
 
@@ -155,18 +171,36 @@ public final class GpsRunService extends Service implements LocationListener {
         stopSelf();
     }
 
-    private Notification notification() {
+    private PendingIntent openRunActivity() {
         Intent open = new Intent(this, MainActivity.class).setAction(OPEN_RUN)
                 .setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent content = PendingIntent.getActivity(this, 0, open,
+        return PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private void notifyGoalIfReached() {
+        if (!run.consumeGoalReached() || !notifications.areNotificationsEnabled()) return;
+        Notification notice = new Notification.Builder(this, GOAL_CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setContentTitle("REP LIFT · ランの時間目標を達成")
+                .setContentText(run.goalSeconds() / 60 + "分に到達しました。")
+                .setContentIntent(openRunActivity())
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .build();
+        notifications.notify(GOAL_NOTIFICATION_ID, notice);
+    }
+
+    private Notification notification() {
         long seconds = run.seconds();
         String progress = String.format(Locale.JAPAN, "%d:%02d  ·  %.2f km", seconds / 60, seconds % 60, run.distanceKm());
+        if (run.goalSeconds() > 0 && seconds >= run.goalSeconds()) progress += "  ·  目標達成";
         Notification.Builder notice = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setContentTitle(run.isPaused() ? "REP LIFT · ラン一時停止中" : "REP LIFT · ラン計測中")
                 .setContentText(progress)
-                .setContentIntent(content)
+                .setContentIntent(openRunActivity())
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)

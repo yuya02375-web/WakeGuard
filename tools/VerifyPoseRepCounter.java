@@ -16,14 +16,20 @@ public final class VerifyPoseRepCounter {
             156, 239, 0, 0, 0, 0, 237, 289, 282, 223, 330, 286);
     private static final PoseRepCounter.Side KNEELING_PUSH_TURN = side(
             110, 159, 155, 162, 145, 209, 214, 177, 277, 229, 365, 190);
+    private static final PoseRepCounter.Side KNEE_PUSH_START = side(
+            431, 221, 439, 307, 468, 385, 277, 245, 205, 306, 170, 222);
+    private static final PoseRepCounter.Side KNEE_PUSH_TURN = side(
+            475, 286, 437, 320, 469, 358, 314, 255, 210, 282, 169, 192);
 
     public static void main(String[] args) {
         check(PoseRepCounter.supports("pushup") && PoseRepCounter.supports("squat")
-                && PoseRepCounter.supports("crunch") && !PoseRepCounter.supports("kneePushup"),
+                && PoseRepCounter.supports("crunch") && PoseRepCounter.supports("kneePushup")
+                && !PoseRepCounter.supports("plank"),
                 "catalog exercise IDs");
         verifyExercise("pushup", PUSH_START, PUSH_TURN);
         verifyExercise("squat", SQUAT_START, SQUAT_TURN);
         verifyExercise("crunch", CRUNCH_START, CRUNCH_TURN);
+        verifyExercise("kneePushup", KNEE_PUSH_START, KNEE_PUSH_TURN);
         verifyContinuousMovement("pushup", PUSH_START, PUSH_TURN);
         verifyContinuousMovement("squat", SQUAT_START, SQUAT_TURN);
         verifyContinuousMovement("crunch", CRUNCH_START, CRUNCH_TURN);
@@ -33,8 +39,10 @@ public final class VerifyPoseRepCounter {
         verifyInvalidPushupAndTooFast();
         verifySmallCrunch();
         verifySlowCamera();
-        System.out.println("Verified push-up, squat and crunch trajectories, shallow motions, "
-                + "jitter, occlusion, side change, mirrored input, and restored counts");
+        verifyKneeSupport();
+        verifyStartGate();
+        System.out.println("Verified push-up, knee push-up, squat and crunch trajectories, start countdown, "
+                + "shallow motions, jitter, occlusion, side change, mirrored input and restored counts");
     }
 
     private static void verifyExercise(String id, PoseRepCounter.Side start, PoseRepCounter.Side turn) {
@@ -150,6 +158,48 @@ public final class VerifyPoseRepCounter {
         counter.update(3200, SQUAT_START, null);
         check(counter.update(3600, SQUAT_START, null).count == 1,
                 "known pose loss must still discard the incomplete cycle");
+    }
+
+    private static void verifyKneeSupport() {
+        Track track = new Track("kneePushup");
+        track.rep(PUSH_START, PUSH_TURN);
+        check(track.update.count == 0, "straight-leg push-ups cannot trigger knee push-up");
+        PoseRepCounter.Side allFours = side(431, 221, 439, 307, 468, 385, 322, 221, 317, 365, 206, 364);
+        track.rep(KNEE_PUSH_START, allFours);
+        check(track.update.count == 0, "kneeling with flexed hips cannot trigger knee push-up");
+        track.rep(KNEE_PUSH_START, interpolate(KNEE_PUSH_START, KNEE_PUSH_TURN, 0.42f));
+        check(track.update.count == 0, "a knee push-up needs a full elbow cycle");
+        track.rep(mirrored(KNEE_PUSH_START), mirrored(KNEE_PUSH_TURN));
+        check(track.update.count == 1, "mirrored knee push-up counts");
+    }
+
+    private static void verifyStartGate() {
+        PoseRepCounter counter = new PoseRepCounter("pushup");
+        PoseRepCounter.StartGate gate = new PoseRepCounter.StartGate(false);
+        long now = 0;
+        for (; now <= 900; now += 100) gate.observe(now, counter.update(now, PUSH_START, null, gate.isCounting()));
+        check(!gate.isCounting() && !gate.hasStarted(), "the stable pose starts a countdown without arming");
+        for (; now <= 1600; now += 100) gate.observe(now, counter.update(now, PUSH_TURN, null, gate.isCounting()));
+        for (; now <= 2500; now += 100) {
+            PoseRepCounter.Update update = counter.update(now, PUSH_START, null, gate.isCounting());
+            gate.observe(now, update);
+            check(update.count == 0 && !gate.isCounting(), "moving before the countdown ends must not count or arm");
+        }
+        for (; now <= 5500; now += 100) gate.observe(now, counter.update(now, PUSH_START, null, gate.isCounting()));
+        check(gate.isCounting() && gate.hasStarted(), "the complete stable countdown arms counting");
+        for (; now <= 6100; now += 100) gate.observe(now, counter.update(now, PUSH_TURN, null, gate.isCounting()));
+        for (; now <= 6500; now += 100) gate.observe(now, counter.update(now, PUSH_START, null, gate.isCounting()));
+        for (; now <= 7100; now += 100) gate.observe(now, counter.update(now, PUSH_TURN, null, gate.isCounting()));
+        for (; now <= 7700; now += 100) gate.observe(now, counter.update(now, null, null, gate.isCounting()));
+        check(!gate.isCounting(), "tracking loss suspends counting");
+        PoseRepCounter.Update recovered = null;
+        for (; now <= 8700; now += 100) {
+            recovered = counter.update(now, PUSH_START, null, gate.isCounting());
+            check(gate.observe(now, recovered) <= 0, "reacquisition after a started set avoids a new countdown");
+        }
+        check(gate.isCounting() && recovered.count == 1, "reacquisition preserves completed reps only");
+        gate.suspend();
+        check(gate.hasStarted() && !gate.isCounting(), "camera pause preserves set start status");
     }
 
     private static final class Track {
