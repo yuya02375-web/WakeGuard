@@ -5,8 +5,14 @@ final class PoseRepCounter {
     private static final float MIN_CONFIDENCE = 0.60f;
     private static final long POSITION_HOLD_MS = 90;
     private static final long TRACKING_GAP_MS = 325;
+    private static final long CAMERA_FRAME_GAP_MS = 600;
     private static final long MIN_REP_MS = 380;
     private static final int MAX_COUNT = 9999;
+    private static final double MAX_CRUNCH_REST_ANGLE = 15;
+    private static final double CRUNCH_REST_TOLERANCE = 3.2;
+    private static final double CRUNCH_LIFT_ANGLE = 4.4;
+    private static final double CRUNCH_RETURN_ANGLE = 2.2;
+    private static final double MAX_CRUNCH_SUPPORT_SHIFT = 13;
 
     private enum Exercise { PUSHUP, SQUAT, CRUNCH }
     private enum Position { UNSUITABLE, START, MIDDLE, TURN }
@@ -61,6 +67,9 @@ final class PoseRepCounter {
     private long lastPosition = -1;
     private long lastAtStart = -1;
     private long candidateSince = -1;
+    private double crunchRestLift = Double.NaN;
+    private double crunchSupportAngle;
+    private double crunchRestCandidate;
     private Phase phase = Phase.FIND_START;
     private Update latest;
 
@@ -98,14 +107,18 @@ final class PoseRepCounter {
         lastPosition = -1;
         lastAtStart = -1;
         candidateSince = -1;
+        crunchRestLift = Double.NaN;
         phase = Phase.FIND_START;
     }
 
     /** Uses upright image coordinates (x right, y down) and monotonic milliseconds. */
     Update update(long elapsedMillis, Side left, Side right) {
         if (elapsedMillis <= lastFrame) return latest;
+        if (lastPosition >= 0 && (elapsedMillis - lastFrame > CAMERA_FRAME_GAP_MS
+                || (lastPosition != lastFrame && elapsedMillis - lastPosition > TRACKING_GAP_MS))) {
+            clearCycle();
+        }
         lastFrame = elapsedMillis;
-        if (lastPosition >= 0 && elapsedMillis - lastPosition > TRACKING_GAP_MS) clearCycle();
 
         float leftConfidence = sideConfidence(left);
         float rightConfidence = sideConfidence(right);
@@ -124,30 +137,53 @@ final class PoseRepCounter {
         Position position = trackedSide == 0 ? leftPosition : rightPosition;
         boolean tracking = Math.max(leftConfidence, rightConfidence) >= MIN_CONFIDENCE;
         if (trackedSide == -1 || position == Position.UNSUITABLE) {
+            if (lastPosition >= 0 && elapsedMillis - lastPosition > TRACKING_GAP_MS) clearCycle();
             candidateSince = -1;
             latest = new Update(count, tracking, false);
             return latest;
         }
 
         lastPosition = elapsedMillis;
-        advance(position, elapsedMillis);
+        advance(position, elapsedMillis, trackedSide == 0 ? left : right);
         latest = new Update(count, true, phase != Phase.FIND_START);
         return latest;
     }
 
-    private void advance(Position position, long now) {
+    private void advance(Position position, long now, Side side) {
         Position expected = phase == Phase.FIND_TURN ? Position.TURN : Position.START;
-        if (phase == Phase.FIND_TURN && position == Position.START) lastAtStart = now;
+        if (phase == Phase.FIND_TURN && position == Position.START) {
+            lastAtStart = now;
+            if (exercise == Exercise.CRUNCH) {
+                // Settle to a lower rest pose gradually so a single noisy frame cannot shift it.
+                double lowerRest = Math.min(0, (crunchLift(side) - crunchRestLift) / 4);
+                crunchRestLift += Math.max(-0.35, lowerRest);
+            }
+        }
         if (position != expected) {
             candidateSince = -1;
             return;
         }
-        if (candidateSince < 0) candidateSince = now;
+        boolean calibratingCrunch = exercise == Exercise.CRUNCH && phase == Phase.FIND_START;
+        if (calibratingCrunch) {
+            double lift = crunchLift(side);
+            if (candidateSince < 0 || Math.abs(crunchRestCandidate - lift) > CRUNCH_REST_TOLERANCE) {
+                candidateSince = now;
+                crunchRestCandidate = lift;
+            } else {
+                crunchRestCandidate = (crunchRestCandidate + lift) / 2;
+            }
+        } else if (candidateSince < 0) {
+            candidateSince = now;
+        }
         if (now - candidateSince < POSITION_HOLD_MS) return;
 
         if (phase == Phase.FIND_TURN) {
             phase = Phase.RETURN_TO_START;
         } else {
+            if (calibratingCrunch) {
+                crunchRestLift = crunchRestCandidate;
+                crunchSupportAngle = crunchSupport(side);
+            }
             if (phase == Phase.RETURN_TO_START && candidateSince - lastAtStart >= MIN_REP_MS) {
                 count = Math.min(MAX_COUNT, count + 1);
             }
@@ -212,17 +248,29 @@ final class PoseRepCounter {
         return Position.MIDDLE;
     }
 
-    private static Position crunch(Side s, double torso, double thigh, double knee) {
+    private Position crunch(Side s, double torso, double thigh, double knee) {
         double shoulderX = s.shoulder.x - s.hip.x;
         double kneeX = s.knee.x - s.hip.x;
         if (shoulderX * kneeX >= 0 || s.hip.y - s.knee.y < thigh * 0.12
                 || Math.abs(s.hip.y - s.ankle.y) > torso * 0.82 || knee < 48 || knee > 146) {
             return Position.UNSUITABLE;
         }
-        double lift = Math.toDegrees(Math.atan2(s.hip.y - s.shoulder.y, Math.abs(shoulderX)));
-        if (lift <= 12) return Position.START;
-        if (lift >= 24) return Position.TURN;
+        double lift = crunchLift(s);
+        if (Double.isNaN(crunchRestLift)) return lift <= MAX_CRUNCH_REST_ANGLE ? Position.START : Position.MIDDLE;
+        if (Math.abs(crunchSupport(s) - crunchSupportAngle) > MAX_CRUNCH_SUPPORT_SHIFT) {
+            return Position.UNSUITABLE;
+        }
+        if (lift <= crunchRestLift + CRUNCH_RETURN_ANGLE) return Position.START;
+        if (lift >= crunchRestLift + CRUNCH_LIFT_ANGLE) return Position.TURN;
         return Position.MIDDLE;
+    }
+
+    private static double crunchLift(Side s) {
+        return Math.toDegrees(Math.atan2(s.hip.y - s.shoulder.y, Math.abs(s.shoulder.x - s.hip.x)));
+    }
+
+    private static double crunchSupport(Side s) {
+        return Math.toDegrees(Math.atan2(s.ankle.y - s.hip.y, Math.abs(s.ankle.x - s.hip.x)));
     }
 
     private static double distance(Point first, Point second) {

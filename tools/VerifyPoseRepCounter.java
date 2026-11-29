@@ -1,0 +1,217 @@
+package jp.replift.training;
+
+/** Exercises the counter with side-view landmark trajectories without Android or ML Kit. */
+public final class VerifyPoseRepCounter {
+    private static final PoseRepCounter.Side PUSH_START = side(
+            145, 106, 145, 155, 145, 209, 230, 142, 308, 173, 385, 204);
+    private static final PoseRepCounter.Side PUSH_TURN = side(
+            110, 159, 155, 162, 145, 209, 214, 177, 300, 190, 385, 204);
+    private static final PoseRepCounter.Side SQUAT_START = side(
+            235, 70, 0, 0, 0, 0, 240, 166, 244, 248, 245, 338);
+    private static final PoseRepCounter.Side SQUAT_TURN = side(
+            195, 139, 0, 0, 0, 0, 167, 247, 257, 255, 245, 338);
+    private static final PoseRepCounter.Side CRUNCH_START = side(
+            144, 285, 0, 0, 0, 0, 237, 289, 282, 223, 330, 286);
+    private static final PoseRepCounter.Side CRUNCH_TURN = side(
+            156, 239, 0, 0, 0, 0, 237, 289, 282, 223, 330, 286);
+    private static final PoseRepCounter.Side KNEELING_PUSH_TURN = side(
+            110, 159, 155, 162, 145, 209, 214, 177, 277, 229, 365, 190);
+
+    public static void main(String[] args) {
+        check(PoseRepCounter.supports("pushup") && PoseRepCounter.supports("squat")
+                && PoseRepCounter.supports("crunch") && !PoseRepCounter.supports("kneePushup"),
+                "catalog exercise IDs");
+        verifyExercise("pushup", PUSH_START, PUSH_TURN);
+        verifyExercise("squat", SQUAT_START, SQUAT_TURN);
+        verifyExercise("crunch", CRUNCH_START, CRUNCH_TURN);
+        verifyContinuousMovement("pushup", PUSH_START, PUSH_TURN);
+        verifyContinuousMovement("squat", SQUAT_START, SQUAT_TURN);
+        verifyContinuousMovement("crunch", CRUNCH_START, CRUNCH_TURN);
+        verifyMirrored();
+        verifyLossAndReacquisition();
+        verifyShallowAndLowConfidence();
+        verifyInvalidPushupAndTooFast();
+        verifySmallCrunch();
+        verifySlowCamera();
+        System.out.println("Verified push-up, squat and crunch trajectories, shallow motions, "
+                + "jitter, occlusion, side change, mirrored input, and restored counts");
+    }
+
+    private static void verifyExercise(String id, PoseRepCounter.Side start, PoseRepCounter.Side turn) {
+        Track track = new Track(id);
+        track.frames(turn, null, 12);
+        check(!track.update.ready && track.update.tracking, id + " must start at the initial pose");
+        track.frames(start, null, 6);
+        check(track.update.ready && track.update.count == 0, id + " ready after stable starting pose");
+        track.move(start, turn);
+        track.frames(turn, null, 9);
+        check(track.update.count == 0, id + " partial cycle must not count");
+        track.move(turn, start);
+        track.frames(start, null, 20);
+        check(track.update.count == 1, id + " completed cycle counts once despite holding");
+        track.rep(start, turn);
+        check(track.update.count == 2, id + " continuous second rep");
+    }
+
+    private static void verifyMirrored() {
+        Track track = new Track("squat");
+        track.rep(mirrored(SQUAT_START), mirrored(SQUAT_TURN));
+        check(track.update.count == 1, "opposite camera-facing direction and scale");
+    }
+
+    private static void verifyContinuousMovement(String id, PoseRepCounter.Side start,
+                                                  PoseRepCounter.Side turn) {
+        PoseRepCounter counter = new PoseRepCounter(id);
+        PoseRepCounter.Update update = null;
+        for (long time = 0; time <= 3360; time += 80) {
+            float amount = (float) ((1 - Math.cos(2 * Math.PI * time / 1600)) / 2);
+            update = counter.update(time, interpolate(start, turn, amount), null);
+        }
+        check(update.count == 2, id + " must count smooth reps without stopping at either endpoint");
+    }
+
+    private static void verifyLossAndReacquisition() {
+        Track track = new Track("pushup");
+        track.rep(PUSH_START, PUSH_TURN);
+        track.move(PUSH_START, PUSH_TURN);
+        track.frames(PUSH_TURN, null, 6);
+        track.frames(null, null, 7);
+        check(!track.update.ready && !track.update.tracking && track.update.count == 1,
+                "tracking loss must keep the completed count");
+        track.frames(null, PUSH_START, 6);
+        check(track.update.ready && track.update.count == 1,
+                "opposite side cannot complete a cycle started before loss");
+        track.frames(null, PUSH_TURN, 7);
+        track.frames(null, PUSH_START, 5);
+        check(track.update.count == 2, "reacquired side counts complete cycle");
+        track.counter.resetTracking();
+        track.frames(null, PUSH_START, 5);
+        check(track.update.count == 2 && track.update.ready, "camera switch must preserve count");
+
+        PoseRepCounter restored = new PoseRepCounter("pushup", 7);
+        check(restored.update(0, null, null).count == 7, "restored result before camera starts");
+        check(restored.update(0, PUSH_TURN, null).count == 7, "ignore duplicate timestamps");
+    }
+
+    private static void verifyShallowAndLowConfidence() {
+        Track track = new Track("squat");
+        PoseRepCounter.Side middle = interpolate(SQUAT_START, SQUAT_TURN, 0.50f);
+        track.rep(SQUAT_START, middle);
+        check(track.update.count == 0, "a shallow squat must not count");
+        for (int tick = 0; tick < 8; tick++) {
+            track.frames(SQUAT_TURN, null, 1);
+            track.frames(middle, null, 1);
+        }
+        track.frames(SQUAT_START, null, 6);
+        check(track.update.count == 0, "threshold jitter must not count");
+        PoseRepCounter.Side occluded = new PoseRepCounter.Side(
+                SQUAT_TURN.shoulder, null, null, SQUAT_TURN.hip, SQUAT_TURN.knee,
+                new PoseRepCounter.Point(245, 338, 0.2f));
+        track.frames(occluded, null, 8);
+        check(!track.update.tracking, "low ankle confidence must be reported");
+        track.frames(SQUAT_START, null, 5);
+        check(track.update.count == 0, "low-confidence movement must not count");
+    }
+
+    private static void verifyInvalidPushupAndTooFast() {
+        Track track = new Track("pushup");
+        track.rep(PUSH_START, KNEELING_PUSH_TURN);
+        check(track.update.count == 0, "a bent-knee movement cannot trigger standard push-up");
+        track.frames(PUSH_TURN, null, 3);
+        track.frames(PUSH_START, null, 4);
+        check(track.update.count == 0, "improbable instant position changes must not count");
+    }
+
+    private static void verifySmallCrunch() {
+        PoseRepCounter.Side raisedRest = side(140, 271, 0, 0, 0, 0, 237, 289, 282, 223, 330, 286);
+        PoseRepCounter.Side raisedSlightly = side(140, 262, 0, 0, 0, 0, 237, 289, 282, 223, 330, 286);
+        PoseRepCounter.Side movedLegs = side(140, 262, 0, 0, 0, 0, 237, 289, 282, 223, 310, 330);
+        Track track = new Track("crunch");
+        track.rep(raisedRest, interpolate(raisedRest, raisedSlightly, 0.65f));
+        check(track.update.count == 0, "minor shifts at a raised resting angle must not count");
+        track.rep(raisedRest, movedLegs);
+        check(track.update.count == 0, "a lift with the lower-body support moving must not count");
+        track.rep(raisedRest, raisedSlightly);
+        check(track.update.count == 1, "a small shoulder lift counts relative to the beginning posture");
+    }
+
+    private static void verifySlowCamera() {
+        PoseRepCounter counter = new PoseRepCounter("squat");
+        counter.update(0, SQUAT_START, null);
+        counter.update(400, SQUAT_START, null);
+        counter.update(800, SQUAT_TURN, null);
+        counter.update(1200, SQUAT_TURN, null);
+        counter.update(1600, SQUAT_START, null);
+        check(counter.update(2000, SQUAT_START, null).count == 1,
+                "sparse but consistently tracked frames must not reset the cycle");
+        counter.update(2400, SQUAT_TURN, null);
+        counter.update(2800, SQUAT_TURN, null);
+        counter.update(2900, null, null);
+        counter.update(3200, SQUAT_START, null);
+        check(counter.update(3600, SQUAT_START, null).count == 1,
+                "known pose loss must still discard the incomplete cycle");
+    }
+
+    private static final class Track {
+        final PoseRepCounter counter;
+        long time;
+        PoseRepCounter.Update update;
+
+        Track(String id) {
+            counter = new PoseRepCounter(id);
+        }
+
+        void frames(PoseRepCounter.Side left, PoseRepCounter.Side right, int length) {
+            for (int tick = 0; tick < length; tick++) {
+                update = counter.update(time, left, right);
+                time += 60;
+            }
+        }
+
+        void move(PoseRepCounter.Side from, PoseRepCounter.Side to) {
+            for (int tick = 1; tick < 5; tick++) {
+                frames(interpolate(from, to, tick / 5f), null, 1);
+            }
+        }
+
+        void rep(PoseRepCounter.Side start, PoseRepCounter.Side turn) {
+            frames(start, null, 5);
+            move(start, turn);
+            frames(turn, null, 5);
+            move(turn, start);
+            frames(start, null, 5);
+        }
+    }
+
+    private static PoseRepCounter.Side side(float... coordinates) {
+        return new PoseRepCounter.Side(point(coordinates, 0), point(coordinates, 2),
+                point(coordinates, 4), point(coordinates, 6), point(coordinates, 8), point(coordinates, 10));
+    }
+
+    private static PoseRepCounter.Point point(float[] coordinates, int offset) {
+        return new PoseRepCounter.Point(coordinates[offset], coordinates[offset + 1], 0.95f);
+    }
+
+    private static PoseRepCounter.Side interpolate(PoseRepCounter.Side a, PoseRepCounter.Side b, float amount) {
+        return new PoseRepCounter.Side(lerp(a.shoulder, b.shoulder, amount), lerp(a.elbow, b.elbow, amount),
+                lerp(a.wrist, b.wrist, amount), lerp(a.hip, b.hip, amount), lerp(a.knee, b.knee, amount),
+                lerp(a.ankle, b.ankle, amount));
+    }
+
+    private static PoseRepCounter.Point lerp(PoseRepCounter.Point a, PoseRepCounter.Point b, float amount) {
+        return new PoseRepCounter.Point(a.x + (b.x - a.x) * amount, a.y + (b.y - a.y) * amount, 0.95f);
+    }
+
+    private static PoseRepCounter.Side mirrored(PoseRepCounter.Side s) {
+        return new PoseRepCounter.Side(mirror(s.shoulder), mirror(s.elbow), mirror(s.wrist),
+                mirror(s.hip), mirror(s.knee), mirror(s.ankle));
+    }
+
+    private static PoseRepCounter.Point mirror(PoseRepCounter.Point point) {
+        return new PoseRepCounter.Point(840 - 1.7f * point.x, 30 + 1.7f * point.y, point.confidence);
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}
