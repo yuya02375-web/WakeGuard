@@ -991,8 +991,8 @@ function settingsView() {
   return `${titleBlock("設定", "使う器具や週の目標を変更。")}
   <div class="subgrid">
     <section class="card">${section("トレーニングの条件")}${profileForm()}</section>
-    <section class="card">${section("カメラ計測")}
-      <label class="settings-sound-option"><input type="checkbox" id="camera-sounds" ${data.cameraSounds ? "checked" : ""}>開始・目標到達の音を鳴らす</label>
+    <section class="card">${section("トレーニングの合図")}
+      <label class="settings-sound-option"><input type="checkbox" id="camera-sounds" ${data.cameraSounds ? "checked" : ""}>開始・目標到達・休憩終了の音を鳴らす</label>
     </section>
     <section class="card">${section("記録の保存先", "この端末内に保存。アプリの機能はすべて無料です。")}
       <div class="action-row">${button("バックアップを保存", "export", { glyph: "download" })}${button("読み込む", "import", { glyph: "refresh" })}<input type="file" id="import-file" accept=".json,application/json" hidden></div>
@@ -1331,8 +1331,7 @@ async function importFile(file) {
       profile: data.configured ? data.profile : { ...T.profile(parsed.profile), manualDays: Boolean(parsed.profile?.manualDays) },
       configured: data.configured || Boolean(parsed.configured),
     })) return;
-    const restoredDays = [...new Set([...parsed.workouts, ...parsed.runs].map(T.activityDay).filter(Boolean))];
-    nativeApp?.restoreActivityDays(JSON.stringify(restoredDays));
+    nativeApp?.restoreActivityDays(JSON.stringify(globalThis.repLiftActivityDays()));
     paint();
     notify(mergedRoutines.length > C.MAX_ROUTINES ? "上限までマイメニューを読み込みました。運動の記録はすべて読み込みました。" : "バックアップを読み込みました。");
   } catch {
