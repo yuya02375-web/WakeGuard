@@ -77,9 +77,12 @@ def read_detected_count():
 
 def entered_count():
     for node in visible_nodes():
-        value = node.get("text") or ""
-        if node.get("class") == "android.widget.EditText" and value.isdigit():
-            return int(value)
+        for value in (node.get("text") or "", node.get("content-desc") or ""):
+            described_count = re.fullmatch(r"(\d+),\s*実際の回数", value)
+            if described_count:
+                return int(described_count.group(1))
+            if node.get("class") == "android.widget.EditText" and value.isdigit():
+                return int(value)
     raise AssertionError("The workout set did not receive a numeric rep count")
 
 
@@ -143,8 +146,9 @@ def verify_camera(args):
         actual = entered_count()
         # An additional rep can arrive between reading the screen and pressing confirm.
         assert actual >= shown, f"Camera displayed {shown}, but only {actual} returned"
+        print(f"Verified {actual} camera repetitions prefilled the Android workout set", flush=True)
         tap_workout_action("実績を記録")
-        read_node(f"{actual}回", exact=False, scroll=True)
+        read_node(f"1セット目 · {actual}回", exact=False, scroll=True)
         print(f"Verified {actual} camera repetitions were returned and recorded in the workout set", flush=True)
     else:
         waiting = ("最初の姿勢をとってください", "計測中") if args.fixture_still else "横から全身を映してください"
