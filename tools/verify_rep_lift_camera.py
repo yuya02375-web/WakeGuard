@@ -21,7 +21,7 @@ def has_visible_bounds(node):
     return len(coords) == 4 and coords[2] > coords[0] and coords[3] > coords[1]
 
 
-def tap_workout_action(label):
+def tap_workout_action(label, *, exact=True):
     width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
     for attempt in range(12):
         try:
@@ -30,7 +30,7 @@ def tap_workout_action(label):
             time.sleep(0.6)
             continue
         matches = [node for node in nodes if node.get("package") == TRAINING
-                   and label_matches(node, label, True) and node.get("clickable") == "true"
+                   and label_matches(node, label, exact) and node.get("clickable") == "true"
                    and has_visible_bounds(node)]
         if matches:
             node = matches[0]
@@ -115,7 +115,7 @@ def capture_diagnostics():
 
 
 def verify_camera(args):
-    # Fit the Today's shortcut and session actions above the fixed bottom navigation.
+    # Keep the release-check viewport consistent across camera fixtures.
     shell("wm", "density", "320")
     if args.rotation is not None:
         shell("settings", "put", "system", "accelerometer_rotation", "0")
@@ -124,7 +124,11 @@ def verify_camera(args):
     assert shell("pm", "clear", TRAINING) == "Success"
     launch(TRAINING)
     read_node("今日のトレーニング")
-    if args.fixture_reps or args.fixture_still:
+    if args.fixture_knee:
+        tap_workout_action("膝つき腕立て伏せ", exact=False)
+        read_node("この種目を記録")
+        tap_workout_action("この種目を記録")
+    elif args.fixture_reps or args.fixture_still:
         tap_workout_action("腕立て伏せ 上半身")
     else:
         tap_workout_action("筋トレを始める")
@@ -139,7 +143,10 @@ def verify_camera(args):
 
     shell("pm", "grant", TRAINING, CAMERA)
     open_camera()
-    if args.fixture_reps:
+    read_node("目安 ", exact=False, package=TRAINING)
+    if args.fixture_reps or args.fixture_knee:
+        exercise = "膝つき腕立て伏せ" if args.fixture_knee else "腕立て伏せ"
+        read_node(exercise, package=TRAINING)
         shown, confirm = read_detected_count()
         tap(confirm)
         read_node("実績を記録", scroll=True)
@@ -149,7 +156,7 @@ def verify_camera(args):
         print(f"Verified {actual} camera repetitions prefilled the Android workout set", flush=True)
         tap_workout_action("実績を記録")
         read_node(f"1セット目 · {actual}回", exact=False, scroll=True)
-        print(f"Verified {actual} camera repetitions were returned and recorded in the workout set", flush=True)
+        print(f"Verified {actual} camera repetitions of {exercise} were returned and recorded in the workout set", flush=True)
     else:
         waiting = ("最初の姿勢をとってください", "計測中") if args.fixture_still else "横から全身を映してください"
         read_node(waiting, package=TRAINING)
@@ -167,6 +174,7 @@ def main():
     parser.add_argument("apk", help="Path to the signed REP LIFT APK")
     fixtures = parser.add_mutually_exclusive_group()
     fixtures.add_argument("--fixture-reps", action="store_true", help="The front camera plays a push-up video")
+    fixtures.add_argument("--fixture-knee", action="store_true", help="The front camera plays a knee push-up video")
     fixtures.add_argument("--fixture-still", action="store_true", help="The front camera sees one static push-up pose")
     parser.add_argument("--rotation", type=int, choices=(0, 90, 180, 270), help="Force a display rotation for the camera fixture")
     args = parser.parse_args()

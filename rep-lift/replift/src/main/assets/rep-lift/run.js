@@ -68,6 +68,7 @@
       this.date = null;
       this.id = null;
       this.activityDay = null;
+      this.goalSeconds = null;
       this.distanceMeters = 0;
       this.splitDistanceMeters = 0;
       this.splitSeconds = 0;
@@ -112,6 +113,7 @@
         date: this.date,
         id: this.id,
         activityDay: this.activityDay,
+        ...(this.goalSeconds ? { goalSeconds: this.goalSeconds } : {}),
         accuracyMeters: this.accuracyMeters,
         foreground: !this.document?.hidden,
       };
@@ -121,12 +123,13 @@
       if (!state || typeof state.phase !== 'string') return;
       if (state.id) {
         this.nativeStarting = false;
+        this.goalSeconds = null;
         this.nativeRun = state;
         this.emit();
         if (state.phase === 'finished' && this.finishRequest?.id === state.id) this.settleFinish(state);
       } else if (this.nativeStarting && ['denied', 'unavailable', 'error'].includes(state.gps)) {
         this.nativeStarting = false;
-        this.start({ gps: false, fallback: state.gps });
+        this.start({ gps: false, fallback: state.gps, goalSeconds: this.goalSeconds });
       } else if (this.nativeRun) {
         this.nativeRun = null;
         this.settleFinish(null);
@@ -134,15 +137,18 @@
       }
     }
 
-    start({ gps = true, fallback = 'off' } = {}) {
+    start({ gps = true, fallback = 'off', goalSeconds = null } = {}) {
       if (this.nativeRun || this.nativeStarting || this.phase !== 'idle') return this.snapshot();
+      const goal = RunTracker.timeGoal(goalSeconds);
       if (gps && this.native) {
+        this.goalSeconds = goal;
         this.nativeStarting = true;
         this.emit();
-        this.native.startGpsRun();
+        this.native.startGpsRun(goal ?? 0);
         return this.snapshot();
       }
       this.clearSession();
+      this.goalSeconds = goal;
       this.source = gps ? 'gps' : 'manual';
       this.gps = gps ? (this.canGps ? 'searching' : 'unavailable') : fallback;
       this.startedAt = this.now();
@@ -236,6 +242,7 @@
       this.date = null;
       this.id = null;
       this.activityDay = null;
+      this.goalSeconds = null;
       this.distanceMeters = 0;
       this.splitDistanceMeters = 0;
       this.splitSeconds = 0;
@@ -366,6 +373,10 @@
       this.splitPaceSeconds = Math.round(this.splitSeconds + secondsToBoundary);
       this.splitDistanceMeters = distance - remaining;
       this.splitSeconds = seconds - secondsToBoundary;
+    }
+
+    static timeGoal(seconds) {
+      return seconds === 600 || seconds === 1200 || seconds === 1800 ? seconds : null;
     }
 
     static manual({ seconds, distanceKm } = {}) {

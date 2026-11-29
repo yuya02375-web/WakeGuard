@@ -255,7 +255,7 @@
     return 30 + items.length * 20 + workingSeconds + Math.max(0, sets - 1) * rest;
   }
 
-  function planCandidates(settings, history, useBodyweight) {
+  function planCandidates(settings, history, useBodyweight, variant) {
     const equipment = useBodyweight ? "body" : settings.equipment;
     const allowed = new Set(available({ equipment }).map(item => item.id));
     const latestUse = new Map();
@@ -265,12 +265,15 @@
       const day = activityDay(workout);
       if (day > (latestUse.get(group) ?? "")) latestUse.set(group, day);
     }
-    return Object.values(movements)
-      .sort((a, b) => (latestUse.get(a) ?? "").localeCompare(latestUse.get(b) ?? ""))
-      .map(group => {
+    const programOrders = { A: ["knee", "push", "pull", "hip", "core"], B: ["hip", "pull", "core", "knee", "push"] };
+    const groups = Object.hasOwn(programOrders, variant)
+      ? programOrders[variant].map(key => movements[key])
+      : Object.values(movements).sort((a, b) => (latestUse.get(a) ?? "").localeCompare(latestUse.get(b) ?? ""));
+    return groups.map(group => {
         const possible = group.ids.filter(id => allowed.has(id));
         const equivalentEquipment = possible.filter(id => catalog[id].equipment === equipment);
         const options = equivalentEquipment.length ? equivalentEquipment : possible;
+        if (variant === "B" && options.length > 1 && !(group === movements.push && settings.level === "beginner")) return options.at(-1);
         const familiar = history.flatMap(workout => workout.items || [])
           .find(item => options.includes(item?.id) && item.sets?.some(set => setValue(set, catalog[item.id])));
         if (familiar) return familiar.id;
@@ -295,7 +298,7 @@
     }
   }
 
-  function plan(values, readiness = "normal", workouts = [], now = new Date()) {
+  function plan(values, readiness = "normal", workouts = [], now = new Date(), variant) {
     const settings = profile(values);
     const history = latestFirst(workouts, localDate(now));
     const loadedDates = new Set(history.filter(workout => workout.readiness !== "light")
@@ -308,7 +311,7 @@
     const budget = budgetMinutes * 60;
     const maxMovements = { 5: 2, 10: 3, 20: 4, 30: 4, 45: 5 }[budgetMinutes];
     const maxSets = isRecovery ? 1 : { 5: 1, 10: 2, 20: 2, 30: 3, 45: 4 }[budgetMinutes];
-    const ids = planCandidates(settings, history, isRecovery);
+    const ids = planCandidates(settings, history, isRecovery, variant);
     const choices = ids.slice(0, maxMovements).map(id => {
       const { target, weight } = exerciseTarget(id, settings, intensity, history, { now });
       return { id, sets: 1, target, weight };
@@ -326,6 +329,7 @@
     const title = budgetMinutes === 5 ? "5分メニュー" : isRecovery ? "軽めの全身トレーニング" : "全身トレーニング";
     const reason = needsRecovery ? "筋トレが2日続いたので、今日は自重で軽めに動きます。" :
       isRecovery ? "各種目を軽めに1セットずつ、無理なく進めます。" :
+      variant ? `今日は${movementFor[items[0].id].label}から始め、全身を鍛えます。` :
       history.length ? `記録をもとに、最近の出番が少ない${movementFor[items[0].id].label}から始めます。` :
       "使える器具と経験に合わせて、始めやすい種目を組みました。";
     const estimate = estimatedSeconds(items, rest);
@@ -491,7 +495,7 @@
 
   const training = Object.freeze({
     activityDay, alternatives, available, bests, catalog, compareRun, compareWorkout, defaults,
-    exerciseTarget, labels, localDate, performance, plan, profile, week, weeklyTarget,
+    estimatedSeconds, exerciseTarget, labels, localDate, performance, plan, profile, shortenToFit, week, weeklyTarget,
   });
   if (typeof module !== "undefined" && module.exports) module.exports = training;
   else globalThis.Training = training;

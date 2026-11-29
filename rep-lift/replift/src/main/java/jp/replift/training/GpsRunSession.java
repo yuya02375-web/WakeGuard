@@ -40,6 +40,8 @@ final class GpsRunSession {
     private long startedAt = -1L;
     private long lastGoodFixAt = -1L;
     private int accuracyMeters = -1;
+    private int goalSeconds;
+    private boolean goalNotified;
     private boolean recovered;
     private boolean foreground;
     private GpsRunMetrics metrics = new GpsRunMetrics();
@@ -62,6 +64,7 @@ final class GpsRunSession {
     void setForegroundService(boolean foreground) { this.foreground = foreground; }
     long seconds() { return elapsedMillis(SystemClock.elapsedRealtime()) / 1000L; }
     double distanceKm() { return Math.round(metrics.distanceMeters()) / 1000.0; }
+    int goalSeconds() { return goalSeconds; }
 
     void observe(Consumer<String> listener) {
         if (listeners.add(listener)) listener.accept(snapshot);
@@ -69,13 +72,21 @@ final class GpsRunSession {
 
     void removeObserver(Consumer<String> listener) { listeners.remove(listener); }
 
-    void start() {
+    void start(int goalSeconds) {
         if (!isIdle()) return;
         ZonedDateTime now = ZonedDateTime.now();
         id = UUID.randomUUID().toString();
         date = now.toInstant().toString();
         activityDay = now.toLocalDate().toString();
+        this.goalSeconds = validGoalSeconds(goalSeconds);
         beginTracking();
+    }
+
+    boolean consumeGoalReached() {
+        if (goalSeconds == 0 || goalNotified || seconds() < goalSeconds) return false;
+        goalNotified = true;
+        checkpoint();
+        return true;
     }
 
     void resume() {
@@ -137,6 +148,8 @@ final class GpsRunSession {
         startedAt = -1L;
         lastGoodFixAt = -1L;
         accuracyMeters = -1;
+        goalSeconds = 0;
+        goalNotified = false;
         recovered = false;
         metrics = new GpsRunMetrics();
     }
@@ -197,6 +210,7 @@ final class GpsRunSession {
         put(record, "lapDistanceMeters", metrics.lapDistanceMeters());
         put(record, "lapStartedAtActiveMillis", metrics.lapStartedAtActiveMillis());
         put(record, "lapSeconds", new JSONArray(metrics.lapSeconds()));
+        put(record, "goalNotified", goalNotified);
         preferences.edit().putString(CHECKPOINT, record.toString()).apply();
     }
 
@@ -210,6 +224,8 @@ final class GpsRunSession {
             activityDay = record.getString("activityDay");
             phase = record.getString("phase");
             accumulatedMillis = record.getLong("elapsedMillis");
+            goalSeconds = validGoalSeconds(record.optInt("goalSeconds"));
+            goalNotified = goalSeconds != 0 && record.optBoolean("goalNotified");
             double distance = record.getDouble("distanceMeters");
             double lapDistance = record.getDouble("lapDistanceMeters");
             long lapStarted = record.getLong("lapStartedAtActiveMillis");
@@ -247,7 +263,15 @@ final class GpsRunSession {
         put(state, "activityDay", activityDay);
         put(state, "phase", phase);
         put(state, "recovered", recovered);
+        if (goalSeconds != 0) put(state, "goalSeconds", goalSeconds);
         return state;
+    }
+
+    private static int validGoalSeconds(int seconds) {
+        return switch (seconds) {
+            case 600, 1200, 1800 -> seconds;
+            default -> 0;
+        };
     }
 
     private void publish() {

@@ -23,10 +23,10 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
-      - name: Check out REP LIFT 1.0.6 for the upgrade test
+      - name: Check out REP LIFT 1.2.0 for the upgrade test
         uses: actions/checkout@v4
         with:
-          ref: 0aa071752ef933afe1eb4ef5f70c3b58774d737d
+          ref: dc8a276824fb844d7d8e2b981fe0fbb27914af17
           path: rep-lift-baseline
           sparse-checkout: rep-lift
           persist-credentials: false
@@ -78,7 +78,7 @@ jobs:
 
       - name: Verify repetition trajectories
         run: |
-          javac -Xlint:all -d "$RUNNER_TEMP/replift-pose-tests" \
+          javac -encoding UTF-8 -Xlint:all -d "$RUNNER_TEMP/replift-pose-tests" \
             rep-lift/replift/src/main/java/jp/replift/training/PoseRepCounter.java \
             tools/VerifyPoseRepCounter.java
           java -cp "$RUNNER_TEMP/replift-pose-tests" jp.replift.training.VerifyPoseRepCounter
@@ -123,23 +123,24 @@ jobs:
             (cd "$folder" && sha256sum "$2.apk" > "$2.apk.sha256")
           }
           sign WakeGuard/app/build/outputs/apk/release/app-release-unsigned.apk WakeGuard-2.17.54-link jp.wakeguard.alarm 262 2.17.54
-          sign rep-lift/replift/build/outputs/apk/release/replift-release-unsigned.apk REP-LIFT-1.2.0 jp.replift.training 9 1.2.0
-          sign rep-lift-baseline/rep-lift/replift/build/outputs/apk/release/replift-release-unsigned.apk REP-LIFT-1.0.6 jp.replift.training 7 1.0.6 test-apks
+          sign rep-lift/replift/build/outputs/apk/release/replift-release-unsigned.apk REP-LIFT-1.3.0 jp.replift.training 10 1.3.0
+          sign rep-lift-baseline/rep-lift/replift/build/outputs/apk/release/replift-release-unsigned.apk REP-LIFT-1.2.0 jp.replift.training 9 1.2.0 test-apks
+          echo '7a74d5dc63899b07d072a3a6524abef10cf27253d091086b856f4084a84e364c  test-apks/REP-LIFT-1.2.0.apk' | sha256sum --check
           "$AAPT" dump xmltree android-release/WakeGuard-2.17.54-link.apk AndroidManifest.xml > "$RUNNER_TEMP/wakeguard-manifest.txt"
           if grep -Fq 'WorkoutActivity' "$RUNNER_TEMP/wakeguard-manifest.txt"; then exit 1; fi
           if unzip -Z1 android-release/WakeGuard-2.17.54-link.apk | grep '^assets/rep-lift/' > /dev/null; then exit 1; fi
           "$AAPT" dump resources android-release/WakeGuard-2.17.54-link.apk > "$RUNNER_TEMP/wakeguard-resources.txt"
           grep -F 'drawable/ic_ignido_action_flame_foreground' "$RUNNER_TEMP/wakeguard-resources.txt"
           grep -F 'drawable/ic_ignido_action_flame_monochrome' "$RUNNER_TEMP/wakeguard-resources.txt"
-          unzip -Z1 android-release/REP-LIFT-1.2.0.apk > "$RUNNER_TEMP/rep-lift-entries.txt"
+          unzip -Z1 android-release/REP-LIFT-1.3.0.apk > "$RUNNER_TEMP/rep-lift-entries.txt"
           for stage in egg ember flame hatchling adult stellar infinite; do
             grep -Fx "assets/rep-lift/wakeguard-art/ignido_stage_${stage}_motion.webp" "$RUNNER_TEMP/rep-lift-entries.txt"
             grep -Fx "assets/rep-lift/wakeguard-art/ignido_stage_${stage}_still.webp" "$RUNNER_TEMP/rep-lift-entries.txt"
             grep -F "drawable/ignido_stage_${stage}" "$RUNNER_TEMP/wakeguard-resources.txt"
           done
           if grep -Eq 'ignido_burst_|ignido_ignition_art' "$RUNNER_TEMP/rep-lift-entries.txt" "$RUNNER_TEMP/wakeguard-resources.txt"; then exit 1; fi
-          "$AAPT" dump resources android-release/REP-LIFT-1.2.0.apk > "$RUNNER_TEMP/rep-lift-resources.txt"
-          "$AAPT" dump permissions android-release/REP-LIFT-1.2.0.apk > "$RUNNER_TEMP/rep-lift-permissions.txt"
+          "$AAPT" dump resources android-release/REP-LIFT-1.3.0.apk > "$RUNNER_TEMP/rep-lift-resources.txt"
+          "$AAPT" dump permissions android-release/REP-LIFT-1.3.0.apk > "$RUNNER_TEMP/rep-lift-permissions.txt"
           grep -F 'android.permission.CAMERA' "$RUNNER_TEMP/rep-lift-permissions.txt"
           if grep -Fq 'android.permission.INTERNET' "$RUNNER_TEMP/rep-lift-permissions.txt"; then exit 1; fi
           grep -F 'drawable/ignido_replift_foreground' "$RUNNER_TEMP/rep-lift-resources.txt"
@@ -157,7 +158,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: REP-LIFT-Upgrade-Baseline
-          path: test-apks/REP-LIFT-1.0.6.apk
+          path: test-apks/REP-LIFT-1.2.0.apk
           if-no-files-found: error
 
   verify-link:
@@ -167,7 +168,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [link-and-upgrade, gps, camera-empty, camera-video]
+        scenario: [link-and-upgrade, gps, camera-empty, camera-video, camera-knee]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -187,11 +188,11 @@ jobs:
       - name: Install the image decoder for the motion check
         run: sudo apt-get install -y --no-install-recommends python3-pil
       - name: Prepare the public-domain push-up camera fixture
-        if: matrix.scenario == 'camera-video'
+        if: matrix.scenario == 'camera-video' || matrix.scenario == 'camera-knee'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg
-          bash tools/prepare_rep_lift_camera_fixture.sh
+          bash tools/prepare_rep_lift_camera_fixture.sh "${{ matrix.scenario }}"
       - name: Run Android verification
         if: matrix.scenario == 'link-and-upgrade' || matrix.scenario == 'gps'
         uses: reactivecircus/android-emulator-runner@v2
@@ -212,11 +213,11 @@ jobs:
           profile: pixel_5
           emulator-options: >-
             -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-            -camera-front ${{ matrix.scenario == 'camera-video' && format('videofile:{0}/camera-fixture.mp4', github.workspace) || 'emulated' }}
+            -camera-front ${{ (matrix.scenario == 'camera-video' || matrix.scenario == 'camera-knee') && format('videofile:{0}/camera-fixture.mp4', github.workspace) || 'emulated' }}
             -camera-back emulated
           script: >-
-            /usr/bin/python3 tools/verify_rep_lift_camera.py android-release/REP-LIFT-1.2.0.apk
-            ${{ matrix.scenario == 'camera-video' && '--fixture-reps' || '' }}
+            /usr/bin/python3 tools/verify_rep_lift_camera.py android-release/REP-LIFT-1.3.0.apk
+            ${{ matrix.scenario == 'camera-knee' && '--fixture-knee' || matrix.scenario == 'camera-video' && '--fixture-reps' || '' }}
       - uses: actions/upload-artifact@v4
         if: failure() && startsWith(matrix.scenario, 'camera-')
         with:
