@@ -220,7 +220,7 @@ def verify_location_denial():
     launch(TRAINING)
     tap_label("ラン")
     tap_label("計測を始める", scroll=True)
-    tap(read_node(("Don't allow", "Don’t allow", "許可しない")))
+    tap(read_node(("DON'T ALLOW", "DON’T ALLOW", "Don't allow", "Don’t allow", "許可しない")))
     read_node("時間を計測中", exact=False, scroll=True)
     read_node("一時停止", scroll=True)
     assert checkpoint() is None
