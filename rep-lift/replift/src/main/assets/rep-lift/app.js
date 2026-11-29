@@ -1104,10 +1104,19 @@ function coachPreview(form) {
   if (!program) return notify("筋トレできる曜日を2〜4日選んでください。");
   coachPreviewDraft = program;
   const selected = program.weekdays.map(day => weekDayLabels[day]).join("・");
+  const menus = ["A", "B"].map(variant => {
+    const slot = program.slots.find(item => item.variant === variant);
+    const plan = C.programSession(program, slot, {}, data.workouts, new Date(`${slot.day}T12:00:00`));
+    return `<section class="coach-menu-preview"><h3>全身 ${variant}</h3><ul>${plan.items.map(item => {
+      const exercise = T.catalog[item.id];
+      return `<li><span>${exercise.name}</span><strong>${item.target}${unit(exercise)} × ${item.sets}</strong></li>`;
+    }).join("")}</ul></section>`;
+  }).join("");
   openDialog("4週間プランの確認", `<p>${goalNames[program.goal]} · ${equipmentNames[program.equipment]} · 週${program.weekdays.length}日（${selected}） · 1回${program.minutes}分</p>
     <ol class="coach-preview">${[1, 2, 3, 4].map(week => `<li><strong>${week}週目</strong><span>
-      ${program.slots.filter(slot => slot.week === week).map(slot => displayDay(slot.day)).join("・")}</span></li>`).join("")}</ol>
-    <p>4週目はセット数を抑えます。予定日は後から動かせます。</p>
+      ${program.slots.filter(slot => slot.week === week).map(slot => `${displayDay(slot.day)} ${slot.variant}`).join("・")}</span></li>`).join("")}</ol>
+    <div class="coach-menu-previews">${menus}</div>
+    <p>回数は直近の実績に合わせて調整します。4週目はセット数を抑えます。</p>
     ${currentProgram() ? "<p>これまでの筋トレの記録は引き継ぎます。</p>" : ""}
     <div class="dialog-actions">${button("条件を見直す", "coach-back-to-setup", { kind: "ghost" })}
     ${button("このプランを始める", "confirm", { kind: "primary" })}</div>`,

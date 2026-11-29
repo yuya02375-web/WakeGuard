@@ -102,10 +102,8 @@
     const slot = program?.slots.find(entry => entry.id === slotId);
     if (!slot || slot.skipped || slotRecord(program, slot, workouts) || slotIsDraft(program, slot, draft)) return null;
     if (nextDay !== undefined) {
-      const originalWeekEnd = offset(program.startDay, slot.week * 7 - 1);
-      const end = originalWeekEnd < today ? offset(program.startDay, 27) : originalWeekEnd;
+      const end = offset(program.startDay, 27);
       if (!parseDay(nextDay) || nextDay < today || nextDay < program.startDay || nextDay > end ||
-          (originalWeekEnd >= today && nextDay < offset(program.startDay, (slot.week - 1) * 7)) ||
           program.slots.some(entry => entry.id !== slotId && !entry.skipped && entry.day === nextDay)) return null;
     }
     return {
