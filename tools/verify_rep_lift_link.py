@@ -154,7 +154,7 @@ def main():
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
     for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         shell("settings", "put", "global", key, "1")
-    adb("install", "-r", "android-release/REP-LIFT-1.1.0.apk")
+    adb("install", "-r", "android-release/REP-LIFT-1.2.0.apk")
     launch(TRAINING)
     tap_label("ラン")
     read_node("手入力で記録")

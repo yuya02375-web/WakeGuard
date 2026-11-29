@@ -2,6 +2,8 @@
 """Verify the camera counter through the signed app on a private Android emulator."""
 
 import argparse
+from pathlib import Path
+import re
 import subprocess
 import time
 from xml.etree import ElementTree
@@ -47,21 +49,43 @@ def entered_count():
     raise AssertionError("The workout set did not receive a numeric rep count")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("apk", help="Path to the signed REP LIFT APK")
-    parser.add_argument("--fixture-reps", action="store_true", help="The emulator's front camera plays a push-up fixture")
-    args = parser.parse_args()
+def print_filtered(title, pattern, *command):
+    try:
+        source = adb(*command)
+    except subprocess.SubprocessError as failure:
+        print(f"Could not collect {title}: {failure}", flush=True)
+        return
+    lines = [line for line in source.splitlines() if re.search(pattern, line, re.IGNORECASE)]
+    print(f"{title}:\n" + "\n".join(lines[-100:]), flush=True)
 
-    # This test resets the app. A physical phone may have real workout history.
-    assert any(shell("getprop", key) == "1" for key in ("ro.kernel.qemu", "ro.boot.qemu")), (
-        "Run the camera test on a disposable emulator"
-    )
+
+def capture_diagnostics():
+    try:
+        image = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=15)
+        Path("replift-camera-failure.png").write_bytes(image)
+        for node in visible_nodes():
+            label = node.get("text") or node.get("content-desc") or ""
+            if label:
+                print(f"Visible {node.get('package')} {node.get('bounds')}: {label}", flush=True)
+    except (ElementTree.ParseError, OSError, subprocess.SubprocessError) as failure:
+        print(f"Could not collect the screen: {failure}", flush=True)
+    print_filtered("Camera device", r"facing|orientation|camera id|active camera|client package|replift",
+                   "shell", "dumpsys", "media.camera")
+    print_filtered("Display rotation", r"mRotation=|rotation=|mCurrentAppOrientation|mCurrentFocus",
+                   "shell", "dumpsys", "window", "displays")
+    print_filtered("Camera logs", r"repcamera|camerax|cameraservice|camera2cameraimpl|mlkit|jank|fatal exception",
+                   "logcat", "-d", "-t", "1200")
+
+
+def verify_camera(args):
+    if args.rotation is not None:
+        shell("settings", "put", "system", "accelerometer_rotation", "0")
+        shell("settings", "put", "system", "user_rotation", str(args.rotation // 90))
     adb("install", "-r", args.apk)
     assert shell("pm", "clear", TRAINING) == "Success"
     launch(TRAINING)
     read_node("今日のトレーニング")
-    tap(read_node("腕立て伏せ", exact=False, scroll=True))
+    tap_label("腕立て伏せ 上半身", scroll=True)
     open_camera(wait_for_title=False)
     tap(read_node(("DON’T ALLOW", "DON'T ALLOW", "Don’t allow", "Don't allow", "許可しない")))
     read_node("カメラの利用が許可されていません", package=TRAINING)
@@ -83,13 +107,35 @@ def main():
         read_node(f"{actual}回", exact=False, scroll=True)
         print(f"Verified {actual} camera repetitions were returned and recorded in the workout set", flush=True)
     else:
-        read_node("横から全身を映してください", package=TRAINING)
+        waiting = ("最初の姿勢をとってください", "計測中") if args.fixture_still else "横から全身を映してください"
+        read_node(waiting, package=TRAINING)
         time.sleep(2)
         assert read_node(CONFIRM, package=TRAINING).get("enabled") == "false"
         read_node("計測 0 回", package=TRAINING)
         tap_label("手動で入力")
         read_node("実際の回数", exact=False, scroll=True)
-        print("Verified live camera keeps zero with no person and returns to manual input", flush=True)
+        subject = "a detected still pose" if args.fixture_still else "no person"
+        print(f"Verified live camera keeps zero with {subject} and returns to manual input", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("apk", help="Path to the signed REP LIFT APK")
+    fixtures = parser.add_mutually_exclusive_group()
+    fixtures.add_argument("--fixture-reps", action="store_true", help="The front camera plays a push-up video")
+    fixtures.add_argument("--fixture-still", action="store_true", help="The front camera sees one static push-up pose")
+    parser.add_argument("--rotation", type=int, choices=(0, 90, 180, 270), help="Force a display rotation for the camera fixture")
+    args = parser.parse_args()
+
+    # This test resets the app. A physical phone may have real workout history.
+    assert any(shell("getprop", key) == "1" for key in ("ro.kernel.qemu", "ro.boot.qemu")), (
+        "Run the camera test on a disposable emulator"
+    )
+    try:
+        verify_camera(args)
+    except Exception:
+        capture_diagnostics()
+        raise
 
 
 if __name__ == "__main__":
