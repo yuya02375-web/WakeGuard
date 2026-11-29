@@ -168,7 +168,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [link-and-upgrade, gps, camera-empty, camera-video, camera-knee]
+        scenario: [link, upgrade, gps, camera-empty, camera-video, camera-knee]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -176,7 +176,7 @@ jobs:
           name: REP-LIFT-Android-APKs
           path: android-release
       - uses: actions/download-artifact@v4
-        if: matrix.scenario == 'link-and-upgrade'
+        if: matrix.scenario == 'upgrade'
         with:
           name: REP-LIFT-Upgrade-Baseline
           path: test-apks
@@ -194,7 +194,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg
           bash tools/prepare_rep_lift_camera_fixture.sh "${{ matrix.scenario }}"
       - name: Run Android verification
-        if: matrix.scenario == 'link-and-upgrade' || matrix.scenario == 'gps'
+        if: matrix.scenario == 'link' || matrix.scenario == 'upgrade' || matrix.scenario == 'gps'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -202,7 +202,7 @@ jobs:
           arch: x86_64
           profile: pixel_5
           disable-animations: false
-          script: ${{ matrix.scenario == 'gps' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py --gps-only' || '/usr/bin/python3 tools/verify_rep_lift_link.py && /usr/bin/python3 tools/verify_rep_lift_upgrade.py' }}
+          script: ${{ matrix.scenario == 'gps' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py --gps-only' || matrix.scenario == 'upgrade' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py' || '/usr/bin/python3 tools/verify_rep_lift_link.py' }}
       - name: Run Android camera verification
         if: startsWith(matrix.scenario, 'camera-')
         uses: reactivecircus/android-emulator-runner@v2
@@ -225,7 +225,7 @@ jobs:
           path: replift-camera-failure.png
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
-        if: matrix.scenario == 'link-and-upgrade'
+        if: matrix.scenario == 'link'
         with:
           name: REP-LIFT-Link-Preview
           path: |
