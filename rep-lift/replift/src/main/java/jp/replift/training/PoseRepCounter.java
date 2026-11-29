@@ -1,0 +1,241 @@
+package jp.replift.training;
+
+/** Counts complete side-view movements from confidence-scored 2D landmarks. */
+final class PoseRepCounter {
+    private static final float MIN_CONFIDENCE = 0.60f;
+    private static final long POSITION_HOLD_MS = 90;
+    private static final long TRACKING_GAP_MS = 325;
+    private static final long MIN_REP_MS = 380;
+    private static final int MAX_COUNT = 9999;
+
+    private enum Exercise { PUSHUP, SQUAT, CRUNCH }
+    private enum Position { UNSUITABLE, START, MIDDLE, TURN }
+    private enum Phase { FIND_START, FIND_TURN, RETURN_TO_START }
+
+    static final class Point {
+        final float x;
+        final float y;
+        final float confidence;
+
+        Point(float x, float y, float confidence) {
+            this.x = x;
+            this.y = y;
+            this.confidence = confidence;
+        }
+    }
+
+    static final class Side {
+        final Point shoulder;
+        final Point elbow;
+        final Point wrist;
+        final Point hip;
+        final Point knee;
+        final Point ankle;
+
+        Side(Point shoulder, Point elbow, Point wrist, Point hip, Point knee, Point ankle) {
+            this.shoulder = shoulder;
+            this.elbow = elbow;
+            this.wrist = wrist;
+            this.hip = hip;
+            this.knee = knee;
+            this.ankle = ankle;
+        }
+    }
+
+    static final class Update {
+        final int count;
+        final boolean tracking;
+        final boolean ready;
+
+        Update(int count, boolean tracking, boolean ready) {
+            this.count = count;
+            this.tracking = tracking;
+            this.ready = ready;
+        }
+    }
+
+    private final Exercise exercise;
+    private int count;
+    private int trackedSide = -1;
+    private long lastFrame = -1;
+    private long lastPosition = -1;
+    private long lastAtStart = -1;
+    private long candidateSince = -1;
+    private Phase phase = Phase.FIND_START;
+    private Update latest;
+
+    PoseRepCounter(String exerciseId) {
+        this(exerciseId, 0);
+    }
+
+    PoseRepCounter(String exerciseId, int initialCount) {
+        exercise = exerciseFor(exerciseId);
+        if (exercise == null) throw new IllegalArgumentException("Unsupported exercise");
+        count = Math.max(0, Math.min(MAX_COUNT, initialCount));
+        latest = new Update(count, false, false);
+    }
+
+    static boolean supports(String exerciseId) {
+        return exerciseFor(exerciseId) != null;
+    }
+
+    private static Exercise exerciseFor(String id) {
+        if ("pushup".equals(id)) return Exercise.PUSHUP;
+        if ("squat".equals(id)) return Exercise.SQUAT;
+        if ("crunch".equals(id)) return Exercise.CRUNCH;
+        return null;
+    }
+
+    /** For an interruption such as pausing or switching cameras. Completed reps remain. */
+    void resetTracking() {
+        clearCycle();
+        lastFrame = -1;
+        latest = new Update(count, false, false);
+    }
+
+    private void clearCycle() {
+        trackedSide = -1;
+        lastPosition = -1;
+        lastAtStart = -1;
+        candidateSince = -1;
+        phase = Phase.FIND_START;
+    }
+
+    /** Uses upright image coordinates (x right, y down) and monotonic milliseconds. */
+    Update update(long elapsedMillis, Side left, Side right) {
+        if (elapsedMillis <= lastFrame) return latest;
+        lastFrame = elapsedMillis;
+        if (lastPosition >= 0 && elapsedMillis - lastPosition > TRACKING_GAP_MS) clearCycle();
+
+        float leftConfidence = sideConfidence(left);
+        float rightConfidence = sideConfidence(right);
+        Position leftPosition = leftConfidence >= MIN_CONFIDENCE ? positionOf(left) : Position.UNSUITABLE;
+        Position rightPosition = rightConfidence >= MIN_CONFIDENCE ? positionOf(right) : Position.UNSUITABLE;
+
+        if (trackedSide == -1) {
+            if (leftPosition != Position.UNSUITABLE
+                    && (rightPosition == Position.UNSUITABLE || leftConfidence >= rightConfidence)) {
+                trackedSide = 0;
+            } else if (rightPosition != Position.UNSUITABLE) {
+                trackedSide = 1;
+            }
+        }
+
+        Position position = trackedSide == 0 ? leftPosition : rightPosition;
+        boolean tracking = Math.max(leftConfidence, rightConfidence) >= MIN_CONFIDENCE;
+        if (trackedSide == -1 || position == Position.UNSUITABLE) {
+            candidateSince = -1;
+            latest = new Update(count, tracking, false);
+            return latest;
+        }
+
+        lastPosition = elapsedMillis;
+        advance(position, elapsedMillis);
+        latest = new Update(count, true, phase != Phase.FIND_START);
+        return latest;
+    }
+
+    private void advance(Position position, long now) {
+        Position expected = phase == Phase.FIND_TURN ? Position.TURN : Position.START;
+        if (phase == Phase.FIND_TURN && position == Position.START) lastAtStart = now;
+        if (position != expected) {
+            candidateSince = -1;
+            return;
+        }
+        if (candidateSince < 0) candidateSince = now;
+        if (now - candidateSince < POSITION_HOLD_MS) return;
+
+        if (phase == Phase.FIND_TURN) {
+            phase = Phase.RETURN_TO_START;
+        } else {
+            if (phase == Phase.RETURN_TO_START && candidateSince - lastAtStart >= MIN_REP_MS) {
+                count = Math.min(MAX_COUNT, count + 1);
+            }
+            phase = Phase.FIND_TURN;
+            lastAtStart = now;
+        }
+        candidateSince = -1;
+    }
+
+    private float sideConfidence(Side side) {
+        if (side == null) return 0;
+        float confidence = Math.min(Math.min(confidenceOf(side.shoulder), confidenceOf(side.hip)),
+                Math.min(confidenceOf(side.knee), confidenceOf(side.ankle)));
+        if (exercise == Exercise.PUSHUP) {
+            confidence = Math.min(confidence, Math.min(confidenceOf(side.elbow), confidenceOf(side.wrist)));
+        }
+        return confidence;
+    }
+
+    private static float confidenceOf(Point point) {
+        return point != null && Float.isFinite(point.x) && Float.isFinite(point.y)
+                && Float.isFinite(point.confidence) ? point.confidence : 0;
+    }
+
+    private Position positionOf(Side side) {
+        double torso = distance(side.shoulder, side.hip);
+        double thigh = distance(side.hip, side.knee);
+        double shin = distance(side.knee, side.ankle);
+        if (torso <= 0 || thigh < torso * 0.20 || shin < torso * 0.20) return Position.UNSUITABLE;
+
+        double knee = angle(side.hip, side.knee, side.ankle);
+        double hip = angle(side.shoulder, side.hip, side.knee);
+        switch (exercise) {
+            case PUSHUP: return pushup(side, torso, knee);
+            case SQUAT: return squat(side, torso, thigh, shin, knee, hip);
+            case CRUNCH: return crunch(side, torso, thigh, knee);
+            default: throw new AssertionError(exercise);
+        }
+    }
+
+    private static Position pushup(Side s, double torso, double knee) {
+        if (Math.abs(s.shoulder.x - s.ankle.x) < torso * 1.25
+                || Math.abs(s.shoulder.y - s.ankle.y) > Math.abs(s.shoulder.x - s.ankle.x) * 0.70
+                || angle(s.shoulder, s.hip, s.ankle) < 140 || knee < 145
+                || s.wrist.y - s.shoulder.y < -torso * 0.08
+                || distance(s.shoulder, s.elbow) < torso * 0.12
+                || distance(s.wrist, s.elbow) < torso * 0.12) {
+            return Position.UNSUITABLE;
+        }
+        double elbow = angle(s.shoulder, s.elbow, s.wrist);
+        if (elbow >= 155) return Position.START;
+        if (elbow <= 100) return Position.TURN;
+        return Position.MIDDLE;
+    }
+
+    private static Position squat(Side s, double torso, double thigh, double shin, double knee, double hip) {
+        if (s.hip.y - s.shoulder.y < torso * 0.24 || s.ankle.y - s.knee.y < shin * 0.36) {
+            return Position.UNSUITABLE;
+        }
+        if (knee >= 155 && hip >= 150 && s.hip.y - s.shoulder.y >= torso * 0.60) return Position.START;
+        if (knee <= 112 && hip <= 125 && s.hip.y >= s.knee.y - thigh * 0.37) return Position.TURN;
+        return Position.MIDDLE;
+    }
+
+    private static Position crunch(Side s, double torso, double thigh, double knee) {
+        double shoulderX = s.shoulder.x - s.hip.x;
+        double kneeX = s.knee.x - s.hip.x;
+        if (shoulderX * kneeX >= 0 || s.hip.y - s.knee.y < thigh * 0.12
+                || Math.abs(s.hip.y - s.ankle.y) > torso * 0.82 || knee < 48 || knee > 146) {
+            return Position.UNSUITABLE;
+        }
+        double lift = Math.toDegrees(Math.atan2(s.hip.y - s.shoulder.y, Math.abs(shoulderX)));
+        if (lift <= 12) return Position.START;
+        if (lift >= 24) return Position.TURN;
+        return Position.MIDDLE;
+    }
+
+    private static double distance(Point first, Point second) {
+        return Math.hypot((double) first.x - second.x, (double) first.y - second.y);
+    }
+
+    private static double angle(Point first, Point center, Point third) {
+        double ax = (double) first.x - center.x;
+        double ay = (double) first.y - center.y;
+        double bx = (double) third.x - center.x;
+        double by = (double) third.y - center.y;
+        double dot = ax * bx + ay * by;
+        double cross = ax * by - ay * bx;
+        return Math.toDegrees(Math.atan2(Math.abs(cross), dot));
+    }
+}

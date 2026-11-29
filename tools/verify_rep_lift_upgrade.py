@@ -14,7 +14,7 @@ from verify_rep_lift_link import (
 )
 
 BASELINE = "test-apks/REP-LIFT-1.0.6.apk"
-RELEASE = "android-release/REP-LIFT-1.1.0.apk"
+RELEASE = "android-release/REP-LIFT-1.2.0.apk"
 CHECKPOINT = f"/data/user/0/{TRAINING}/shared_prefs/gps_run.xml"
 
 
@@ -51,7 +51,7 @@ def verify_upgrade():
     read_node("7回", exact=False, scroll=True)
 
     adb("install", "-r", RELEASE)
-    assert "versionName=1.1.0" in shell("dumpsys", "package", TRAINING)
+    assert "versionName=1.2.0" in shell("dumpsys", "package", TRAINING)
     launch(TRAINING)
     tap(read_node(("筋トレを再開", "トレーニングを再開")))
     read_node("7回", exact=False, scroll=True)
