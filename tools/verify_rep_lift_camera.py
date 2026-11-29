@@ -22,22 +22,30 @@ def has_visible_bounds(node):
 
 
 def tap_workout_action(label):
-    for attempt in range(8):
+    width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
+    for attempt in range(12):
         try:
             nodes = visible_nodes()
         except (ElementTree.ParseError, subprocess.SubprocessError):
             time.sleep(0.6)
             continue
-        for node in nodes:
-            if (node.get("package") == TRAINING and label_matches(node, label, True)
-                    and node.get("clickable") == "true" and has_visible_bounds(node)):
+        matches = [node for node in nodes if node.get("package") == TRAINING
+                   and label_matches(node, label, True) and node.get("clickable") == "true"
+                   and has_visible_bounds(node)]
+        if matches:
+            node = matches[0]
+            x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", node.get("bounds")))
+            center = (y1 + y2) // 2
+            if height // 8 < center < height * 4 // 5:
+                print(f"Tapping {label} at {(x1 + x2) // 2}, {center}", flush=True)
                 tap(node)
                 return
-        if attempt in (1, 3, 5) and nodes and has_visible_bounds(nodes[0]):
-            x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", nodes[0].get("bounds")))
-            x, height = (x1 + x2) // 2, y2 - y1
-            shell("input", "swipe", str(x), str(y1 + height * 6 // 8),
-                  str(x), str(y1 + height * 3 // 8), "400")
+            direction = -1 if center > height * 4 // 5 else 1
+        else:
+            direction = -1
+        if attempt % 2 == 1:
+            x = str(width // 2)
+            shell("input", "swipe", x, str(height // 2), x, str(height // 2 + direction * height // 9), "440")
         time.sleep(0.6)
     raise AssertionError(f"No visible clickable workout action matched {label!r}")
 
@@ -104,6 +112,8 @@ def capture_diagnostics():
 
 
 def verify_camera(args):
+    # Fit the Today's shortcut and session actions above the fixed bottom navigation.
+    shell("wm", "density", "320")
     if args.rotation is not None:
         shell("settings", "put", "system", "accelerometer_rotation", "0")
         shell("settings", "put", "system", "user_rotation", str(args.rotation // 90))
@@ -111,7 +121,11 @@ def verify_camera(args):
     assert shell("pm", "clear", TRAINING) == "Success"
     launch(TRAINING)
     read_node("今日のトレーニング")
-    tap_workout_action("腕立て伏せ 上半身")
+    if args.fixture_reps or args.fixture_still:
+        tap_workout_action("腕立て伏せ 上半身")
+    else:
+        tap_workout_action("筋トレを始める")
+    read_node("実際の回数", exact=False, scroll=True)
     open_camera(wait_for_title=False)
     tap(read_node(("DON’T ALLOW", "DON'T ALLOW", "Don’t allow", "Don't allow", "許可しない")))
     read_node("カメラの利用が許可されていません", package=TRAINING)
