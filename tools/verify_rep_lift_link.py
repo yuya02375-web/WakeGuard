@@ -42,6 +42,11 @@ def label_matches(node, label, exact):
     )
 
 
+def has_screen_bounds(node):
+    bounds = tuple(map(int, re.findall(r"-?\d+", node.get("bounds", ""))))
+    return len(bounds) == 4 and bounds[2] > bounds[0] and bounds[3] > bounds[1]
+
+
 def read_node(label, *, exact=True, scroll=False, package=None):
     labels = (label,) if isinstance(label, str) else label
     last = []
@@ -53,7 +58,7 @@ def read_node(label, *, exact=True, scroll=False, package=None):
             continue
         last = nodes
         for node in nodes:
-            if (package is None or node.get("package") == package) and any(
+            if (not scroll or has_screen_bounds(node)) and (package is None or node.get("package") == package) and any(
                     label_matches(node, wanted, exact) for wanted in labels):
                 return node
         if scroll and attempt in (1, 3, 5):
@@ -96,8 +101,8 @@ def scroll_to_settings_bottom():
     size = re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x")
     width, height = map(int, size)
     for _ in range(3):
-        shell("input", "swipe", str(width // 2), str(height * 7 // 8),
-              str(width // 2), str(height // 4), "400")
+        shell("input", "swipe", str(width // 2), str(height * 3 // 4),
+              str(width // 2), str(height // 3), "400")
     time.sleep(0.5)
 
 
