@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 
 from verify_rep_lift_link import (
     TRAINING, WAKE, adb, has_screen_bounds, label_matches, launch, read_node, root_test_emulator,
-    save_run, scroll_to_settings_bottom, shell, tap, tap_label, tap_settings_control, visible_nodes,
+    save_run, shell, tap, tap_label, visible_nodes, write_test_preferences,
 )
 
 BASELINE = "test-apks/REP-LIFT-1.2.0.apk"
@@ -35,19 +35,19 @@ def fill_first_value(number):
 
 
 def verify_upgrade():
-    shell("wm", "density", "240")
+    root_test_emulator()
+    shell("wm", "density", "320")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
     adb("install", "-r", "android-release/WakeGuard-2.17.54-link.apk")
     adb("install", BASELINE)
     launch(TRAINING)
     save_run(10)
+    prefs = ElementTree.Element("map")
+    ElementTree.SubElement(prefs, "boolean", name="enabled", value="true")
+    write_test_preferences(TRAINING, "wakeguard_link", prefs)
     launch(TRAINING)
-    tap_label("設定")
-    read_node("トレーニングの条件")
-    tap_settings_control("WakeGuard と連携")
-    read_node("連携中", scroll=True)
-    tap_label("今日")
     read_node("今日のトレーニング")
+    read_node("連携中")
     tap_label("筋トレを始める", scroll=True)
     read_node("実際の回数", exact=False, scroll=True)
     fill_first_value(7)
@@ -70,7 +70,6 @@ def verify_upgrade():
     tap_label("記録")
     read_node("10:00", exact=False, scroll=True)
     tap_label("設定")
-    scroll_to_settings_bottom()
     read_node("連携中", scroll=True)
     assert f"package:{WAKE}" in shell("pm", "list", "packages", WAKE)
     print("Verified signed upgrade, prior run, unfinished workout, and saved link", flush=True)

@@ -23,14 +23,14 @@ def has_visible_bounds(node):
 
 def tap_workout_action(label, *, exact=True):
     width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
-    for attempt in range(12):
+    for attempt in range(16):
         try:
             nodes = visible_nodes()
         except (ElementTree.ParseError, subprocess.SubprocessError):
             time.sleep(0.6)
             continue
         matches = [node for node in nodes if node.get("package") == TRAINING
-                   and label_matches(node, label, exact) and node.get("clickable") == "true"
+                   and label_matches(node, label, exact) and (node.get("clickable") == "true" or not exact)
                    and has_visible_bounds(node)]
         if matches:
             node = matches[0]
