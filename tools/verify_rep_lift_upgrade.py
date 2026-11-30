@@ -156,8 +156,11 @@ def await_goal_notification(title="ランの時間目標を達成", detail="10�
     raise AssertionError(f"No Android notification was delivered for {title}")
 
 
-def await_interval_notification(current, following, seconds=32):
-    wanted = re.compile(rf"今 {current} \d+:\d+ · 次 {following}")
+def await_interval_notification(current, following, seconds=32, *, paused_remaining=None):
+    title = "REP LIFT · ラン計測中" if paused_remaining is None else "REP LIFT · ラン一時停止中"
+    duration = (r"\d+:\d+" if paused_remaining is None else
+                f"{paused_remaining // 60}:{paused_remaining % 60:02d}")
+    wanted = re.compile(rf"今 {current} {duration} · 次 {following}")
     deadline = time.monotonic() + seconds
     details = ""
     while time.monotonic() < deadline:
@@ -165,10 +168,10 @@ def await_interval_notification(current, following, seconds=32):
         if key:
             details = shell("cmd", "notification", "get", shlex.quote(key))
             match = wanted.search(details)
-            if match:
+            if title in details and match:
                 return match.group(0)
         time.sleep(.5)
-    raise AssertionError(f"Missing guided step {wanted.pattern!r}: {details}")
+    raise AssertionError(f"Missing guided step {wanted.pattern!r} under {title!r}: {details}")
 
 
 def fix(step):
@@ -383,10 +386,13 @@ def verify_background_intervals():
         wake_screen()
     tap_label("一時停止", scroll=True)
     paused = await_checkpoint(lambda value: value["phase"] == "paused", "Guided run did not pause")
-    paused_step = await_interval_notification("歩く", "走る", seconds=10)
+    elapsed_seconds = paused["elapsedMillis"] // 1000
+    remaining = 24 + 60 - elapsed_seconds
+    assert 0 < remaining <= 60, paused
+    await_interval_notification("歩く", "走る", seconds=10, paused_remaining=remaining)
     time.sleep(6)
     assert checkpoint()["elapsedMillis"] == paused["elapsedMillis"]
-    assert await_interval_notification("歩く", "走る", seconds=5) == paused_step
+    await_interval_notification("歩く", "走る", seconds=5, paused_remaining=remaining)
     tap_label("終了・保存", scroll=True)
     tap_label("保存する", scroll=True)
     read_node("区間練習 · 1/8区間完了", exact=False, scroll=True, package=TRAINING)

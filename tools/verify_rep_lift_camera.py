@@ -128,11 +128,6 @@ def scroll_to_workout_top():
 
 
 def verify_continuous_camera():
-    assert shell("pm", "clear", TRAINING) == "Success"
-    shell("pm", "grant", TRAINING, CAMERA)
-    shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
-    launch(TRAINING)
-    begin_pushups()
     tap_workout_action("セットを追加")
     scroll_to_workout_top()
     tap_workout_action("カメラで続けて計測")
@@ -196,10 +191,15 @@ def verify_camera(args):
     print("Verified Android camera permission denial returns to the current manual set", flush=True)
 
     shell("pm", "grant", TRAINING, CAMERA)
+    if args.fixture_reps:
+        # Exercise both sets in the emulator's first authorized camera stream.
+        shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
+        verify_continuous_camera()
+        return
     open_camera()
     read_node("目安 ", exact=False, package=TRAINING)
-    if args.fixture_reps or args.fixture_knee:
-        exercise = "膝つき腕立て伏せ" if args.fixture_knee else "腕立て伏せ"
+    if args.fixture_knee:
+        exercise = "膝つき腕立て伏せ"
         read_node(exercise, package=TRAINING)
         shown, confirm = read_detected_count()
         tap(confirm)
@@ -211,8 +211,6 @@ def verify_camera(args):
         tap_workout_action("実績を記録")
         read_node(f"1セット目 · {actual}回", exact=False, scroll=True)
         print(f"Verified {actual} camera repetitions of {exercise} were returned and recorded in the workout set", flush=True)
-        if args.fixture_reps:
-            verify_continuous_camera()
     else:
         waiting = ("最初の姿勢をとってください", "計測中") if args.fixture_still else "横から全身を映してください"
         read_node(waiting, package=TRAINING)
