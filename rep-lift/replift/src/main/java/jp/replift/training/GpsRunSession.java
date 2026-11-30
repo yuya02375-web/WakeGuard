@@ -41,6 +41,8 @@ final class GpsRunSession {
     private long lastGoodFixAt = -1L;
     private int accuracyMeters = -1;
     private int goalSeconds;
+    private int goalMeters;
+    private RunIntervals intervals;
     private boolean goalNotified;
     private boolean recovered;
     private boolean foreground;
@@ -65,6 +67,12 @@ final class GpsRunSession {
     long seconds() { return elapsedMillis(SystemClock.elapsedRealtime()) / 1000L; }
     double distanceKm() { return Math.round(metrics.distanceMeters()) / 1000.0; }
     int goalSeconds() { return goalSeconds; }
+    int goalMeters() { return goalMeters; }
+    RunIntervals.Status interval() { return intervals == null ? null : intervals.at(seconds()); }
+    boolean goalReached() {
+        return goalSeconds > 0 && seconds() >= goalSeconds
+                || goalMeters > 0 && metrics.distanceMeters() >= goalMeters;
+    }
 
     void observe(Consumer<String> listener) {
         if (listeners.add(listener)) listener.accept(snapshot);
@@ -72,18 +80,18 @@ final class GpsRunSession {
 
     void removeObserver(Consumer<String> listener) { listeners.remove(listener); }
 
-    void start(int goalSeconds) {
+    void start(String options) {
         if (!isIdle()) return;
         ZonedDateTime now = ZonedDateTime.now();
         id = UUID.randomUUID().toString();
         date = now.toInstant().toString();
         activityDay = now.toLocalDate().toString();
-        this.goalSeconds = validGoalSeconds(goalSeconds);
+        readSetup(decodeSetup(options));
         beginTracking();
     }
 
     boolean consumeGoalReached() {
-        if (goalSeconds == 0 || goalNotified || seconds() < goalSeconds) return false;
+        if (goalNotified || !goalReached()) return false;
         goalNotified = true;
         checkpoint();
         return true;
@@ -149,6 +157,8 @@ final class GpsRunSession {
         lastGoodFixAt = -1L;
         accuracyMeters = -1;
         goalSeconds = 0;
+        goalMeters = 0;
+        intervals = null;
         goalNotified = false;
         recovered = false;
         metrics = new GpsRunMetrics();
@@ -224,8 +234,8 @@ final class GpsRunSession {
             activityDay = record.getString("activityDay");
             phase = record.getString("phase");
             accumulatedMillis = record.getLong("elapsedMillis");
-            goalSeconds = validGoalSeconds(record.optInt("goalSeconds"));
-            goalNotified = goalSeconds != 0 && record.optBoolean("goalNotified");
+            readSetup(record);
+            goalNotified = (goalSeconds != 0 || goalMeters != 0) && record.optBoolean("goalNotified");
             double distance = record.getDouble("distanceMeters");
             double lapDistance = record.getDouble("lapDistanceMeters");
             long lapStarted = record.getLong("lapStartedAtActiveMillis");
@@ -264,7 +274,50 @@ final class GpsRunSession {
         put(state, "phase", phase);
         put(state, "recovered", recovered);
         if (goalSeconds != 0) put(state, "goalSeconds", goalSeconds);
+        if (goalMeters != 0) put(state, "goalMeters", goalMeters);
+        if (intervals != null) {
+            JSONObject plan = new JSONObject();
+            JSONArray steps = new JSONArray();
+            for (RunIntervals.Step step : intervals.steps()) {
+                JSONObject encoded = new JSONObject();
+                put(encoded, "type", step.type());
+                put(encoded, "seconds", step.seconds());
+                steps.put(encoded);
+            }
+            put(plan, "steps", steps);
+            put(plan, "rounds", intervals.rounds());
+            put(state, "intervalPlan", plan);
+        }
         return state;
+    }
+
+    private static JSONObject decodeSetup(String options) {
+        if (options != null) {
+            try {
+                return new JSONObject(options);
+            } catch (JSONException ignored) { }
+        }
+        return new JSONObject();
+    }
+
+    private void readSetup(JSONObject record) {
+        goalSeconds = validGoalSeconds(record.optInt("goalSeconds"));
+        goalMeters = goalSeconds == 0 ? validGoalMeters(record.optInt("goalMeters")) : 0;
+        intervals = null;
+        JSONObject plan = record.optJSONObject("intervalPlan");
+        if (plan == null) return;
+        try {
+            JSONArray steps = plan.getJSONArray("steps");
+            if (steps.length() > RunIntervals.MAX_STEPS) return;
+            List<RunIntervals.Step> parsed = new ArrayList<>(steps.length());
+            for (int index = 0; index < steps.length(); index++) {
+                JSONObject step = steps.getJSONObject(index);
+                parsed.add(new RunIntervals.Step(step.getString("type"), step.getInt("seconds")));
+            }
+            intervals = new RunIntervals(parsed, plan.getInt("rounds"));
+        } catch (JSONException | IllegalArgumentException ignored) {
+            // A malformed optional plan must not invalidate already measured time or distance.
+        }
     }
 
     private static int validGoalSeconds(int seconds) {
@@ -272,6 +325,10 @@ final class GpsRunSession {
             case 600, 1200, 1800 -> seconds;
             default -> 0;
         };
+    }
+
+    private static int validGoalMeters(int meters) {
+        return meters == 3000 || meters == 5000 ? meters : 0;
     }
 
     private void publish() {
@@ -282,11 +339,23 @@ final class GpsRunSession {
         put(state, "gps", gps);
         put(state, "seconds", seconds);
         put(state, "distanceKm", distance);
+        put(state, "distanceMeters", (long) Math.floor(metrics.distanceMeters()));
         put(state, "paceSeconds", distance > 0 && seconds > 0 ? Math.round(seconds / distance) : null);
         put(state, "splitPaceSeconds", metrics.lastLapSeconds() > 0 ? metrics.lastLapSeconds() : null);
         put(state, "lapSeconds", new JSONArray(metrics.lapSeconds()));
         put(state, "accuracyMeters", accuracyMeters >= 0 ? accuracyMeters : null);
         put(state, "canGps", true);
+        if (intervals != null) {
+            RunIntervals.Status step = intervals.at(seconds);
+            JSONObject status = new JSONObject();
+            put(status, "index", step.index());
+            put(status, "total", step.total());
+            put(status, "type", step.type());
+            put(status, "nextType", step.nextType());
+            put(status, "remainingSeconds", step.remainingSeconds());
+            put(status, "complete", step.complete());
+            put(state, "interval", status);
+        }
         snapshot = state.toString();
         for (Consumer<String> listener : listeners) listener.accept(snapshot);
     }

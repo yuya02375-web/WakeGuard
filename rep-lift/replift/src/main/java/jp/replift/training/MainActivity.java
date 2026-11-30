@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
     private static final int EXPORT_BACKUP = 7303;
     private static final int RUN_NOTIFICATION_PERMISSION = 7304;
     private static final int CAMERA_REP_COUNT = 7305;
+    private static final int CAMERA_WORKOUT = 7306;
     private static final String CAMERA_RESULT_ID = "cameraResultId";
     private static final String CAMERA_RESULT_JSON = "cameraResultJson";
     private static final int MAX_BACKUP_BYTES = 20 * 1024 * 1024;
@@ -76,14 +77,16 @@ public final class MainActivity extends Activity {
     private boolean requestingLocationPermission;
     private String queuedRunAction;
     private String queuedRunId;
-    private int queuedRunGoalSeconds;
+    private String queuedRunOptions;
     private byte[] stagedExport;
     private String cameraSetKey;
+    private String cameraWorkoutRequest;
     private ToneGenerator workoutCue;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (state != null) cameraSetKey = state.getString("cameraSetKey");
+        if (state != null) cameraWorkoutRequest = state.getString("cameraWorkoutRequest");
         String cameraResultId = getPreferences(MODE_PRIVATE).getString(CAMERA_RESULT_ID, null);
         String cameraResultJson = getPreferences(MODE_PRIVATE).getString(CAMERA_RESULT_JSON, null);
         if (cameraResultId != null && cameraResultJson != null) {
@@ -124,7 +127,8 @@ public final class MainActivity extends Activity {
 
     private void configureWebView() {
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.rgb(16, 19, 16));
+        int background = getColor(R.color.replift_background);
+        root.setBackgroundColor(background);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 Insets space = insets.getInsets(WindowInsets.Type.systemBars()
@@ -137,7 +141,7 @@ public final class MainActivity extends Activity {
             return insets.consumeSystemWindowInsets();
         });
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.rgb(16, 19, 16));
+        webView.setBackgroundColor(background);
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -238,6 +242,11 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void setWakeGuardLinked(boolean enabled, String dates) { link.change(enabled, dates); }
         @JavascriptInterface public void recordActivity(String date) { link.record(date); }
         @JavascriptInterface public void restoreActivityDays(String dates) { link.restore(dates); }
+        @JavascriptInterface public void enqueueActivityDay(String day) {
+            if (day == null || day.length() != 10) return;
+            link.enqueueActivityDay(day, accepted -> runOnUiThread(() ->
+                    evaluate("window.__repliftActivityDayQueued?.(" + JSONObject.quote(day) + "," + accepted + ");")));
+        }
 
         @JavascriptInterface public boolean supportsCameraRepCount(String exercise) {
             return PoseRepCounter.supports(exercise)
@@ -248,6 +257,12 @@ public final class MainActivity extends Activity {
             if (setKey != null && setKey.length() <= 2048 && supportsCameraRepCount(exercise)) {
                 runOnUiThread(() -> startCameraRepCount(exercise, setKey, target, sounds));
             }
+        }
+
+        @JavascriptInterface public void openCameraWorkout(String request) {
+            if (request == null || request.length() > CameraWorkout.MAX_JSON_SIZE
+                    || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) return;
+            runOnUiThread(() -> startCameraWorkout(request));
         }
 
         @JavascriptInterface public String getCameraRepResult() {
@@ -270,11 +285,16 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public String getGpsRun() { return gpsRun.snapshot(); }
 
         @JavascriptInterface public void startGpsRun(int goalSeconds) {
-            runOnUiThread(() -> requestRunStart(GpsRunService.START, null, goalSeconds));
+            startConfiguredGpsRun("{\"goalSeconds\":" + goalSeconds + "}");
+        }
+
+        @JavascriptInterface public void startConfiguredGpsRun(String options) {
+            if (options == null || options.length() > 4096) return;
+            runOnUiThread(() -> requestRunStart(GpsRunService.START, null, options));
         }
 
         @JavascriptInterface public void resumeGpsRun(String id) {
-            runOnUiThread(() -> requestRunStart(GpsRunService.RESUME, id, 0));
+            runOnUiThread(() -> requestRunStart(GpsRunService.RESUME, id, null));
         }
 
         @JavascriptInterface public void pauseGpsRun(String id) {
@@ -303,7 +323,7 @@ public final class MainActivity extends Activity {
     }
 
     private void startCameraRepCount(String exercise, String setKey, int target, boolean sounds) {
-        if (!running || cameraSetKey != null || cameraRepResult.get() != null) return;
+        if (!canOpenCameraWorkout()) return;
         Intent camera = new Intent(this, RepCameraActivity.class)
                 .putExtra(RepCameraActivity.EXTRA_EXERCISE, exercise)
                 .putExtra(RepCameraActivity.EXTRA_TARGET, target)
@@ -315,6 +335,31 @@ public final class MainActivity extends Activity {
             cameraSetKey = null;
             toast("カメラを開けません。回数を入力できます。");
         }
+    }
+
+    private boolean canOpenCameraWorkout() {
+        return running && cameraSetKey == null && cameraWorkoutRequest == null && cameraRepResult.get() == null;
+    }
+
+    private void startCameraWorkout(String request) {
+        if (!canOpenCameraWorkout() || CameraWorkout.read(request) == null) return;
+        Intent camera = new Intent(this, RepCameraActivity.class)
+                .putExtra(RepCameraActivity.EXTRA_WORKOUT, request);
+        cameraWorkoutRequest = request;
+        try {
+            startActivityForResult(camera, CAMERA_WORKOUT);
+        } catch (ActivityNotFoundException | SecurityException failure) {
+            cameraWorkoutRequest = null;
+            toast("カメラを開けません。回数を入力できます。");
+        }
+    }
+
+    private boolean publishCameraResult(String id, String json) {
+        boolean saved = getPreferences(MODE_PRIVATE).edit()
+                .putString(CAMERA_RESULT_ID, id).putString(CAMERA_RESULT_JSON, json).commit();
+        cameraRepResult.set(new CameraRepResult(id, json));
+        notifyCameraRepResult();
+        return saved;
     }
 
     private void notifyCameraRepResult() { evaluate("window.__repliftCameraRepResult?.();"); }
@@ -329,7 +374,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void requestRunStart(String action, String id, int goalSeconds) {
+    private void requestRunStart(String action, String id, String options) {
         boolean ready = GpsRunService.START.equals(action) ? gpsRun.isIdle() : gpsRun.isPaused() && gpsRun.matches(id);
         if (queuedRunAction != null || !ready) {
             Log.d("RepLiftRun", "Ignored GPS " + action + " because the requested run is no longer ready");
@@ -338,7 +383,7 @@ public final class MainActivity extends Activity {
         Log.d("RepLiftRun", "GPS " + action + " requested from the app");
         queuedRunAction = action;
         queuedRunId = id;
-        queuedRunGoalSeconds = goalSeconds;
+        queuedRunOptions = options;
         if (!GpsRunService.hasPreciseLocation(this)) {
             requestingLocationPermission = true;
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
@@ -354,7 +399,7 @@ public final class MainActivity extends Activity {
         else {
             queuedRunAction = null;
             queuedRunId = null;
-            queuedRunGoalSeconds = 0;
+            queuedRunOptions = null;
             gpsRun.reportStartFailure("denied");
         }
     }
@@ -362,11 +407,11 @@ public final class MainActivity extends Activity {
     private void startQueuedRun() {
         if (!running || requestingLocationPermission || queuedRunAction == null) return;
         Intent command = GpsRunService.START.equals(queuedRunAction)
-                ? GpsRunService.startCommand(this, queuedRunGoalSeconds)
+                ? GpsRunService.startCommand(this, queuedRunOptions)
                 : GpsRunService.command(this, queuedRunAction, queuedRunId);
         queuedRunAction = null;
         queuedRunId = null;
-        queuedRunGoalSeconds = 0;
+        queuedRunOptions = null;
         try {
             if (gpsRun.hasForegroundService()) startService(command);
             else startForegroundService(command);
@@ -431,9 +476,28 @@ public final class MainActivity extends Activity {
                     String id = UUID.randomUUID().toString();
                     String json = "{\"id\":" + JSONObject.quote(id) + ",\"setKey\":" + JSONObject.quote(setKey)
                             + ",\"count\":" + count + ",\"activeMilliseconds\":" + active + "}";
-                    getPreferences(MODE_PRIVATE).edit().putString(CAMERA_RESULT_ID, id).putString(CAMERA_RESULT_JSON, json).apply();
-                    cameraRepResult.set(new CameraRepResult(id, json));
-                    notifyCameraRepResult();
+                    publishCameraResult(id, json);
+                }
+            }
+            return;
+        }
+        if (requestCode == CAMERA_WORKOUT) {
+            CameraWorkout workout = CameraWorkout.read(cameraWorkoutRequest);
+            cameraWorkoutRequest = null;
+            if (resultCode == RESULT_OK && data != null && workout != null) {
+                var results = workout.readCounts(data.getStringExtra(RepCameraActivity.EXTRA_WORKOUT_COUNTS));
+                if (!results.isEmpty()) {
+                    try {
+                        String id = UUID.randomUUID().toString();
+                        String json = new JSONObject().put("id", id).put("sets", workout.describeResults(results))
+                                .put("activeMilliseconds", Math.max(0,
+                                        data.getLongExtra(RepCameraActivity.EXTRA_ACTIVE_MILLISECONDS, 0))).toString();
+                        if (publishCameraResult(id, json)) {
+                            getSharedPreferences(CameraWorkout.CHECKPOINT_PREFS, MODE_PRIVATE).edit().clear().apply();
+                        }
+                    } catch (org.json.JSONException failure) {
+                        Log.w("RepLiftCamera", "Could not write camera set results", failure);
+                    }
                 }
             }
             return;
@@ -487,6 +551,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         if (webView != null) webView.saveState(state);
         state.putString("cameraSetKey", cameraSetKey);
+        state.putString("cameraWorkoutRequest", cameraWorkoutRequest);
         super.onSaveInstanceState(state);
     }
 

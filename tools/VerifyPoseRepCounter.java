@@ -20,11 +20,13 @@ public final class VerifyPoseRepCounter {
             431, 221, 439, 307, 468, 385, 277, 245, 205, 306, 170, 222);
     private static final PoseRepCounter.Side KNEE_PUSH_TURN = side(
             475, 286, 437, 320, 469, 358, 314, 255, 210, 282, 169, 192);
+    private static final PoseRepCounter.Side PLANK = side(
+            105, 104, 111, 161, 74, 161, 200, 113, 277, 125, 355, 136);
 
     public static void main(String[] args) {
         check(PoseRepCounter.supports("pushup") && PoseRepCounter.supports("squat")
                 && PoseRepCounter.supports("crunch") && PoseRepCounter.supports("kneePushup")
-                && !PoseRepCounter.supports("plank"),
+                && PoseRepCounter.supports("plank") && !PoseRepCounter.supports("unknown"),
                 "catalog exercise IDs");
         verifyExercise("pushup", PUSH_START, PUSH_TURN);
         verifyExercise("squat", SQUAT_START, SQUAT_TURN);
@@ -41,8 +43,50 @@ public final class VerifyPoseRepCounter {
         verifySlowCamera();
         verifyKneeSupport();
         verifyStartGate();
+        verifyPlank();
+        verifyStillness();
         System.out.println("Verified push-up, knee push-up, squat and crunch trajectories, start countdown, "
-                + "shallow motions, jitter, occlusion, side change, mirrored input and restored counts");
+                + "shallow motions, jitter, occlusion, side change, mirrored input, restored counts, "
+                + "plank timing and five seconds of stillness for hands-free recording");
+    }
+
+    private static void verifyPlank() {
+        PoseRepCounter counter = new PoseRepCounter("plank");
+        for (int time = 0; time <= 4_000; time += 100) {
+            check(counter.update(time, PLANK, null, false).count == 0, "plank ignores time before the start gate");
+        }
+        for (int time = 4_100; time <= 6_350; time += 50) counter.update(time, PLANK, null);
+        for (int time = 6_400; time <= 8_000; time += 100) {
+            check(counter.update(time, null, null).count == 2, "plank timer holds after confidence is lost");
+        }
+        for (int time = 8_100; time <= 9_100; time += 100) counter.update(time, PUSH_START, null);
+        check(counter.update(9_200, PLANK, null).count == 2, "non-plank exercise cannot advance plank timer");
+        check(counter.update(10_000, PLANK, null).count == 2, "late frame cannot bridge a tracking gap");
+        for (int time = 10_100; time <= 10_800; time += 100) counter.update(time, PLANK, null);
+        check(counter.update(10_900, PLANK, null).count == 3, "reacquired plank resumes the accumulated seconds");
+        counter.resetTracking();
+        check(counter.update(20_000, PLANK, null).count == 3, "lifecycle pause preserves count without advancing time");
+        check(counter.measuresTime() && counter.plankRemainderMillis() == 150, "preserve fractional plank time on recreation");
+        PoseRepCounter restored = new PoseRepCounter("plank", 3, counter.plankRemainderMillis());
+        check(restored.update(10, PLANK, null).count == 3, "restored plank uses seconds");
+    }
+
+    private static void verifyStillness() {
+        CameraStillness gate = new CameraStillness();
+        check(gate.observe(0, PUSH_START, true) == 5, "target rep starts five-second hold");
+        for (int time = 100; time < 5_000; time += 100) {
+            check(gate.observe(time, PUSH_START, false) > 0, "hands-free requires a full five seconds");
+        }
+        check(gate.observe(5_000, PUSH_START, false) == 0, "steady pose allows auto-record");
+        check(gate.observe(5_100, PUSH_START, true) == 5, "extra repetition restarts hold");
+        check(gate.observe(5_200, PUSH_TURN, false) == 5, "new movement restarts hold");
+        check(gate.observe(5_300, null, false) == -1, "lost subject cannot trigger auto-record");
+        check(gate.observe(11_000, PUSH_START, false) == 5, "fresh full hold required after loss");
+        check(gate.observe(12_000, PUSH_START, false) == 5, "long camera frame gap requires a fresh hold");
+        for (int time = 12_100; time <= 17_000; time += 100) {
+            check(gate.observe(time, PUSH_START, false) == (17_000 - time + 999) / 1000,
+                    "continuous reacquisition enables recording");
+        }
     }
 
     private static void verifyExercise(String id, PoseRepCounter.Side start, PoseRepCounter.Side turn) {

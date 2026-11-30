@@ -3,7 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#1a0d12">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f7f6f2" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#171716" media="(prefers-color-scheme: dark)">
   <meta name="description" content="器具と体調に合わせた筋トレ、ランの計測、自己ベストをひとつに。">
   <title>REP LIFT by IGNIDO｜筋トレとランの記録</title>
   <link rel="icon" href="icon-192.png" type="image/png">
@@ -11,11 +13,14 @@
   <link rel="stylesheet" href="link.css">
   <link rel="stylesheet" href="coach.css">
   <link rel="stylesheet" href="records.css">
+  <link rel="stylesheet" href="layout.css">
+  <link rel="stylesheet" href="run.css">
   <script defer src="training.js"></script>
   <script defer src="coach.js"></script>
   <script defer src="records.js"></script>
   <script defer src="run.js"></script>
   <script defer src="link.js"></script>
+  <script defer src="storage.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -24,10 +29,9 @@
     <aside class="sidebar">
       <a class="brand brand-lockup" href="#today" aria-label="IGNIDO REP LIFT ホーム">
         <span class="brand-mark" aria-hidden="true"><img src="icon-192.png" alt="" width="40" height="40"></span>
-        <span class="brand-copy"><strong class="brand-name">IGNIDO</strong><small class="brand-product">REP LIFT</small></span>
+        <span class="brand-copy"><strong class="brand-product">REP LIFT</strong><small class="brand-name">IGNIDO</small></span>
       </a>
       <nav class="side-nav" aria-label="メイン"></nav>
-      <div class="sidebar-foot"></div>
     </aside>
     <div class="workspace">
       <header class="topbar">

@@ -56,7 +56,7 @@ def open_camera(*, wait_for_title=True):
         read_node(CAMERA_TITLE, package=TRAINING)
 
 
-def read_detected_count():
+def read_detected_count(confirmation=CONFIRM):
     deadline = time.monotonic() + 70
     while time.monotonic() < deadline:
         try:
@@ -64,7 +64,7 @@ def read_detected_count():
         except (ElementTree.ParseError, subprocess.SubprocessError):
             time.sleep(0.5)
             continue
-        confirm = next((node for node in nodes if node.get("text") == CONFIRM), None)
+        confirm = next((node for node in nodes if node.get("text") == confirmation), None)
         if confirm is not None and confirm.get("enabled") == "true" and has_visible_bounds(confirm):
             for node in nodes:
                 label = node.get("content-desc") or ""
@@ -114,6 +114,64 @@ def capture_diagnostics():
                    "logcat", "-d", "-t", "1200")
 
 
+def begin_pushups():
+    read_node("今日", package=TRAINING)
+    tap_label("筋トレ")
+    tap_workout_action("腕立て伏せ")
+    read_node("実際の回数", exact=False)
+
+
+def scroll_to_workout_top():
+    width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
+    x = str(width // 2)
+    shell("input", "swipe", x, str(height // 3), x, str(height * 3 // 4), "450")
+
+
+def verify_continuous_camera():
+    assert shell("pm", "clear", TRAINING) == "Success"
+    shell("pm", "grant", TRAINING, CAMERA)
+    shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
+    launch(TRAINING)
+    begin_pushups()
+    tap_workout_action("セットを追加")
+    scroll_to_workout_top()
+    tap_workout_action("カメラで続けて計測")
+    read_node("カメラ計測・セット 1 / 2", package=TRAINING)
+    first, confirm = read_detected_count("セットを記録")
+    tap(confirm)
+    read_node("カメラ計測・セット 2 / 2", package=TRAINING)
+    read_node("休憩 あと", exact=False, package=TRAINING)
+    tap_label("休憩を終了")
+    second, confirm = read_detected_count("セットを確認")
+    tap(confirm)
+
+    read_node("筋トレを保存", package=TRAINING)
+    confirmed = []
+    for slot, detected in enumerate((first, second), start=1):
+        item = read_node(f"{slot}セット目 · ", exact=False, scroll=True)
+        display = (item.get("text") or "") + " " + (item.get("content-desc") or "")
+        value = int(re.search(r"セット目 · (\d+)回", display).group(1))
+        assert value >= detected, (slot, detected, value)
+        confirmed.append(value)
+    first = confirmed[0]
+    tap_workout_action("腕立て伏せの1セット目を修正")
+    read_node("腕立て伏せのセットを修正")
+    numeric = next(node for node in visible_nodes()
+                   if node.get("class") == "android.widget.EditText" and has_visible_bounds(node))
+    tap(numeric)
+    shell("input", "keyevent", "KEYCODE_MOVE_END")
+    for _ in str(first):
+        shell("input", "keyevent", "KEYCODE_DEL")
+    shell("input", "text", str(first + 1))
+    shell("input", "keyevent", "KEYCODE_BACK")
+    tap_workout_action("修正を保存")
+    read_node(f"1セット目 · {first + 1}回", exact=False, scroll=True)
+    tap_workout_action("保存する")
+    read_node("運動を記録しました", package=TRAINING)
+    read_node("2セット", exact=False, scroll=True)
+    print("Verified two native camera sets with one launch, rest, a review correction and workout save", flush=True)
+
+
 def verify_camera(args):
     # Keep the release-check viewport consistent across camera fixtures.
     shell("wm", "density", "320")
@@ -123,15 +181,11 @@ def verify_camera(args):
     adb("install", "-r", args.apk)
     assert shell("pm", "clear", TRAINING) == "Success"
     launch(TRAINING)
-    read_node("今日のトレーニング")
+    begin_pushups()
     if args.fixture_knee:
-        tap_workout_action("膝つき腕立て伏せ", exact=False)
-        read_node("この種目を記録")
-        tap_workout_action("この種目を記録")
-    elif args.fixture_reps or args.fixture_still:
-        tap_workout_action("腕立て伏せ 上半身")
-    else:
-        tap_workout_action("筋トレを始める")
+        tap_workout_action("種目を変更")
+        tap_workout_action("膝つき腕立て伏せに変更")
+        scroll_to_workout_top()
     read_node("実際の回数", exact=False, scroll=True)
     open_camera(wait_for_title=False)
     tap(read_node(("DON’T ALLOW", "DON'T ALLOW", "Don’t allow", "Don't allow", "許可しない")))
@@ -157,6 +211,8 @@ def verify_camera(args):
         tap_workout_action("実績を記録")
         read_node(f"1セット目 · {actual}回", exact=False, scroll=True)
         print(f"Verified {actual} camera repetitions of {exercise} were returned and recorded in the workout set", flush=True)
+        if args.fixture_reps:
+            verify_continuous_camera()
     else:
         waiting = ("最初の姿勢をとってください", "計測中") if args.fixture_still else "横から全身を映してください"
         read_node(waiting, package=TRAINING)

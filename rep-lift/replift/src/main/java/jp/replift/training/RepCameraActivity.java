@@ -2,6 +2,7 @@ package jp.replift.training;
 
 import android.Manifest;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -35,6 +36,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.OptIn;
 import androidx.camera.core.Camera;
 import androidx.camera.core.CameraSelector;
@@ -60,6 +62,11 @@ import com.google.mlkit.vision.pose.PoseDetector;
 import com.google.mlkit.vision.pose.PoseLandmark;
 import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions;
 
+import org.json.JSONArray;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.ExecutionException;
 
 public final class RepCameraActivity extends ComponentActivity {
@@ -68,27 +75,40 @@ public final class RepCameraActivity extends ComponentActivity {
     public static final String EXTRA_SOUNDS = "jp.replift.training.CAMERA_SOUNDS";
     public static final String EXTRA_COUNT = "jp.replift.training.CAMERA_COUNT";
     public static final String EXTRA_ACTIVE_MILLISECONDS = "jp.replift.training.CAMERA_ACTIVE_MILLISECONDS";
+    public static final String EXTRA_WORKOUT = "jp.replift.training.CAMERA_WORKOUT";
+    public static final String EXTRA_WORKOUT_COUNTS = "jp.replift.training.CAMERA_WORKOUT_COUNTS";
 
     private static final String TAG = "RepCamera";
     private static final int CAMERA_PERMISSION = 7401;
     private static final int CAMERA_TIMEOUT_MILLIS = 12_000;
-    private static final int BACKGROUND = 0xff1a0d12;
-    private static final int PANEL = 0xff2b171f;
-    private static final int BORDER = 0xff58343e;
+    private static final int BACKGROUND = 0xff171716;
+    private static final int PANEL = 0xff292826;
+    private static final int BORDER = 0xff4a4640;
     private static final int TEXT = 0xfffff4ec;
     private static final int MUTED = 0xffd8bdbd;
     private static final int ACCENT = 0xffff8c62;
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final CameraStillness stillness = new CameraStillness();
+    private final Runnable restTick = this::updateRest;
+    private final ArrayList<Integer> completed = new ArrayList<>();
+    private CameraWorkout workout;
+    private long restUntil;
     private String exercise;
     private PoseRepCounter counter;
     private PoseRepCounter.StartGate startGate;
     private ToneGenerator tones;
     private PreviewView previewView;
     private TextView countView;
+    private TextView titleView;
+    private TextView exerciseView;
+    private TextView suffixView;
+    private TextView targetView;
+    private TextView instructions;
     private TextView status;
     private Button retry;
     private Button swap;
+    private Button manual;
     private Button confirm;
     private ProcessCameraProvider provider;
     private Preview previewUseCase;
@@ -112,22 +132,63 @@ public final class RepCameraActivity extends ComponentActivity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        exercise = getIntent().getStringExtra(EXTRA_EXERCISE);
-        if (!PoseRepCounter.supports(exercise)) {
-            finish();
-            return;
+        workout = CameraWorkout.read(getIntent().getStringExtra(EXTRA_WORKOUT));
+        boolean checkpointIsNewer = false;
+        if (workout == null) {
+            exercise = getIntent().getStringExtra(EXTRA_EXERCISE);
+            if (!PoseRepCounter.supports(exercise)) {
+                finish();
+                return;
+            }
+            target = Math.max(0, Math.min(9_999, getIntent().getIntExtra(EXTRA_TARGET, 0)));
+            sounds = getIntent().getBooleanExtra(EXTRA_SOUNDS, false);
+        } else {
+            checkpointIsNewer = restoreWorkout(state);
+            if (completed.size() == workout.sets.size()) {
+                finishWorkout();
+                return;
+            }
+            selectPlannedSet();
+            sounds = workout.sounds;
+            getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                @Override public void handleOnBackPressed() { finishWorkout(); }
+            });
         }
-        target = Math.max(0, Math.min(9_999, getIntent().getIntExtra(EXTRA_TARGET, 0)));
-        sounds = getIntent().getBooleanExtra(EXTRA_SOUNDS, false);
         if (state != null) {
-            count = state.getInt("count");
-            activeMillis = state.getLong("activeMillis");
+            if (!checkpointIsNewer) {
+                count = state.getInt("count");
+                activeMillis = state.getLong("activeMillis");
+            }
             permissionRequested = state.getBoolean("permissionRequested");
             useFront = state.getBoolean("useFront", true);
         }
-        counter = new PoseRepCounter(exercise, count);
-        startGate = new PoseRepCounter.StartGate(state != null && state.getBoolean("started"));
+        counter = new PoseRepCounter(exercise, count,
+                state == null || checkpointIsNewer ? 0 : state.getInt("plankMillis"));
+        startGate = new PoseRepCounter.StartGate(state != null && !checkpointIsNewer && state.getBoolean("started"));
         showScreen();
+    }
+
+    private boolean restoreWorkout(Bundle state) {
+        SharedPreferences checkpoint = getSharedPreferences(CameraWorkout.CHECKPOINT_PREFS, MODE_PRIVATE);
+        List<Integer> saved = workout.signature.equals(checkpoint.getString("plan", ""))
+                ? workout.readCounts(checkpoint.getString("counts", null)) : Collections.emptyList();
+        List<Integer> restored = workout.readCounts(state == null ? null : state.getString("completed"));
+        if (saved.size() > restored.size()) {
+            completed.addAll(saved);
+            activeMillis = checkpoint.getLong("activeMillis", 0);
+            long nextStart = checkpoint.getLong("restUntil", 0);
+            if (nextStart > 0 && nextStart <= SystemClock.elapsedRealtime() + 300_000L) restUntil = nextStart;
+            return true;
+        }
+        completed.addAll(restored);
+        if (state != null) restUntil = state.getLong("restUntil");
+        return false;
+    }
+
+    private void selectPlannedSet() {
+        CameraWorkout.SetPlan set = workout.sets.get(completed.size());
+        exercise = set.exercise();
+        target = set.target();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -136,7 +197,12 @@ public final class RepCameraActivity extends ComponentActivity {
         state.putLong("activeMillis", measuredActiveMillis());
         state.putBoolean("permissionRequested", permissionRequested);
         state.putBoolean("useFront", useFront);
+        if (counter != null) state.putInt("plankMillis", counter.plankRemainderMillis());
         if (startGate != null) state.putBoolean("started", startGate.hasStarted());
+        if (workout != null) {
+            state.putString("completed", new JSONArray(completed).toString());
+            state.putLong("restUntil", restUntil);
+        }
     }
 
     @Override protected void onResume() {
@@ -152,10 +218,12 @@ public final class RepCameraActivity extends ComponentActivity {
         } else {
             requestCameraPermission();
         }
+        if (restUntil > 0) updateRest();
     }
 
     @Override protected void onPause() {
         resumed = false;
+        main.removeCallbacks(restTick);
         if (counter != null) stopCamera();
         if (tones != null) {
             tones.release();
@@ -293,6 +361,7 @@ public final class RepCameraActivity extends ComponentActivity {
         previewUseCase = null;
         counter.resetTracking();
         startGate.suspend();
+        stillness.reset();
     }
 
     private void cancelCameraTimeout() {
@@ -321,15 +390,95 @@ public final class RepCameraActivity extends ComponentActivity {
         finish();
     }
 
+    private void finishWorkout() {
+        if (!completed.isEmpty()) {
+            setResult(RESULT_OK, new Intent()
+                    .putExtra(EXTRA_WORKOUT_COUNTS, new JSONArray(completed).toString())
+                    .putExtra(EXTRA_ACTIVE_MILLISECONDS, measuredActiveMillis()));
+        }
+        finish();
+    }
+
+    private void confirmSet() {
+        if (workout == null) {
+            returnCount();
+        } else if (restUntil > 0) {
+            endRest();
+        } else if (count > 0) {
+            commitWorkoutSet();
+        }
+    }
+
+    private void commitWorkoutSet() {
+        int rest = workout.sets.get(completed.size()).restSeconds();
+        completed.add(count);
+        boolean more = completed.size() < workout.sets.size();
+        restUntil = more && rest > 0 ? SystemClock.elapsedRealtime() + rest * 1000L : 0;
+        getSharedPreferences(CameraWorkout.CHECKPOINT_PREFS, MODE_PRIVATE).edit()
+                .putString("plan", workout.signature).putString("counts", new JSONArray(completed).toString())
+                .putLong("activeMillis", measuredActiveMillis()).putLong("restUntil", restUntil).commit();
+        if (!more) {
+            finishWorkout();
+            return;
+        }
+        selectPlannedSet();
+        count = 0;
+        counter = new PoseRepCounter(exercise);
+        startGate = new PoseRepCounter.StartGate(false);
+        stillness.reset();
+        updateSetDetails();
+        if (restUntil > 0) updateRest();
+        else showStatus(R.string.rep_camera_framing);
+    }
+
+    private void updateRest() {
+        main.removeCallbacks(restTick);
+        if (!resumed || isFinishing() || restUntil == 0) return;
+        long remaining = restUntil - SystemClock.elapsedRealtime();
+        if (remaining <= 0) {
+            endRest();
+            return;
+        }
+        if (hasCameraPermission()) showTimedStatus(R.string.rep_camera_rest, (int) ((remaining + 999) / 1000));
+        main.postDelayed(restTick, Math.min(250, remaining));
+    }
+
+    private void endRest() {
+        main.removeCallbacks(restTick);
+        restUntil = 0;
+        getSharedPreferences(CameraWorkout.CHECKPOINT_PREFS, MODE_PRIVATE).edit().putLong("restUntil", 0).apply();
+        showCount();
+        if (hasCameraPermission()) showStatus(R.string.rep_camera_framing);
+        playTone(ToneGenerator.TONE_PROP_BEEP, 175, false);
+    }
+
     private void applyPose(long elapsedMillis, Pose pose) {
-        PoseRepCounter.Update update = counter.update(elapsedMillis, side(pose, true), side(pose, false), startGate.isCounting());
+        if (isFinishing() || restUntil > 0) return;
+        PoseRepCounter.Side left = side(pose, true);
+        PoseRepCounter.Side right = side(pose, false);
+        PoseRepCounter.Update update = counter.update(elapsedMillis, left, right, startGate.isCounting());
         boolean hadStarted = startGate.hasStarted();
         int countdown = startGate.observe(elapsedMillis, update);
-        if (!hadStarted && startGate.hasStarted()) playTone(ToneGenerator.TONE_PROP_BEEP, 180);
-        if (count != update.count) {
-            if (count < target && update.count >= target) playTone(ToneGenerator.TONE_PROP_ACK, 250);
+        if (!hadStarted && startGate.hasStarted()) playTone(ToneGenerator.TONE_PROP_BEEP, 180, false);
+        boolean added = count != update.count;
+        if (added) {
+            if (count < target && update.count >= target) {
+                playTone(ToneGenerator.TONE_PROP_ACK, 250, workout != null && workout.handsFree);
+            }
             count = update.count;
             showCount();
+        }
+        if (workout != null && workout.handsFree && count >= target && startGate.hasStarted()) {
+            PoseRepCounter.Side steady = counter.measuresTime() && !update.atStart ? null : counter.stillnessSide(left, right);
+            int hold = stillness.observe(elapsedMillis, steady, added && !counter.measuresTime());
+            if (hold == 0) {
+                commitWorkoutSet();
+                return;
+            }
+            if (hold > 0) {
+                showTimedStatus(R.string.rep_camera_hold, hold);
+                return;
+            }
         }
         if (countdown == 0) {
             showStatus(R.string.rep_camera_counting);
@@ -342,8 +491,8 @@ public final class RepCameraActivity extends ComponentActivity {
         }
     }
 
-    private void playTone(int tone, int duration) {
-        if (!sounds || !resumed) return;
+    private void playTone(int tone, int duration, boolean required) {
+        if ((!sounds && !required) || !resumed) return;
         try {
             if (tones == null) tones = new ToneGenerator(AudioManager.STREAM_MUSIC, 65);
             tones.startTone(tone, duration);
@@ -386,6 +535,11 @@ public final class RepCameraActivity extends ComponentActivity {
         @Override public void analyze(ImageProxy proxy) {
             Image image = proxy.getImage();
             if (stopped || processing || image == null) {
+                proxy.close();
+                return;
+            }
+            if (restUntil > 0) {
+                cancelCameraTimeout();
                 proxy.close();
                 return;
             }
@@ -462,14 +616,10 @@ public final class RepCameraActivity extends ComponentActivity {
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout titles = column();
-        int label = switch (exercise) {
-            case "pushup" -> R.string.rep_camera_pushup;
-            case "kneePushup" -> R.string.rep_camera_knee_pushup;
-            case "squat" -> R.string.rep_camera_squat;
-            default -> R.string.rep_camera_crunch;
-        };
-        titles.addView(text(R.string.rep_camera_title, 13, MUTED, false));
-        titles.addView(text(label, 24, TEXT, true));
+        titleView = text(0, 13, MUTED, false);
+        exerciseView = text(0, 24, TEXT, true);
+        titles.addView(titleView);
+        titles.addView(exerciseView);
         header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
         swap = button(R.string.rep_camera_rear, false);
         swap.setVisibility(View.GONE);
@@ -502,7 +652,7 @@ public final class RepCameraActivity extends ComponentActivity {
         controlsSize.setMarginStart(landscape ? dp(14) : 0);
         content.addView(controls, controlsSize);
         setContentView(root);
-        showCount();
+        updateSetDetails();
         showStatus(R.string.rep_camera_preparing);
     }
 
@@ -518,20 +668,17 @@ public final class RepCameraActivity extends ComponentActivity {
         LinearLayout readout = new LinearLayout(this);
         readout.setGravity(Gravity.CENTER_VERTICAL);
         readout.setPadding(dp(10), dp(2), dp(10), dp(2));
-        readout.setBackground(shape(0xe61a0d12, BORDER, 12));
-        countView = text(0, 58, ACCENT, true);
+        readout.setBackground(shape(0xe6171716, BORDER, 8));
+        countView = text(0, 52, ACCENT, true);
         countView.setIncludeFontPadding(false);
         readout.addView(countView);
-        TextView suffix = text(R.string.rep_camera_count_suffix, 15, TEXT, true);
-        suffix.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        suffix.setPaddingRelative(dp(4), 0, 0, 0);
-        readout.addView(suffix);
-        if (target > 0) {
-            TextView targetView = text(0, 15, MUTED, true);
-            targetView.setPaddingRelative(dp(10), 0, 0, 0);
-            targetView.setText(getString(R.string.rep_camera_target, target));
-            readout.addView(targetView);
-        }
+        suffixView = text(0, 15, TEXT, true);
+        suffixView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        suffixView.setPaddingRelative(dp(4), 0, 0, 0);
+        readout.addView(suffixView);
+        targetView = text(0, 15, MUTED, true);
+        targetView.setPaddingRelative(dp(10), 0, 0, 0);
+        readout.addView(targetView);
         countView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         FrameLayout.LayoutParams badge = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
         badge.topMargin = dp(12);
@@ -545,13 +692,7 @@ public final class RepCameraActivity extends ComponentActivity {
         status = text(0, 17, ACCENT, true);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
-        int hint = switch (exercise) {
-            case "pushup" -> R.string.rep_camera_pushup_hint;
-            case "kneePushup" -> R.string.rep_camera_knee_pushup_hint;
-            case "squat" -> R.string.rep_camera_squat_hint;
-            default -> R.string.rep_camera_crunch_hint;
-        };
-        TextView instructions = text(hint, 14, TEXT, false);
+        instructions = text(0, 14, TEXT, false);
         instructions.setPadding(0, dp(3), 0, dp(6));
         controls.addView(instructions, new LinearLayout.LayoutParams(-1, -2));
         controls.addView(text(R.string.rep_camera_local, 12, MUTED, false));
@@ -562,11 +703,14 @@ public final class RepCameraActivity extends ComponentActivity {
         retrySize.topMargin = dp(6);
         controls.addView(retry, retrySize);
         LinearLayout footer = new LinearLayout(this);
-        Button manual = button(R.string.rep_camera_manual, false);
-        manual.setOnClickListener(view -> finish());
+        manual = button(R.string.rep_camera_manual, false);
+        manual.setOnClickListener(view -> {
+            if (workout == null) finish();
+            else finishWorkout();
+        });
         footer.addView(manual, new LinearLayout.LayoutParams(0, -2, 1));
         confirm = button(R.string.rep_camera_confirm, true);
-        confirm.setOnClickListener(view -> returnCount());
+        confirm.setOnClickListener(view -> confirmSet());
         LinearLayout.LayoutParams primary = new LinearLayout.LayoutParams(0, -2, 1);
         primary.setMarginStart(dp(8));
         footer.addView(confirm, primary);
@@ -576,11 +720,42 @@ public final class RepCameraActivity extends ComponentActivity {
         return controls;
     }
 
+    private void updateSetDetails() {
+        if (workout == null) titleView.setText(R.string.rep_camera_title);
+        else titleView.setText(getString(R.string.rep_camera_set_number, completed.size() + 1, workout.sets.size()));
+        int label = switch (exercise) {
+            case "pushup" -> R.string.rep_camera_pushup;
+            case "kneePushup" -> R.string.rep_camera_knee_pushup;
+            case "squat" -> R.string.rep_camera_squat;
+            case "plank" -> R.string.rep_camera_plank;
+            default -> R.string.rep_camera_crunch;
+        };
+        exerciseView.setText(label);
+        int hint = switch (exercise) {
+            case "pushup" -> R.string.rep_camera_pushup_hint;
+            case "kneePushup" -> R.string.rep_camera_knee_pushup_hint;
+            case "squat" -> R.string.rep_camera_squat_hint;
+            case "plank" -> R.string.rep_camera_plank_hint;
+            default -> R.string.rep_camera_crunch_hint;
+        };
+        instructions.setText(hint);
+        suffixView.setText(counter.measuresTime() ? R.string.rep_camera_seconds_suffix : R.string.rep_camera_count_suffix);
+        targetView.setText(getString(counter.measuresTime() ? R.string.rep_camera_time_target : R.string.rep_camera_target, target));
+        targetView.setVisibility(target > 0 ? View.VISIBLE : View.GONE);
+        manual.setText(completed.isEmpty() ? R.string.rep_camera_manual : R.string.rep_camera_finish_partial);
+        showCount();
+    }
+
     private void showCount() {
         countView.setText(Integer.toString(count));
-        countView.setContentDescription(getString(R.string.rep_camera_count_description, count));
-        confirm.setEnabled(count > 0);
-        confirm.setAlpha(count > 0 ? 1f : .5f);
+        countView.setContentDescription(getString(counter.measuresTime()
+                ? R.string.rep_camera_time_description : R.string.rep_camera_count_description, count));
+        int label = workout == null ? R.string.rep_camera_confirm : restUntil > 0
+                ? R.string.rep_camera_skip_rest : completed.size() + 1 == workout.sets.size()
+                ? R.string.rep_camera_review_sets : R.string.rep_camera_record_set;
+        confirm.setText(label);
+        confirm.setEnabled(count > 0 || restUntil > 0);
+        confirm.setAlpha(confirm.isEnabled() ? 1f : .5f);
     }
 
     private void showStatus(int resource) {
@@ -591,10 +766,14 @@ public final class RepCameraActivity extends ComponentActivity {
     }
 
     private void showCountdown(int seconds) {
-        if (shownCountdown == seconds) return;
+        showTimedStatus(R.string.rep_camera_countdown, seconds);
+    }
+
+    private void showTimedStatus(int resource, int seconds) {
+        if (statusResource == resource && shownCountdown == seconds) return;
         shownCountdown = seconds;
-        statusResource = 0;
-        status.setText(getString(R.string.rep_camera_countdown, seconds));
+        statusResource = resource;
+        status.setText(getString(resource, seconds));
     }
 
     private LinearLayout column() {
