@@ -14,7 +14,7 @@ final class PoseRepCounter {
     private static final double CRUNCH_RETURN_ANGLE = 2.2;
     private static final double MAX_CRUNCH_SUPPORT_SHIFT = 13;
 
-    private enum Exercise { PUSHUP, KNEE_PUSHUP, SQUAT, CRUNCH }
+    private enum Exercise { PUSHUP, KNEE_PUSHUP, SQUAT, CRUNCH, PLANK }
     private enum Position { UNSUITABLE, START, MIDDLE, TURN }
     private enum Phase { FIND_START, FIND_TURN, RETURN_TO_START }
 
@@ -123,6 +123,8 @@ final class PoseRepCounter {
     private double crunchRestLift = Double.NaN;
     private double crunchSupportAngle;
     private double crunchRestCandidate;
+    private long plankMillis;
+    private long plankLastFrame = -1;
     private Phase phase = Phase.FIND_START;
     private Update latest;
 
@@ -131,9 +133,17 @@ final class PoseRepCounter {
     }
 
     PoseRepCounter(String exerciseId, int initialCount) {
+        this(exerciseId, initialCount, 0);
+    }
+
+    PoseRepCounter(String exerciseId, int initialCount, int plankRemainderMillis) {
         exercise = exerciseFor(exerciseId);
         if (exercise == null) throw new IllegalArgumentException("Unsupported exercise");
         count = Math.max(0, Math.min(MAX_COUNT, initialCount));
+        if (exercise == Exercise.PLANK) {
+            plankMillis = Math.min(MAX_COUNT * 1000L, count * 1000L
+                    + Math.max(0, Math.min(999, plankRemainderMillis)));
+        }
         latest = new Update(count, false, false, false);
     }
 
@@ -146,8 +156,12 @@ final class PoseRepCounter {
         if ("kneePushup".equals(id)) return Exercise.KNEE_PUSHUP;
         if ("squat".equals(id)) return Exercise.SQUAT;
         if ("crunch".equals(id)) return Exercise.CRUNCH;
+        if ("plank".equals(id)) return Exercise.PLANK;
         return null;
     }
+
+    boolean measuresTime() { return exercise == Exercise.PLANK; }
+    int plankRemainderMillis() { return (int) (plankMillis % 1000); }
 
     /** For an interruption such as pausing or switching cameras. Completed reps remain. */
     void resetTracking() {
@@ -162,6 +176,7 @@ final class PoseRepCounter {
         lastAtStart = -1;
         candidateSince = -1;
         crunchRestLift = Double.NaN;
+        plankLastFrame = -1;
         phase = Phase.FIND_START;
     }
 
@@ -197,11 +212,21 @@ final class PoseRepCounter {
         if (trackedSide == -1 || position == Position.UNSUITABLE) {
             if (lastPosition >= 0 && elapsedMillis - lastPosition > TRACKING_GAP_MS) clearCycle();
             candidateSince = -1;
+            plankLastFrame = -1;
             latest = new Update(count, tracking, false, false);
             return latest;
         }
 
         lastPosition = elapsedMillis;
+        if (exercise == Exercise.PLANK) {
+            if (allowCounting && plankLastFrame >= 0 && elapsedMillis - plankLastFrame <= CAMERA_FRAME_GAP_MS) {
+                plankMillis = Math.min(MAX_COUNT * 1000L, plankMillis + elapsedMillis - plankLastFrame);
+                count = (int) (plankMillis / 1000);
+            }
+            plankLastFrame = allowCounting ? elapsedMillis : -1;
+            latest = new Update(count, true, true, true);
+            return latest;
+        }
         advance(position, elapsedMillis, trackedSide == 0 ? left : right, allowCounting);
         latest = new Update(count, true, phase != Phase.FIND_START,
                 phase == Phase.FIND_TURN && position == Position.START);
@@ -257,10 +282,19 @@ final class PoseRepCounter {
         if (side == null) return 0;
         float confidence = Math.min(Math.min(confidenceOf(side.shoulder), confidenceOf(side.hip)),
                 Math.min(confidenceOf(side.knee), confidenceOf(side.ankle)));
-        if (exercise == Exercise.PUSHUP || exercise == Exercise.KNEE_PUSHUP) {
+        if (exercise == Exercise.PUSHUP || exercise == Exercise.KNEE_PUSHUP || exercise == Exercise.PLANK) {
             confidence = Math.min(confidence, Math.min(confidenceOf(side.elbow), confidenceOf(side.wrist)));
         }
         return confidence;
+    }
+
+    Side stillnessSide(Side left, Side right) {
+        Side current = trackedSide == 0 ? left : right;
+        if (sideConfidence(current) >= MIN_CONFIDENCE) return current;
+        float leftConfidence = sideConfidence(left);
+        float rightConfidence = sideConfidence(right);
+        if (Math.max(leftConfidence, rightConfidence) < MIN_CONFIDENCE) return null;
+        return leftConfidence >= rightConfidence ? left : right;
     }
 
     private static float confidenceOf(Point point) {
@@ -281,8 +315,22 @@ final class PoseRepCounter {
             case KNEE_PUSHUP: return kneePushup(side, torso, knee, hip);
             case SQUAT: return squat(side, torso, thigh, shin, knee, hip);
             case CRUNCH: return crunch(side, torso, thigh, knee);
+            case PLANK: return plank(side, torso, knee);
             default: throw new AssertionError(exercise);
         }
+    }
+
+    private static Position plank(Side s, double torso, double knee) {
+        double span = Math.abs(s.ankle.x - s.shoulder.x);
+        double elbow = angle(s.shoulder, s.elbow, s.wrist);
+        if (span < torso * 1.45 || Math.abs(s.ankle.y - s.shoulder.y) > span * 0.40
+                || angle(s.shoulder, s.hip, s.ankle) < 150 || knee < 148
+                || s.elbow.y - s.shoulder.y < torso * 0.16 || Math.abs(s.elbow.x - s.shoulder.x) > torso * 0.52
+                || Math.abs(s.wrist.x - s.elbow.x) < torso * 0.13 || elbow < 48 || elbow > 125
+                || Math.abs(s.wrist.y - s.elbow.y) > torso * 0.30) {
+            return Position.UNSUITABLE;
+        }
+        return Position.START;
     }
 
     private static Position pushup(Side s, double torso, double knee) {

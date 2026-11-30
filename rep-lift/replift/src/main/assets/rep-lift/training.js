@@ -49,6 +49,30 @@
     plank: exercise("plank", "プランク", "体幹", "body", "sec", 15,
       "前腕とつま先で体を支えます。",
       ["肘を肩の下に置く。", "呼吸を続け、腰を反らさず姿勢を保つ。"]),
+    calfRaise: exercise("calfRaise", "カーフレイズ", "ふくらはぎ", "body", "reps", 12,
+      "足首をゆっくり伸ばして、かかとを上げ下ろしします。",
+      ["必要なら壁に手を添えて、体を安定させる。", "足の親指の付け根を床から離さず、反動をつけない。"]),
+    hamstringWalkout: exercise("hamstringWalkout", "ハムストリング・ウォークアウト", "もも裏・お尻", "body", "reps", 5,
+      "ヒップリフトの姿勢から、かかとを小さく歩かせます。往復を1回と数えます。",
+      ["お尻を少し浮かせ、かかとを一歩ずつ遠ざける。", "腰を反らせず、かかとを元の位置に戻す。"]),
+    benchPushup: exercise("benchPushup", "ベンチ腕立て伏せ", "胸・腕", "body", "reps", 7,
+      "動かないベンチに手を置き、上体を支えて押します。",
+      ["平らな床に固定されたベンチを使う。", "肩から脚までを一直線にして、胸をベンチに近づける。"]),
+    benchPress: exercise("benchPress", "ダンベルベンチプレス", "胸・腕", "dumbbell", "reps", 8,
+      "ベンチに仰向けになり、ダンベルを胸の上に押し上げます。片手分の重さを記録します。",
+      ["肩甲骨をベンチにつけ、足裏を床につける。", "手首を反らしすぎず、左右の重りを同じ速さで動かす。"], true),
+    lateralRaise: exercise("lateralRaise", "ダンベルサイドレイズ", "肩", "dumbbell", "reps", 10,
+      "腕を横に広げて肩を使います。片手分の重さを記録します。",
+      ["軽く肘を曲げたまま、肩の高さを目安に上げる。", "肩をすくめず、重りをゆっくり戻す。"], true),
+    dumbbellCurl: exercise("dumbbellCurl", "ダンベルカール", "腕", "dumbbell", "reps", 10,
+      "肘を曲げ、ダンベルを持ち上げます。片手分の重さを記録します。",
+      ["肘を体の脇に置く。", "体を反らさず、下ろす動きもコントロールする。"], true),
+    closePushup: exercise("closePushup", "ナロー腕立て伏せ", "腕・胸", "body", "reps", 5,
+      "手幅を肩幅より少し狭め、腕の裏側を使います。",
+      ["手の上に肩を乗せ、肘を斜め後ろへ曲げる。", "難しい場合は膝を床につき、無理のない深さで行う。"]),
+    reverseSnowAngel: exercise("reverseSnowAngel", "リバーススノーエンジェル", "背中・肩", "body", "reps", 8,
+      "うつ伏せで腕を腰の方から頭の方へ伸ばし、肩甲骨を動かします。",
+      ["首を伸ばし、視線は床へ向ける。", "腰を反らせず、腕を無理のない範囲でゆっくり動かす。"]),
     dumbbellSquat: exercise("dumbbellSquat", "ゴブレットスクワット", "脚・お尻", "dumbbell", "reps", 8,
       "ダンベルを胸の前に抱えてしゃがみます。ダンベル1個分の重さを記録します。",
       ["ダンベルを体の近くに保つ。", "足裏全体を床につけたまま、ゆっくりしゃがむ。"], true),
@@ -104,8 +128,8 @@
 
   function available(values) {
     const { equipment } = profile(values);
-    return Object.values(catalog).filter(item => item.equipment === "body" || item.equipment === equipment ||
-      (equipment === "gym" && item.equipment === "dumbbell"));
+    return Object.values(catalog).filter(item => !["benchPushup", "benchPress"].includes(item.id) &&
+      (item.equipment === "body" || item.equipment === equipment || (equipment === "gym" && item.equipment === "dumbbell")));
   }
 
   function alternatives(id, equipment) {

@@ -28,6 +28,7 @@ final class WakeGuardLink {
     private static final String ENABLED = "enabled";
     private static final String PENDING_RESTORE = "pending_restore";
     private static final String PENDING_TODAY = "pending_today";
+    private static final String QUEUED_DAYS = "queued_training_days";
     private static final int RESTORE_BATCH = 512;
     private static final int MAX_DATE_JSON_LENGTH = 2_000_000;
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
@@ -76,6 +77,36 @@ final class WakeGuardLink {
             if (prior != null && !day.equals(prior)) queueDate(prior);
             prefs.edit().putString(PENDING_TODAY, day).apply();
             publish();
+        });
+    }
+
+    void enqueueActivityDay(String day, Consumer<Boolean> callback) {
+        WORKER.execute(() -> {
+            try {
+                LocalDate parsed = LocalDate.parse(day);
+                if (!day.equals(parsed.toString()) || parsed.isAfter(LocalDate.now())) {
+                    callback.accept(false);
+                    return;
+                }
+            } catch (DateTimeParseException invalid) {
+                callback.accept(false);
+                return;
+            }
+            // A later opt-in restores the current saved history.
+            if (!isEnabled()) {
+                callback.accept(true);
+                return;
+            }
+            TreeSet<String> queued = new TreeSet<>(prefs.getStringSet(QUEUED_DAYS, Collections.emptySet()));
+            if (!queued.add(day)) {
+                callback.accept(true);
+                return;
+            }
+            TreeSet<String> pending = pendingDates();
+            pending.add(day);
+            boolean saved = prefs.edit().putStringSet(PENDING_RESTORE, pending).putStringSet(QUEUED_DAYS, queued).commit();
+            callback.accept(saved);
+            if (saved) publish();
         });
     }
 

@@ -1,0 +1,144 @@
+.run-stage {
+  padding-block: 18px;
+  background: var(--panel);
+  text-align: start;
+}
+
+.run-stage > * + *,
+.run-stage > .run-options {
+  margin-top: 14px;
+}
+
+.run-stage :is(.action-row, .segmented) {
+  justify-content: flex-start;
+}
+
+.run-stage .run-modes > .button,
+.run-actions > .button.primary {
+  flex: 1;
+}
+
+.run-stage .segmented > button {
+  min-height: 44px;
+}
+
+.run-stage .metric:first-child {
+  min-height: 0;
+  border-color: var(--border);
+  background: transparent;
+}
+
+.run-stage .run-status {
+  min-height: 0;
+  color: var(--muted);
+}
+
+.run-stage .session-progress,
+.run-stage .session-progress::-webkit-progress-bar {
+  background: var(--panel-raised);
+}
+
+.run-plan-note,
+.run-step-time > span {
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+.run-interval {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 .75rem;
+  align-items: baseline;
+  padding-block: .75rem;
+  border-block: 1px solid var(--border);
+}
+
+#run-interval-now {
+  font-weight: 780;
+}
+
+#run-interval-time {
+  font-size: clamp(1.5rem, 8vw, 2.45rem);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+#run-interval-next {
+  grid-column: 1 / -1;
+  color: var(--muted);
+}
+
+.run-step-list {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+}
+
+.run-interval-editor {
+  container-type: inline-size;
+}
+
+.run-step {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, .95fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.run-step-number {
+  min-width: 1.25em;
+  color: var(--muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-step > .button {
+  min-height: 44px;
+  padding-inline: 6px;
+}
+
+.run-step > select {
+  padding-inline-end: 22px;
+  background-position: right 4px center;
+}
+
+.run-step-time,
+.run-rounds,
+.run-step-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.run-step-time > input,
+.run-rounds > input {
+  flex: 1 1 0;
+  padding-inline: 6px;
+}
+
+.run-step-actions {
+  margin-top: 5px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.run-rounds > input {
+  max-width: 4.5rem;
+}
+
+.field .run-interval-error {
+  color: var(--danger);
+}
+
+@container (max-width: 14rem) {
+  .run-step {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
+    padding-block: 4px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .run-step > .button {
+    grid-column: 2 / -1;
+    justify-self: end;
+  }
+}

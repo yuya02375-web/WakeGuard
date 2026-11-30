@@ -8,7 +8,7 @@ const nativeApp = globalThis.RepLiftNative;
 const $ = (selector) => document.querySelector(selector);
 const root = $("#content");
 const dialog = $("#modal");
-const storageKey = "rep-lift-data-v1";
+const store = globalThis.RepLiftStorage;
 const iconPaths = {
   today: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.4"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.4"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.4"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.4"/>',
   train: '<path d="M6 7v10M3 9v6m15-8v10m3-8v6M6 12h12"/>',
@@ -51,14 +51,12 @@ const nav = [
   { id: "today", label: "今日", icon: "today" },
   { id: "train", label: "筋トレ", icon: "train" },
   { id: "run", label: "ラン", icon: "run" },
-  { id: "history", label: "記録", icon: "history" },
-  { id: "settings", label: "設定", icon: "settings" },
+  { id: "history", label: "進捗", icon: "history" },
 ];
 const equipmentNames = { body: "器具なし", dumbbell: "ダンベル", gym: "ジム" };
 const levelNames = { beginner: "初心者", regular: "経験あり", advanced: "上級者" };
-const goalNames = { habit: "習慣をつくる", strength: "筋力をつける", endurance: "持久力を上げる" };
 const readinessNames = { light: "軽め", normal: "いつも通り", strong: "調子がいい" };
-const timeNames = { 5: "5分", 10: "10分", 20: "20分", 30: "30分", 45: "45分" };
+const effortNames = { easy: "余裕あり", normal: "ちょうどいい", hard: "きつい" };
 
 function readDraft(draft, profile) {
   if (!draft || !Array.isArray(draft.items) || !draft.items.length || !draft.items.every((item) => item && Object.hasOwn(T.catalog, item.id)) ||
@@ -71,22 +69,31 @@ function readDraft(draft, profile) {
   };
 }
 
-function readData() {
-  const defaults = { profile: { ...T.defaults }, configured: false, workouts: [], runs: [], draft: null, today: null,
-    program: null, routines: [], cameraSounds: null };
-  try {
-    const saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
-    if (!saved || !Array.isArray(saved.workouts) || !Array.isArray(saved.runs)) return defaults;
-    const profile = T.profile(saved.profile);
-    return { ...defaults, ...saved, profile, draft: readDraft(saved.draft, profile),
-      program: C.readProgram(saved.program), routines: C.readRoutines(saved.routines) ?? [],
-      cameraSounds: typeof saved.cameraSounds === "boolean" ? saved.cameraSounds : null };
-  } catch {
-    return defaults;
-  }
+function readStoredProgram(value) {
+  const program = C.readProgram(value);
+  if (!program || program.primaryGoal) return program;
+  const preferences = C.readCoachProfile({ weekdays: program.weekdays }, program);
+  return C.readProgram({ ...program, ...preferences }) ?? program;
 }
 
-let data = readData();
+function readData(saved) {
+  if (saved && (!Array.isArray(saved.workouts) || !Array.isArray(saved.runs))) throw new Error("invalid training history");
+  const profile = T.profile(saved?.profile);
+  return {
+    profile, coachProfile: saved?.coachProfile ?? null, configured: Boolean(saved?.configured),
+    workouts: saved?.workouts ?? [], runs: saved?.runs ?? [], draft: readDraft(saved?.draft, profile),
+    today: saved?.today ?? null, weeklyGoal: saved?.weeklyGoal ?? null, program: readStoredProgram(saved?.program),
+    routines: C.readRoutines(saved?.routines) ?? [], adjustments: saved?.adjustments ?? null,
+    cameraSounds: typeof saved?.cameraSounds === "boolean" ? saved.cameraSounds : null,
+    cameraHandsFree: Boolean(saved?.cameraHandsFree), pendingSharedDays: saved?.pendingSharedDays ?? [],
+  };
+}
+
+let data = readData(null);
+let committedData = data;
+let database = null;
+let writes = Promise.resolve(true);
+let saveGeneration = 0;
 let lastSetCommit = -Infinity;
 let historyFilter = "all";
 let historyTab = "activity";
@@ -101,6 +108,10 @@ let result = null;
 let runState;
 let gpsMode = true;
 let selectedRunGoal = null;
+let selectedRunDistance = null;
+let runPractice = "free";
+let customIntervals = { ...R.walkRunPlan, rounds: 4 };
+let runSaving = false;
 let sessionTick = 0;
 let activeMilliseconds = 0;
 const tracker = new R({ onChange: (value) => {
@@ -117,22 +128,41 @@ const tracker = new R({ onChange: (value) => {
   }
 } });
 runState = tracker.snapshot();
-globalThis.repLiftActivityDays = () => [...new Set([...data.workouts, ...data.runs]
+globalThis.repLiftActivityDays = () => [...new Set([...committedData.workouts, ...committedData.runs]
   .map(T.activityDay).filter(Boolean))].sort();
 
-function saveData(next = data) {
-  try {
-    localStorage.setItem(storageKey, JSON.stringify(next));
-    data = next;
-    return true;
-  } catch {
-    notify("この端末に保存できません。空き容量を確認してください。");
-    return false;
-  }
+function saveData(next) {
+  if (!database) return Promise.resolve(false);
+  const generation = saveGeneration;
+  data = next;
+  writes = writes.then(async () => {
+    if (generation !== saveGeneration) return false;
+    try {
+      await store.write(database, next, committedData);
+      committedData = next;
+      return true;
+    } catch (error) {
+      console.error("REP LIFT storage", error);
+      saveGeneration += 1;
+      data = committedData;
+      activeMilliseconds = 0;
+      if (view === "session" && !data.draft) view = "train";
+      paint();
+      notify("端末への保存に失敗しました。空き容量を確認して、もう一度お試しください。");
+      return false;
+    }
+  });
+  return writes;
 }
 
 function notify(message) {
-  const toast = $(".toast");
+  let toast = dialog.open ? dialog.querySelector(".dialog-message") : $(".toast");
+  if (!toast && dialog.open) {
+    toast = document.createElement("div");
+    toast.className = "dialog-message";
+    toast.setAttribute("role", "status");
+    dialog.querySelector(".modal-head").after(toast);
+  }
   toast.textContent = message;
   toast.hidden = false;
   clearTimeout(toastTimer);
@@ -160,7 +190,8 @@ const todayOptions = () => data.today?.day === localDay(Date.now()) ? data.today
 const dayProfile = () => T.profile({ ...data.profile, equipment: todayOptions().equipment ?? data.profile.equipment,
   minutes: todayOptions().minutes ?? data.profile.minutes });
 const todayReadiness = () => Object.hasOwn(readinessNames, todayOptions().readiness) ? todayOptions().readiness : "normal";
-const todayPlan = () => T.plan(dayProfile(), todayReadiness(), data.workouts);
+const coachProfile = () => C.readCoachProfile(data.coachProfile, data.profile);
+const todayPlan = () => C.buildToday(coachProfile(), { ...todayOptions(), readiness: todayReadiness() }, data.workouts);
 const currentProgram = () => data.program ?? null;
 const currentRoutines = () => data.routines ?? [];
 const todayProgramSlot = () => C.slotForToday(currentProgram(), data.workouts, T.localDate());
@@ -170,42 +201,58 @@ const displayedPlan = () => {
 };
 const activityLabel = (entry) => T.activityDay(entry) ? formatDate(`${T.activityDay(entry)}T12:00:00`) : "日付不明";
 
-function updateToday(fields) {
-  if (!saveData({ ...data, today: { ...todayOptions(), ...fields, day: localDay(Date.now()) } })) return;
+async function updateToday(fields) {
+  if (!await saveData({ ...data, today: { ...todayOptions(), ...fields, day: localDay(Date.now()) } })) return;
   closeDialog();
   paint();
 }
 
-function shareDay(day) {
-  if (!day) return;
-  if (day === localDay(Date.now())) nativeApp?.recordActivity(day);
-  else nativeApp?.restoreActivityDays(JSON.stringify([day]));
+function addSharedDay(next, day) {
+  if (!day || !nativeApp || [...data.workouts, ...data.runs].some(entry => T.activityDay(entry) === day) ||
+      next.pendingSharedDays.includes(day)) return next;
+  return { ...next, pendingSharedDays: [...next.pendingSharedDays, day] };
 }
 
+const sharingDays = new Set();
+function flushSharedDays() {
+  for (const day of committedData.pendingSharedDays) {
+    if (sharingDays.has(day)) continue;
+    sharingDays.add(day);
+    if (nativeApp?.enqueueActivityDay) nativeApp.enqueueActivityDay(day);
+    else if (nativeApp) {
+      if (day === localDay(Date.now())) nativeApp.recordActivity(day);
+      else nativeApp.restoreActivityDays(JSON.stringify([day]));
+      globalThis.__repliftActivityDayQueued(day, true);
+    }
+  }
+}
+
+globalThis.__repliftActivityDayQueued = async (day, accepted) => {
+  if (accepted && data.pendingSharedDays.includes(day)) await saveData({ ...data, pendingSharedDays: data.pendingSharedDays.filter(value => value !== day) });
+  sharingDays.delete(day);
+};
+
 function shell() {
-  const activeId = view === "session" ? "train" : view === "result" ? "history" : view;
+  const immersive = ["session", "plan-setup", "plan-preview", "focus"].includes(view);
+  document.body.dataset.screen = view;
+  $(".topbar").hidden = immersive;
+  $(".bottom-nav").hidden = immersive;
+  const activeId = view === "result" ? "history" : view;
   const links = nav.map(({ id, label, icon: glyph }) =>
     `<a class="nav-item ${id === activeId ? "active" : ""}" href="#${id}" ${id === activeId ? 'aria-current="page"' : ""}>${icon(glyph)}<span>${label}</span></a>`).join("");
   $(".side-nav").innerHTML = links;
   $(".bottom-nav").innerHTML = links;
-  $(".sidebar-foot").innerHTML = `<span class="sidebar-foot-icon">${icon("shield")}</span><span><strong>ずっと無料</strong><small>記録はこの端末に保存</small></span>`;
-  $(".topbar-date").innerHTML = `<a class="mobile-brand brand-lockup" href="#today" aria-label="IGNIDO REP LIFT ホーム"><span class="brand-mark" aria-hidden="true"><img src="icon-192.png" alt="" width="34" height="34"></span><span class="brand-copy"><strong class="brand-name">IGNIDO</strong><small class="brand-product">REP LIFT</small></span></a><span class="date-label">${icon("calendar")}${formatDate(Date.now())}</span>`;
-  $(".topbar-actions").innerHTML = `<button class="icon-button profile-button" type="button" data-action="profile" aria-label="トレーニング設定">${icon("settings")}</button>`;
+  $(".topbar-date").innerHTML = `<a class="mobile-brand brand-lockup" href="#today" aria-label="IGNIDO REP LIFT ホーム"><span class="brand-mark" aria-hidden="true"><img src="icon-192.png" alt="" width="34" height="34"></span><span class="brand-copy"><strong class="brand-product">REP LIFT</strong><small class="brand-name">IGNIDO</small></span></a>`;
+  $(".topbar-actions").innerHTML = `<a class="icon-button profile-button" href="#settings" aria-label="設定">${icon("settings")}</a>`;
 }
 
 function weeklyCard() {
   const week = T.week(data.workouts, data.runs);
-  let target = T.weeklyTarget(data.profile, data.workouts, data.runs);
-  if (!data.profile.manualDays) {
-    const monday = week.sessions[0].date;
-    const saved = data.weeklyGoal;
-    if (saved?.monday === monday && [2, 3, 4].includes(saved.target)) target = saved.target;
-    else saveData({ ...data, weeklyGoal: { monday, target } });
-  }
+  const target = currentProgram()?.weekdays.length || T.weeklyTarget(data.profile, data.workouts, data.runs);
   const days = ["月", "火", "水", "木", "金", "土", "日"];
   const today = localDay(Date.now());
   return `<section class="week-card card">
-    ${section("今週の運動目標", data.profile.manualDays ? "設定した日数" : "これまでの運動ペースから自動設定", `<span class="section-icon">${icon("trophy")}</span>`)}
+    ${section("今週の運動目標", currentProgram() || data.profile.manualDays ? "設定した日数" : "これまでの運動ペースから自動設定")}
     <div class="week-core"><div class="week-ring" style="--progress:${Math.min(100, 100 * week.count / target)}%"><span><strong>${week.count}</strong><small> / ${target}日</small></span></div>
     <p>${week.count >= target ? "今週の目標を達成" : `あと <strong>${target - week.count}日</strong> で達成`}<small>${week.minutes}分の運動${week.distance > 0 ? ` · ${number(week.distance, 2)} km` : ""}</small></p></div>
     <div class="week-days" aria-label="今週の運動日">${week.sessions.map((day, index) =>
@@ -214,89 +261,77 @@ function weeklyCard() {
 }
 
 function workoutList(items) {
-  return items.map((item, index) => {
+  return items.map((item) => {
     const ex = T.catalog[item.id];
     return `<button type="button" class="exercise-row" data-action="detail" data-id="${ex.id}">
-      <span class="exercise-index">${String(index + 1).padStart(2, "0")}</span><span class="exercise-name"><strong>${ex.name}</strong><small>${ex.group} · ${equipmentNames[ex.equipment]}</small></span>
+    <span class="exercise-name"><strong>${ex.name}</strong><small>${ex.group} · ${C.equipmentLabel(ex.id)}</small></span>
       <span class="exercise-target">${item.target}${unit(ex)} × ${item.sets}${item.weight > 0 ? `<small>${number(item.weight)} kg</small>` : ""}</span>
     </button>`;
   }).join("");
 }
 
 function todayView() {
-  const plan = displayedPlan();
   const draft = activeDraft();
-  const start = draft
-    ? button("筋トレを再開", "resume-session", { kind: "primary", glyph: "play" })
-    : button(plan.slotId ? "今日の予定を始める" : "筋トレを始める", "start-plan", { kind: "primary", glyph: "play" });
-  const minutes = Math.ceil(plan.estimatedSeconds / 60);
-  const quickMode = plan.timeBudgetMinutes === 5;
-  const cameraAvailable = nativeApp?.supportsCameraRepCount?.("pushup");
-  return `${titleBlock("今日のトレーニング", "")}
+  const slot = todayProgramSlot();
+  const plan = slot ? displayedPlan() : null;
+  const first = plan?.items[0];
+  const start = draft ? button("再開", "resume-session", { kind: "primary", glyph: "play" })
+    : first ? button("今日のメニューを開始", "start-plan", { kind: "primary", glyph: "play" })
+    : button("部位を選んで始める", "focus-setup", { kind: "primary", glyph: "play" });
+  return `${titleBlock("今日", formatDate(Date.now()))}
     <div class="dashboard-grid">
-      <article class="hero coach-hero">
-        <div class="hero-content">
-        <h2>${draft ? escape(draft.title) : escape(plan.title)}</h2>
-        <p>${draft ? `${loggedSets(draft)}セット記録済み。続きから開けます。` : escape(plan.reason)}</p>
-        ${draft ? "" : `<div class="chips">${chip(quickMode ? "5分メニュー" : `約${minutes}分`, "clock")}${chip(`${plan.items.length}種目`, "layers")}${chip(equipmentNames[plan.equipment], "train")}</div>`}
-        <div class="hero-actions">${start}${linkButton("ランを計測", "run", "run")}</div>
-        ${draft ? "" : `<div class="today-controls">
-          ${button(quickMode ? "通常の時間に戻す" : "5分に短縮", "short-plan", { kind: "ghost", glyph: "clock", extra: `aria-pressed="${quickMode}"` })}
-          ${button("今日の条件を変える", "today-options", { kind: "ghost", glyph: "edit" })}
-          ${data.configured ? "" : button("運動の好みを設定", "profile", { kind: "ghost" })}
-        </div>`}
-        </div>
+      <article class="today-start">
+        <h2>${draft ? escape(draft.title) : first ? escape(plan.title) : "筋トレを始める"}</h2>
+        ${draft ? `<p>${loggedSets(draft)}セット記録済み · ${T.catalog[currentItem(draft).id].name}</p>`
+          : first ? `<p>${plan.items.length}種目 · 約${Math.ceil(plan.estimatedSeconds / 60)}分 <span>最初は${T.catalog[first.id].name}</span></p>` : ""}
+        <div class="action-row">${start}${linkButton("ランを計測", "run", "run")}</div>
+        ${first && !draft ? button("今日の条件", "today-options", { kind: "ghost", glyph: "edit" }) : ""}
       </article>
-      <section class="quick-card card">${section("1種目から記録", cameraAvailable ? "カメラで回数を数えられます。" : "")}
-        <div class="quick-grid quick-actions">
-          ${quick("腕立て伏せ", "上半身", "train", "single", 'data-id="pushup"')}
-          ${quick("スクワット", "下半身", "bolt", "single", 'data-id="squat"')}
-          ${quick("腹筋", "体幹", "layers", "single", 'data-id="crunch"')}
-        </div>
-      </section>
+      ${adjustmentsCard()}
       ${weeklyCard()}
       ${coachCard()}
-      <section class="workout-card card">${section("今日のメニュー", `セット間の休憩 ${compactSeconds(plan.rest)}`)}<div class="exercise-list">${workoutList(plan.items)}</div></section>
+      ${plan?.items.length ? `<section class="workout-card card">${section("今日の種目", `セット間の休憩 ${compactSeconds(plan.rest)}`)}<div class="exercise-list">${workoutList(plan.items)}</div></section>` : ""}
       ${globalThis.RepLiftLink?.card("today") ?? ""}
     </div>`;
 }
 
 function libraryItems() {
   const query = libraryQuery.trim().toLowerCase();
-  const exercises = T.available(dayProfile());
-  const list = exercises.filter((exercise) => [exercise.name, exercise.group, equipmentNames[exercise.equipment]].some((item) => item.toLowerCase().includes(query)));
+  const exercises = C.availableExercises({ ...coachProfile(), regionMode: "prefer" });
+  const list = exercises.filter(exercise => [exercise.name, exercise.group, C.equipmentLabel(exercise.id)].some(item => item.toLowerCase().includes(query)));
   if (!list.length) return empty("search", "見つかりませんでした", "種目名や鍛えたい部位を変えて検索してください。");
-  return list.map((ex) => `<article class="library-item"><span class="tile-icon">${icon(ex.unit === "sec" ? "clock" : "train")}</span><div><h3>${ex.name}</h3><small>${ex.group} · ${equipmentNames[ex.equipment]}</small></div><div class="action-row">${button("やり方", "detail", { kind: "ghost", extra: `data-id="${ex.id}"` })}${button("記録", "single", { extra: `data-id="${ex.id}"` })}</div></article>`).join("");
+  return list.map((ex) => `<article class="library-item"><span class="tile-icon">${icon(ex.unit === "sec" ? "clock" : "train")}</span><div><h3>${ex.name}</h3><small>${ex.group} · ${C.equipmentLabel(ex.id)}</small></div><div class="action-row">${button("やり方", "detail", { kind: "ghost", extra: `data-id="${ex.id}"` })}${button("記録", "single", { extra: `data-id="${ex.id}"` })}</div></article>`).join("");
 }
 
 function trainView() {
-  const plan = displayedPlan();
-  return `${titleBlock("筋トレ", "提案メニューで始めるか、好きな種目だけを記録。", button("今日の条件", "today-options", { glyph: "train" }))}
+  return `${titleBlock("筋トレ", "")}
   <div class="subgrid">
-    <section class="card">${section(plan.title, `約${Math.ceil(plan.estimatedSeconds / 60)}分 · ${readinessNames[plan.readiness]}`)}
-    <div class="action-row train-start">${activeDraft() ? button("セッションを再開", "resume-session", { kind: "primary", glyph: "play" }) : button("このメニューで始める", "start-plan", { kind: "primary", glyph: "play" })}</div>
-    <div class="exercise-list">${workoutList(plan.items)}</div></section>
+    <section class="today-start">${section("今日の筋トレ")}
+    <div class="action-row train-start">${activeDraft() ? button("再開", "resume-session", { kind: "primary", glyph: "play" }) : button("部位を選んで始める", "focus-setup", { kind: "primary", glyph: "play" })}</div>
+    <div class="direct-exercises">${["pushup", "squat", "crunch", "plank"].map(id => button(T.catalog[id].name, "single", { kind: "ghost", extra: `data-id="${id}"` })).join("")}</div></section>
     ${routinesCard()}
-    <section class="card">${section("種目を選ぶ", equipmentNames[dayProfile().equipment])}<label class="field"><span>種目・部位を検索</span><input id="library-search" type="search" value="${escape(libraryQuery)}" placeholder="例：脚、ランジ" autocomplete="off"></label><div class="library-grid" id="library-items">${libraryItems()}</div></section>
+    <section class="card">${section("種目を選ぶ")}<label class="field"><span>種目・部位を検索</span><input id="library-search" type="search" value="${escape(libraryQuery)}" placeholder="例：脚、ランジ" autocomplete="off"></label><div class="library-grid" id="library-items">${libraryItems()}</div></section>
   </div>`;
 }
 
 function beginSession(plan, single = false) {
+  if (!plan?.items.length) return false;
   if (activeDraft()) return openDialog("進行中のトレーニング", `<p>進行中のセットを続けるか、新しいセッションに切り替えられます。</p>
     <div class="dialog-actions">${button("続ける", "resume-session", { kind: "primary" })}${button("新しく始める", "replace-session")}</div>`, () => startSession(plan, single));
-  startSession(plan, single);
+  return startSession(plan, single);
 }
 
-function startSession(plan, single) {
+async function startSession(plan, single) {
   const started = Date.now();
   const draft = {
-    id: newId(), title: plan.title, items: plan.items.map(item => ({ ...item })), rest: plan.rest, readiness: plan.readiness, equipment: plan.equipment, single,
+    id: newId(), title: plan.title, items: plan.items.map(item => ({ ...item })), rest: plan.rest, readiness: plan.readiness, equipment: plan.equipment,
+    devices: plan.devices, regions: plan.regions, regionMode: plan.regionMode, single,
     ...C.reference(plan),
     ...(plan.programId || plan.routineId ? { plannedSetCount: plan.items.reduce((total, item) => total + item.sets, 0) } : {}),
     started, activityDay: localDay(started), index: 0, sets: [], count: 0, weight: plan.items[0]?.weight || 0,
     elapsedStart: null, restUntil: null, reviewing: false, activeMilliseconds: 0,
   };
-  if (!saveData({ ...data, draft })) return;
+  if (!await saveData({ ...data, draft })) return;
   activeMilliseconds = 0;
   lastSetCommit = -Infinity;
   sessionTick = 0;
@@ -322,22 +357,48 @@ const loggedSets = (draft) => draft.sets.reduce((sum, group) => sum + (group?.le
 const setCommitKey = (draft) => `${draft.id}:${draft.index}:${currentGroup(draft).length}`;
 const cameraSetKey = (draft) => `${currentItem(draft).id}:${setCommitKey(draft)}`;
 
-function updateDraft(fields, render = true, addedMilliseconds = 0) {
+function cameraWorkoutSets(draft) {
+  const sets = [];
+  for (let group = draft.index; group < draft.items.length; group += 1) {
+    const item = draft.items[group];
+    if (!nativeApp?.supportsCameraRepCount?.(item.id)) break;
+    const first = draft.sets[group]?.length ?? 0;
+    const remaining = Math.max(group === draft.index ? 1 : 0, item.sets - first);
+    for (let index = first; index < first + remaining && sets.length < 120; index += 1) {
+      sets.push({ setKey: `${item.id}:${draft.id}:${group}:${index}`, exercise: item.id, target: item.target, restSeconds: draft.rest, group });
+    }
+    if (draft.single || sets.length === 120) break;
+  }
+  return sets;
+}
+
+async function updateDraft(fields, render = true, addedMilliseconds = 0) {
   const draft = activeDraft();
-  if (!draft || !saveData({ ...data, draft: { ...draft, ...fields,
-    activeMilliseconds: (draft.activeMilliseconds ?? 0) + activeMilliseconds + addedMilliseconds,
-  } })) return false;
+  if (!draft) return false;
+  const elapsed = (draft.activeMilliseconds ?? 0) + activeMilliseconds + addedMilliseconds;
   activeMilliseconds = 0;
-  if (render) paint();
+  if (!await saveData({ ...data, draft: { ...draft, ...fields, activeMilliseconds: elapsed } })) return false;
+  if (render && view === "session" && activeDraft()?.id === draft.id) paint();
   return true;
 }
 
+let cameraResultQueue = Promise.resolve();
 function receiveCameraRepResult() {
+  cameraResultQueue = cameraResultQueue.then(applyCameraRepResult, applyCameraRepResult);
+  return cameraResultQueue;
+}
+
+async function applyCameraRepResult() {
+  if (!database) return;
   const value = nativeApp?.getCameraRepResult?.();
   if (!value) return;
-  const { id, setKey, count, activeMilliseconds: cameraTime } = JSON.parse(value);
+  const { id, setKey, count, sets, activeMilliseconds: cameraTime } = JSON.parse(value);
   if (typeof id !== "string" || !id) return;
   const draft = activeDraft();
+  if (Array.isArray(sets)) {
+    await applyCameraWorkoutResult(draft, id, sets, cameraTime);
+    return;
+  }
   const validSet = draft && !draft.reviewing && cameraSetKey(draft) === setKey
     && Number.isSafeInteger(count) && count >= 1 && count <= 9999;
   if (!validSet || draft.lastCameraResultId === id) {
@@ -345,9 +406,51 @@ function receiveCameraRepResult() {
     return;
   }
   const duration = Number.isSafeInteger(cameraTime) && cameraTime > 0 ? cameraTime : 0;
-  if (!updateDraft({ count, countEdited: true, lastCameraResultId: id }, view === "session", duration)) return;
+  if (!await updateDraft({ count, countEdited: true, lastCameraResultId: id }, view === "session", duration)) return;
   nativeApp?.acknowledgeCameraRepResult?.(id);
   if (view === "session") notify(`カメラで数えた${count}回を入力しました。`);
+}
+
+async function applyCameraWorkoutResult(draft, id, measured, time) {
+  const queue = draft && !draft.reviewing && draft.lastCameraResultId !== id ? cameraWorkoutSets(draft) : [];
+  const isValid = measured.length > 0 && measured.length <= queue.length && measured.every((set, index) =>
+    set?.setKey === queue[index].setKey && Number.isSafeInteger(set.count) && set.count >= 1 && set.count <= 9999);
+  if (isValid) {
+    const sets = [...draft.sets];
+    for (let index = 0; index < measured.length; index += 1) {
+      const { exercise, group } = queue[index];
+      const item = draft.items[group];
+      const key = T.catalog[exercise].unit === "sec" ? "seconds" : "reps";
+      const set = { [key]: measured[index].count, weight: T.catalog[exercise].load ? (group === draft.index ? draft.weight : item.weight) : 0 };
+      if (index === 0 && Object.hasOwn(effortNames, draft.setEffort)) set.effort = draft.setEffort;
+      sets[group] = [...(sets[group] ?? []), set];
+    }
+    const last = queue[measured.length - 1];
+    const nextGroup = !draft.single && sets[last.group].length >= draft.items[last.group].sets ? last.group + 1 : last.group;
+    const done = nextGroup >= draft.items.length || draft.single;
+    const index = done ? last.group : nextGroup;
+    const duration = Number.isSafeInteger(time) && time > 0 ? time : 0;
+    if (!await updateDraft({ sets, index, count: 0, countEdited: false, setEffort: null, elapsedStart: null, restUntil: null,
+      reviewing: done, weight: index === draft.index ? draft.weight : draft.items[index].weight ?? 0, lastCameraResultId: id },
+    view === "session", duration)) return;
+    if (view === "session") notify(`カメラの${measured.length}セットを途中記録に反映しました。`);
+  }
+  nativeApp?.acknowledgeCameraRepResult?.(id);
+}
+
+async function openCameraSession(batch) {
+  if (view !== "session") return;
+  await receiveCameraRepResult();
+  const draft = activeDraft();
+  if (view !== "session" || !draft || draft.reviewing || (draft.restUntil ?? 0) > Date.now()) return;
+  const { id, target } = currentItem(draft);
+  if ((batch || id === "plank") && nativeApp?.openCameraWorkout) {
+    const sets = cameraWorkoutSets(draft);
+    if (sets.length) nativeApp.openCameraWorkout(JSON.stringify({ sets: sets.map(({ group, ...set }) => set),
+      sounds: data.cameraSounds === true, handsFree: data.cameraHandsFree }));
+  } else {
+    nativeApp?.openCameraRepCount?.(id, cameraSetKey(draft), target, data.cameraSounds === true);
+  }
 }
 globalThis.__repliftCameraRepResult = receiveCameraRepResult;
 
@@ -359,14 +462,16 @@ function sessionView() {
   const ex = T.catalog[item.id];
   const activeSets = currentGroup(draft);
   const logged = loggedSets(draft);
-  const attempts = Math.max(plannedSets(draft), logged + 1);
   const resting = Boolean(draft.restUntil && draft.restUntil > Date.now());
   const actual = counterValue(draft);
-  return `${titleBlock(escape(draft.title), `種目 ${draft.index + 1} / ${draft.items.length} · ${logged} セット記録済み`, button("終了・保存", "review", { glyph: "check" }))}
+  const next = activeSets.length + 1 < item.sets ? `同じ種目のセット ${activeSets.length + 2}` : T.catalog[draft.items[draft.index + 1]?.id]?.name;
+  return `<div class="work-screen-head">${button("筋トレに戻る", "leave-session", { kind: "ghost" })}
+    ${button("終了・保存", "review", { glyph: "check" })}</div>
     <div class="subgrid session-grid">
       <section class="card session-stage">
+        <div class="session-context"><span>${escape(draft.title)}</span><span>${logged} / ${plannedSets(draft)} セット</span></div>
         ${section(ex.name, `セット ${activeSets.length + 1} · ${ex.group}`)}
-        <progress class="session-progress" aria-label="セットの進捗" value="${logged}" max="${attempts}"></progress>
+        <p class="session-next">次 <strong>${next ? escape(next) : "記録の確認"}</strong></p>
         <div class="set-reference"><div><span>目安</span><strong>${number(item.target)}${unit(ex)}</strong></div>
           <div><span>前回${ex.load ? "・同重量" : ""}</span><strong id="set-previous">—</strong></div>
           <div><span>自己ベスト</span><strong id="set-best">—</strong></div>
@@ -377,16 +482,21 @@ function sessionView() {
             ${button("＋15秒", "adjust-rest", { extra: 'data-delta="15" aria-label="休憩を15秒長くする"' })}
             ${button("休憩を終了", "skip-rest", { kind: "primary" })}
           </div></div>` : `
-          ${nativeApp?.supportsCameraRepCount?.(ex.id) ? `<div class="camera-actions">${button("カメラで数える", "camera-reps", { glyph: "camera" })}</div>` : ""}
           <div class="set-entry">
             <label class="field count-field"><span>実際の${ex.unit === "sec" ? "秒数" : "回数"}</span><input id="count-input" type="number" inputmode="numeric" min="1" max="9999" step="1" placeholder="${item.target}" value="${actual || (draft.countEdited ? "0" : "")}" ${draft.elapsedStart ? "disabled" : ""}></label>
             ${ex.load ? `<label class="field count-field"><span>使用重量（kg）</span><input id="weight-input" type="number" inputmode="decimal" min="0" max="500" step="0.1" value="${escape(draft.weight)}"></label>` : ""}
           </div>
           ${ex.unit === "sec" ? `<div class="action-row set-timer">${button(draft.elapsedStart ? "タイマーを停止" : "タイマー開始", "set-timer", { glyph: "clock" })}${draft.elapsedStart ? '<output id="rep-count" aria-label="経過秒数">' + actual + '</output>秒' : ""}</div>` : ""}
+          <label class="set-effort"><span>セットのきつさ</span><select id="set-effort" aria-label="セットのきつさ"><option value="">あとで選ぶ</option>${Object.entries(effortNames).map(([id, name]) =>
+            `<option value="${id}" ${draft.setEffort === id ? "selected" : ""}>${name}</option>`).join("")}</select></label>
           <div class="set-commit">
             ${button(actual || draft.countEdited || draft.elapsedStart ? "実績を記録" : `${item.target}${unit(ex)}できた`, "log-set", { kind: "primary", glyph: "check", extra: `data-key="${escape(setCommitKey(draft))}"` })}
             <span id="set-delta" class="chip active" hidden></span>
           </div>
+          ${nativeApp?.supportsCameraRepCount?.(ex.id) ? `<div class="camera-actions">
+            ${button(ex.unit === "sec" ? "カメラで計る" : "カメラで数える", "camera-reps", { glyph: "camera" })}
+            ${nativeApp?.openCameraWorkout && !draft.single && cameraWorkoutSets(draft).length > 1 && ex.unit !== "sec"
+              ? button("カメラで続けて計測", "camera-workout", { glyph: "layers" }) : ""}</div>` : ""}
           ${ex.unit === "reps" ? `<details class="rep-adjustments"><summary>1回ずつ数える</summary><div class="action-row">
           ${button("−1回", "adjust-count", { extra: 'data-delta="-1" aria-label="1回減らす"' })}
           ${button("＋1回", "adjust-count", { extra: 'data-delta="1" aria-label="1回増やす"' })}</div></details>` : ""}`}
@@ -394,7 +504,9 @@ function sessionView() {
           <summary>フォームのポイント</summary><ul class="cue-list">${ex.cues.map((cue) => `<li>${escape(cue)}</li>`).join("")}</ul>
         </details>
         <div class="action-row movement-actions">
-          ${T.alternatives(ex.id, draft.equipment).length ? button("種目を変更", "replace-exercise", { kind: "ghost", glyph: "refresh" }) : ""}
+          ${button("セットを追加", "add-set", { kind: "ghost", glyph: "add" })}
+          ${button("種目を追加", "add-exercise", { kind: "ghost", glyph: "add" })}
+          ${sessionAlternatives(draft).length ? button("種目を変更", "replace-exercise", { kind: "ghost", glyph: "refresh" }) : ""}
           ${button("種目をスキップ", "skip-exercise", { kind: "ghost" })}
         </div>
       </section>
@@ -446,7 +558,7 @@ function validatedSet(ex, value, weight) {
   return { [ex.unit === "sec" ? "seconds" : "reps"]: value, ...(ex.load ? { weight } : {}) };
 }
 
-function logSet({ key }) {
+async function logSet({ key }) {
   const draft = activeDraft();
   if (!draft || draft.reviewing || key !== setCommitKey(draft) || (draft.restUntil ?? 0) > Date.now() ||
       performance.now() - lastSetCommit < 350) return;
@@ -459,13 +571,15 @@ function logSet({ key }) {
   const weight = ex.load ? Number($("#weight-input").value || 0) : 0;
   const set = validatedSet(ex, value, weight);
   if (!set) return;
+  if (Object.hasOwn(effortNames, draft.setEffort)) set.effort = draft.setEffort;
   const sets = [...draft.sets];
   sets[draft.index] = [...currentGroup(draft), set];
   const next = !draft.single && sets[draft.index].length >= item.sets ? draft.index + 1 : draft.index;
   const ended = next >= draft.items.length;
   const index = Math.min(next, draft.items.length - 1);
-  if (updateDraft({
+  if (await updateDraft({
     sets, index, count: 0, countEdited: false, elapsedStart: null,
+    setEffort: null,
     weight: index === draft.index ? weight : draft.items[index].weight || 0,
     reviewing: ended,
     restUntil: ended ? null : Date.now() + draft.rest * 1000,
@@ -476,7 +590,7 @@ function skipExercise() {
   const draft = activeDraft();
   const next = draft.index + 1;
   if (next >= draft.items.length) return updateDraft({ reviewing: true, elapsedStart: null, restUntil: null });
-  updateDraft({ index: next, count: 0, countEdited: false, elapsedStart: null, weight: draft.items[next].weight || 0, restUntil: null });
+  return updateDraft({ index: next, count: 0, countEdited: false, setEffort: null, elapsedStart: null, weight: draft.items[next].weight || 0, restUntil: null });
 }
 
 function undoSet() {
@@ -486,21 +600,32 @@ function undoSet() {
   const sets = [...draft.sets];
   sets[index] = [...sets[index]];
   const last = sets[index].pop();
-  updateDraft({ sets, index, count: last.reps ?? last.seconds, countEdited: true, weight: last.weight ?? 0, reviewing: false, elapsedStart: null, restUntil: null });
+  return updateDraft({ sets, index, count: last.reps ?? last.seconds, countEdited: true, setEffort: last.effort ?? null,
+    weight: last.weight ?? 0, reviewing: false, elapsedStart: null, restUntil: null });
+}
+
+function availableSessionExercises(draft) {
+  if (!draft.devices) return T.available({ equipment: draft.equipment });
+  return C.availableExercises({ ...coachProfile(), devices: draft.devices, regions: draft.regions, regionMode: draft.regionMode });
+}
+
+function sessionAlternatives(draft) {
+  const allowed = new Set(availableSessionExercises(draft).map(ex => ex.id));
+  return T.alternatives(currentItem(draft).id, draft.equipment).filter(ex => allowed.has(ex.id));
 }
 
 function replaceExercise() {
   const draft = activeDraft();
-  const choices = T.alternatives(currentItem(draft).id, draft.equipment);
+  const choices = sessionAlternatives(draft);
   openDialog("種目を変更", `<div class="replacement-list">${choices.map((ex) => `<div class="record-row">
-    <span class="record-content"><strong>${ex.name}</strong><small>${equipmentNames[ex.equipment]}</small></span>
+    <span class="record-content"><strong>${ex.name}</strong><small>${C.equipmentLabel(ex.id)}</small></span>
     ${button("選ぶ", "use-exercise", { kind: "ghost", extra: `data-id="${ex.id}" aria-label="${ex.name}に変更"` })}</div>`).join("")}</div>`);
 }
 
-function useExercise(id) {
+async function useExercise(id) {
   const draft = activeDraft();
   const current = currentItem(draft);
-  if (!T.alternatives(current.id, draft.equipment).some((ex) => ex.id === id)) return;
+  if (!sessionAlternatives(draft).some((ex) => ex.id === id)) return;
   const profile = { ...data.profile, equipment: draft.equipment };
   const { target, weight } = T.exerciseTarget(id, profile, draft.readiness, data.workouts);
   const sets = [...draft.sets];
@@ -516,7 +641,37 @@ function useExercise(id) {
   } else {
     items[index] = next;
   }
-  if (updateDraft({ items, sets, index, count: 0, countEdited: false, weight, elapsedStart: null })) closeDialog();
+  if (await updateDraft({ items, sets, index, count: 0, countEdited: false, setEffort: null, weight, elapsedStart: null })) closeDialog();
+}
+
+function addSet() {
+  const draft = activeDraft();
+  if (!draft) return;
+  const items = [...draft.items];
+  const current = currentItem(draft);
+  items[draft.index] = { ...current, plannedSets: current.plannedSets ?? current.sets,
+    sets: Math.max(current.sets + 1, currentGroup(draft).length + 1) };
+  return updateDraft({ items, single: false, reviewing: false });
+}
+
+function addExercise() {
+  const draft = activeDraft();
+  if (!draft) return;
+  const allowed = availableSessionExercises(draft);
+  openDialog("種目を追加", `<form data-form="add-exercise"><label class="field"><span>種目</span>
+    <select name="exercise">${allowed.map(ex => `<option value="${ex.id}">${ex.name}（${C.equipmentLabel(ex.id)}）</option>`).join("")}</select></label>
+    <div class="dialog-actions"><button class="button primary" type="submit">追加する</button></div></form>`);
+}
+
+async function appendExercise(form) {
+  const draft = activeDraft();
+  const id = new FormData(form).get("exercise");
+  const ex = T.catalog[id];
+  if (!draft || !ex || !availableSessionExercises(draft).some(item => item.id === id)) return;
+  const { target, weight } = T.exerciseTarget(id, { ...data.profile, equipment: draft.equipment }, draft.readiness, data.workouts);
+  const items = [...draft.items, { id, target, weight, sets: 1 }];
+  const fields = draft.reviewing ? { index: items.length - 1, count: 0, weight, countEdited: false, setEffort: null, reviewing: false } : {};
+  if (await updateDraft({ items, single: false, ...fields })) closeDialog();
 }
 
 function editSet(group, index) {
@@ -528,11 +683,12 @@ function editSet(group, index) {
     <input type="hidden" name="group" value="${group}"><input type="hidden" name="index" value="${index}">
     <div class="form-grid"><label class="field"><span>${ex.unit === "sec" ? "秒数" : "回数"}</span>
     <input name="value" type="number" inputmode="numeric" min="1" max="9999" value="${set.reps ?? set.seconds}" required></label>
-    ${ex.load ? `<label class="field"><span>使用重量（kg）</span><input name="weight" type="number" inputmode="decimal" min="0" max="500" step="0.1" value="${set.weight ?? 0}" required></label>` : ""}</div>
+    ${ex.load ? `<label class="field"><span>使用重量（kg）</span><input name="weight" type="number" inputmode="decimal" min="0" max="500" step="0.1" value="${set.weight ?? 0}" required></label>` : ""}
+    ${select("effort", "セットのきつさ", { "": "あとで選ぶ", ...effortNames }, set.effort ?? "")}</div>
     <div class="dialog-actions"><button class="button primary" type="submit">修正を保存</button>${button("戻る", "close")}</div></form>`);
 }
 
-function saveSetEdit(form) {
+async function saveSetEdit(form) {
   const draft = activeDraft();
   const fields = new FormData(form);
   const group = Number(fields.get("group"));
@@ -541,10 +697,12 @@ function saveSetEdit(form) {
   if (!original) return;
   const set = validatedSet(T.catalog[draft.items[group].id], Number(fields.get("value")), Number(fields.get("weight")));
   if (!set) return;
+  const effort = fields.get("effort");
+  if (Object.hasOwn(effortNames, effort)) set.effort = effort;
   const sets = [...draft.sets];
   sets[group] = [...sets[group]];
   sets[group][index] = set;
-  if (updateDraft({ sets }, false)) {
+  if (await updateDraft({ sets }, false)) {
     closeDialog();
     paint();
   }
@@ -558,12 +716,13 @@ function reviewView(draft) {
         <label><input type="radio" name="effort" value="easy"><span>余裕があった</span></label>
         <label><input type="radio" name="effort" value="normal" checked><span>ちょうどいい</span></label>
         <label><input type="radio" name="effort" value="hard"><span>きつかった</span></label>
-      </div></fieldset><div class="action-row"><button class="button primary" type="submit">${icon("check")}保存する</button>${button("セットに戻る", "back-session", { kind: "ghost" })}</div></form>`
+      </div></fieldset><div class="action-row"><button class="button primary" type="submit">${icon("check")}保存する</button>
+      ${button("セットを追加", "add-set", { kind: "ghost", glyph: "add" })}${button("種目を追加", "add-exercise", { kind: "ghost", glyph: "add" })}</div></form>`
       : `${empty("train", "記録済みのセットがありません", "1セットから保存できます。")}<div class="action-row">${button("セットに戻る", "back-session", { kind: "primary" })}${button("セッションを破棄", "discard-session", { kind: "ghost" })}</div>`}
     </section>`;
 }
 
-function saveWorkout(form) {
+async function saveWorkout(form) {
   const draft = activeDraft();
   if (!draft || loggedSets(draft) < 1) return;
   const entry = {
@@ -583,8 +742,9 @@ function saveWorkout(form) {
   };
   if (data.workouts.some(({ id }) => id === entry.id)) return;
   const comparison = T.compareWorkout(entry, data.workouts, { ...data.profile, equipment: draft.equipment });
-  if (!saveData({ ...data, workouts: [...data.workouts, entry], draft: null })) return;
-  shareDay(entry.activityDay);
+  const next = adaptedData(addSharedDay({ ...data, workouts: [...data.workouts, entry], draft: null }, entry.activityDay));
+  if (!await saveData(next)) return;
+  flushSharedDays();
   activeMilliseconds = 0;
   result = { kind: "workout", title: entry.title, subtitle: `${entry.items.length}種目 · ${entry.items.reduce((total, item) => total + item.sets.length, 0)}セット`, comparison };
   go("result");
@@ -595,34 +755,97 @@ const gpsLabels = {
   unavailable: "GPS を利用できません", denied: "位置情報の許可がありません", error: "GPS に接続できません",
 };
 
+const runIntervalNames = { run: "走る", walk: "歩く" };
+
+function runOptions() {
+  const practiceNames = { free: "自由に走る", walkRun: "ウォーク＆ラン", custom: "区間を組む" };
+  const goals = [[null, null, "目標なし"], ...[600, 1200, 1800].map(seconds => [seconds, null, `${seconds / 60}分`]),
+    ...[3000, 5000].map(meters => [null, meters, `${meters / 1000} km`])];
+  return `<fieldset class="field run-options"><legend>練習メニュー</legend>
+    <div class="segmented">${Object.entries(practiceNames).map(([id, label]) =>
+      button(label, "run-practice", { extra: `data-practice="${id}" aria-pressed="${runPractice === id}"` })).join("")}</div>
+  </fieldset>
+  ${runPractice === "free" ? `<fieldset class="field run-options"><legend>目標</legend><div class="segmented">
+    ${goals.map(([seconds, meters, label]) => button(label, "run-goal", {
+      extra: `data-seconds="${seconds ?? 0}" data-meters="${meters ?? 0}" aria-pressed="${seconds === selectedRunGoal && meters === selectedRunDistance}"`,
+    })).join("")}</div>
+    ${selectedRunDistance && !gpsMode ? '<p class="form-note">最後に距離を入力すると達成を確認できます。</p>' : ""}
+  </fieldset>` : ""}
+  ${runPractice === "walkRun" ? '<p class="run-plan-note">1分走る → 1分歩く × 8周（計16分）</p>' : ""}
+  ${runPractice === "custom" ? customRunOptions() : ""}`;
+}
+
+function customRunOptions() {
+  return `<fieldset class="field run-options run-interval-editor"><legend>区間の順番</legend>
+    <ol class="run-step-list">${customIntervals.steps.map(({ type, seconds }, index) => `<li class="run-step">
+      <span class="run-step-number">${index + 1}</span>
+      <select aria-label="区間 ${index + 1}の種類" data-run-step-type="${index}">${Object.entries(runIntervalNames).map(([id, label]) =>
+        `<option value="${id}" ${id === type ? "selected" : ""}>${label}</option>`).join("")}</select>
+      <div class="run-step-time"><input aria-label="区間 ${index + 1}の秒数" data-run-step-seconds="${index}" type="number" inputmode="numeric"
+        min="5" max="3600" step="1" value="${Number.isFinite(seconds) ? seconds : ""}" required><span>秒</span></div>
+      ${button("削除", "run-remove-step", { kind: "ghost", extra: `data-index="${index}" aria-label="区間 ${index + 1}を削除" ${customIntervals.steps.length === 1 ? "disabled" : ""}` })}
+    </li>`).join("")}</ol>
+    <div class="run-step-actions">
+      ${button("区間を追加", "run-add-step", { glyph: "add", extra: customIntervals.steps.length >= R.maxIntervalSteps ? "disabled" : "" })}
+      <label class="run-rounds"><span>繰り返す周数</span><input id="run-rounds" type="number" inputmode="numeric" min="1"
+        max="${R.maxIntervalRounds}" step="1" value="${Number.isFinite(customIntervals.rounds) ? customIntervals.rounds : ""}" required></label>
+    </div>
+    <p class="run-interval-error" id="run-interval-error" role="alert" hidden></p>
+  </fieldset>`;
+}
+
+function startSelectedRun() {
+  const intervalPlan = runPractice === "walkRun" ? R.walkRunPlan : runPractice === "custom" ? R.intervalPlan(customIntervals) : null;
+  if (runPractice === "custom" && !intervalPlan) {
+    const invalid = $(".run-interval-editor input:invalid");
+    const error = $("#run-interval-error");
+    error.textContent = invalid?.id === "run-rounds" ? `周数は1〜${R.maxIntervalRounds}で入力してください。` : "区間の長さは5〜3600秒で入力してください。";
+    error.hidden = false;
+    invalid?.focus();
+    return;
+  }
+  tracker.start({ gps: gpsMode, intervalPlan, goalSeconds: runPractice === "free" ? selectedRunGoal : null,
+    goalMeters: runPractice === "free" ? selectedRunDistance : null });
+}
+
+function runIntervalPanel() {
+  return `<div class="run-interval" id="run-interval">
+    <div id="run-interval-now" aria-live="polite"></div>
+    <strong id="run-interval-time"></strong>
+    <div id="run-interval-next"></div>
+  </div>`;
+}
+
 function runView() {
   const phase = runState.phase;
   const moving = phase === "running" || phase === "paused";
   const locked = phase !== "idle";
   const goal = R.timeGoal(runState.goalSeconds);
-  return `${titleBlock("ランニング", "距離・時間・ペースを記録。屋内ランも残せます。", button("手入力で記録", "manual-run", { glyph: "edit" }))}
+  const meters = R.distanceGoal(runState.goalMeters);
+  const statusGoal = goal ? `時間目標 ${goal / 60}分` : meters ? `距離目標 ${meters / 1000} km` : "";
+  const quickStart = !locked && runPractice !== "custom";
+  const controls = `<div class="action-row run-actions">
+    ${phase === "starting" ? button("計測を準備中", "start-run", { kind: "primary", glyph: "clock", extra: "disabled" })
+      : phase === "running" ? button("一時停止", "pause-run", { kind: "primary", glyph: "clock" })
+      : phase === "paused" ? button("計測を再開", "resume-run", { kind: "primary", glyph: "play" })
+      : button(phase === "finished" ? "記録を確認する" : "計測を始める", phase === "finished" ? "review-run" : "start-run", { kind: "primary", glyph: "play" })}
+    ${moving ? button("終了・保存", "finish-run", { glyph: "check" }) : ""}
+    ${phase === "finished" ? button("この計測を破棄", "discard-run", { kind: "ghost" }) : ""}
+  </div>`;
+  return `${titleBlock("ランニング", "", button("手入力で記録", "manual-run", { glyph: "edit" }))}
   <div class="subgrid">
     <section class="card run-stage">
-      ${section("ランを計測", tracker.isNativeGps ? "GPSで、画面をロックしても距離と時間を計測できます。" : "GPSで計測する間は、画面を開いたままにしてください。")}
-      <div class="segmented" role="group" aria-label="計測モード">
-        ${button("屋外 GPS", "run-mode", { kind: gpsMode ? "primary" : "ghost", glyph: "pin", extra: `data-mode="gps" aria-pressed="${gpsMode}" ${locked ? "disabled" : ""}` })}
-        ${button("タイマーのみ", "run-mode", { kind: gpsMode ? "ghost" : "primary", glyph: "clock", extra: `data-mode="timer" aria-pressed="${!gpsMode}" ${locked ? "disabled" : ""}` })}
-      </div>
-      ${!locked ? `<fieldset class="field"><legend>時間目標</legend><div class="segmented">
-        ${[null, 600, 1200, 1800].map((seconds) => button(seconds ? `${seconds / 60}分` : "目標なし", "run-goal", {
-          extra: `data-seconds="${seconds ?? 0}" aria-pressed="${seconds === selectedRunGoal}"`,
-        })).join("")}</div></fieldset>` : ""}
+      ${!locked ? `<div class="segmented run-modes" role="group" aria-label="計測モード">
+        ${button("屋外 GPS", "run-mode", { glyph: "pin", extra: `data-mode="gps" aria-pressed="${gpsMode}"` })}
+        ${button("タイマーのみ", "run-mode", { glyph: "clock", extra: `data-mode="timer" aria-pressed="${!gpsMode}"` })}
+      </div>` : ""}
       <div class="run-status" role="status" id="run-status"></div>
-      <div class="action-row">
-        ${phase === "starting" ? button("計測を準備中", "start-run", { kind: "primary", glyph: "clock", extra: "disabled" })
-          : phase === "running" ? button("一時停止", "pause-run", { kind: "primary", glyph: "clock" })
-          : phase === "paused" ? button("計測を再開", "resume-run", { kind: "primary", glyph: "play" })
-          : button(phase === "finished" ? "記録を確認する" : "計測を始める", phase === "finished" ? "review-run" : "start-run", { kind: "primary", glyph: "play" })}
-        ${moving ? button("終了・保存", "finish-run", { glyph: "check" }) : ""}
-        ${phase === "finished" ? button("この計測を破棄", "discard-run", { kind: "ghost" }) : ""}
-      </div>
-      ${goal ? `<div><p class="run-split">時間目標 ${goal / 60}分 <strong id="run-goal-status"></strong></p>
-        <progress id="run-goal-progress" class="session-progress" aria-label="ランの時間目標の進捗" max="${goal}" value="0"></progress></div>` : ""}
+      ${quickStart ? controls : ""}
+      ${!locked ? runOptions() : ""}
+      ${runState.interval ? runIntervalPanel() : ""}
+      ${quickStart ? "" : controls}
+      ${statusGoal ? `<div><p class="run-split">${statusGoal} <strong id="run-goal-status"></strong></p>
+        <progress id="run-goal-progress" class="session-progress" aria-label="${statusGoal}の進捗" max="${goal ?? meters}" value="0"></progress></div>` : ""}
       <div class="metric-grid">
         <div class="metric"><span>計測時間</span><strong id="run-time">00:00</strong></div>
         <div class="metric"><span>距離</span><strong id="run-distance">0.00</strong><small>km</small></div>
@@ -642,23 +865,38 @@ function updateRun() {
   $("#run-distance").textContent = runState.distanceKm.toFixed(2);
   $("#run-pace").textContent = runState.paceSeconds ? R.formatPace(runState.paceSeconds) : "—";
   const goal = R.timeGoal(runState.goalSeconds);
+  const meters = R.distanceGoal(runState.goalMeters);
   const goalStatus = $("#run-goal-status");
-  if (goal && goalStatus) {
-    const remaining = Math.max(0, goal - runState.seconds);
-    const message = remaining ? `あと ${R.formatTime(remaining)}` : "目標達成";
+  if (goalStatus && (goal || meters)) {
+    const current = goal ? runState.seconds : runState.distanceMeters;
+    const remaining = Math.max(0, (goal ?? meters) - current);
+    const message = meters && runState.source === "manual" && runState.phase !== "starting" ? "保存時に距離を入力"
+      : !remaining ? "目標達成" : goal ? `あと ${R.formatTime(remaining)}`
+      : remaining < 1000 ? `あと ${remaining} m` : `あと ${(Math.ceil(remaining / 10) / 100).toFixed(2)} km`;
     if (goalStatus.textContent !== message) goalStatus.textContent = message;
-    $("#run-goal-progress").value = Math.min(goal, runState.seconds);
+    $("#run-goal-progress").value = Math.min(goal ?? meters, current);
+  }
+  const interval = runState.interval;
+  if (interval && $("#run-interval")) {
+    const current = interval.complete ? "区間練習完了" : `区間 ${interval.index}/${interval.total}　${runIntervalNames[interval.type]}`;
+    const next = interval.complete ? "ここから自由に走れます" : `次は${runIntervalNames[interval.nextType] ?? "自由走"}`;
+    if ($("#run-interval-now").textContent !== current) $("#run-interval-now").textContent = current;
+    $("#run-interval-time").textContent = interval.complete ? "" : R.formatTime(interval.remainingSeconds);
+    if ($("#run-interval-next").textContent !== next) $("#run-interval-next").textContent = next;
   }
   const split = $("#run-split");
   split.hidden = !runState.splitPaceSeconds;
   if (!split.hidden) split.querySelector("strong").textContent = R.formatPace(runState.splitPaceSeconds);
   let status = gpsLabels[runState.gps];
-  if (runState.phase === "idle") status = gpsMode ? (runState.canGps ? "GPSを使うには正確な位置情報の許可が必要です。" : "計測した時間に、あとから距離を入力できます。") : "計測した時間に、あとから距離を入力できます。";
+  if (runState.phase === "idle") status = gpsMode && runState.canGps
+    ? (tracker.isNativeGps ? "画面をロックしても距離と時間を計測できます。" : "GPS計測中は画面を開いてください。")
+    : "計測した時間に、あとから距離を入力できます。";
   if (runState.phase === "starting") status = "GPSの準備中";
   if (runState.source === "manual" && runState.phase === "running") status = runState.gps === "off" ? "時間を計測中" : `${status}。時間を計測中`;
-  if (runState.phase === "paused") status = ["unavailable", "denied", "error"].includes(runState.gps)
-    ? `${status}。ここまでを保存できます。`
-    : runState.recovered ? "前回の計測を復元しました。再開または保存できます。" : "一時停止中";
+  if (runState.phase === "paused") status = runState.recovered
+    ? "前回の計測を復元しました。再開または保存できます。"
+    : ["unavailable", "denied", "error"].includes(runState.gps) && runState.source === "gps"
+      ? `${status}。ここまでを保存できます。` : "一時停止中";
   if (runState.phase === "finished") status = "計測終了。保存前に距離を確認できます。";
   if (runState.gps === "active" && runState.phase === "running" && Number.isFinite(runState.accuracyMeters)) status += ` · 精度 約${Math.round(runState.accuracyMeters)}m`;
   if ($("#run-status").textContent !== status) $("#run-status").textContent = status;
@@ -669,6 +907,7 @@ function runForm(measured = false) {
   const seconds = measured ? Math.max(0, Math.floor(runState.seconds)) : 0;
   const distance = measured ? (Math.round(runState.distanceKm * 1000) / 1000) : "";
   const goal = measured ? R.timeGoal(runState.goalSeconds) : null;
+  const meters = measured ? R.distanceGoal(runState.goalMeters) : null;
   openDialog(measured ? "ランを保存" : "ランを手入力", `<form data-form="save-run">
     <input type="hidden" name="measured" value="${measured ? "1" : "0"}">
     <input type="hidden" name="entry_id" value="${escape(measured ? runState.id : newId())}">
@@ -678,12 +917,14 @@ function runForm(measured = false) {
       <label class="field"><span>距離（km）</span><input name="distance" type="number" inputmode="decimal" min="0" max="500" step="0.001" value="${distance}" placeholder="例：2.5"></label>
     </div>
     ${goal ? `<p class="form-note">時間目標 ${goal / 60}分</p>` : ""}
+    ${meters ? `<p class="form-note">距離目標 ${meters / 1000} km</p>` : ""}
     <p class="form-note">${measured && runState.distanceKm > 0 ? "GPS距離は、必要に応じて修正できます。" : "距離がわからないときは時間だけでも保存できます。"}</p>
     <div class="dialog-actions"><button class="button primary" type="submit">${icon("check")}保存する</button>${button("閉じる", "close")}</div>
   </form>`);
 }
 
-function saveRun(form) {
+async function saveRun(form) {
+  if (runSaving) return;
   const fields = new FormData(form);
   const duration = Number(fields.get("minutes")) * 60 + Number(fields.get("seconds"));
   const distance = Number(fields.get("distance") || 0);
@@ -695,7 +936,7 @@ function saveRun(form) {
   const existing = data.runs.find((item) => item.id === id);
   if (existing) {
     if (measured) {
-      shareDay(T.activityDay(existing));
+      flushSharedDays();
       tracker.acknowledgeSaved(id);
     }
     closeDialog();
@@ -703,17 +944,26 @@ function saveRun(form) {
   }
   const gps = measured && runState.source === "gps" && distance > 0 && Math.abs(runState.distanceKm - distance) < 0.00051;
   const goal = measured ? R.timeGoal(runState.goalSeconds) : null;
+  const meters = measured ? R.distanceGoal(runState.goalMeters) : null;
+  const intervalPlan = measured ? R.intervalPlan(runState.intervalPlan) : null;
+  const interval = intervalPlan ? R.intervalAt(intervalPlan, runState.seconds) : null;
   const date = measured ? runState.date : validated.date;
   const entry = { id, date, activityDay: T.activityDay({ activityDay: measured ? runState.activityDay : null, date }),
     duration, distance, source: gps ? "gps" : "manual",
     ...(goal ? { goalSeconds: goal } : {}),
+    ...(meters ? { goalMeters: meters } : {}),
+    ...(interval ? { intervalPlan, completedIntervals: interval.complete ? interval.total : interval.index - 1 } : {}),
     ...(gps && duration === runState.seconds ? { lapSeconds: runState.lapSeconds ?? [] } : {}) };
   const comparison = T.compareRun(entry, data.runs);
-  if (!saveData({ ...data, runs: [...data.runs, entry] })) return;
-  shareDay(entry.activityDay);
+  runSaving = true;
+  try {
+    if (!await saveData(addSharedDay({ ...data, runs: [...data.runs, entry] }, entry.activityDay))) return;
+  } finally {
+    runSaving = false;
+  }
+  flushSharedDays();
   if (measured) tracker.acknowledgeSaved(id);
-  result = { title: "ランニング", subtitle: `${R.formatTime(duration)}${distance ? ` · ${number(distance, 3)} km` : ""}`,
-    comparison, lapSeconds: entry.lapSeconds, duration, goalSeconds: entry.goalSeconds };
+  result = { ...entry, title: "ランニング", subtitle: `${R.formatTime(duration)}${distance ? ` · ${number(distance, 3)} km` : ""}`, comparison };
   closeDialog();
   go("result");
 }
@@ -756,17 +1006,17 @@ function exercisesBests(records) {
 function historyView() {
   const records = T.bests(data.workouts, data.runs);
   const tabs = `<div class="segmented records-top-tabs" role="group" aria-label="記録の表示">
-    ${[["activity", "履歴"], ["trends", "推移"], ["bests", "自己ベスト"]].map(([value, label]) => button(label, "history-tab", {
+    ${[["activity", "履歴"], ["weekly", "週報"], ["trends", "推移"], ["bests", "自己ベスト"]].map(([value, label]) => button(label, "history-tab", {
       kind: historyTab === value ? "primary" : "ghost", extra: `data-value="${value}" aria-pressed="${historyTab === value}"`,
     })).join("")}</div>`;
-  const body = historyTab === "trends" ? historyTrendsView() : `<div class="subgrid history-grid">
+  const body = historyTab === "weekly" ? weeklyReportView() : historyTab === "trends" ? historyTrendsView() : `<div class="subgrid history-grid">
     <section class="card">
       ${section(historyTab === "activity" ? "運動の履歴" : "筋トレの自己ベスト")}
       ${historyTab === "activity" ? `<div class="filter-row" role="group" aria-label="運動の種類">${[["all", "すべて"], ["workouts", "筋トレ"], ["runs", "ラン"]].map(([value, label]) => `<button class="chip ${historyFilter === value ? "active" : ""}" data-action="history-filter" data-value="${value}" aria-pressed="${historyFilter === value}">${label}</button>`).join("")}</div><div>${entryList()}</div>` : `<div>${exercisesBests(records.exercises)}</div>`}
     </section>
     <div class="stack">${weeklyCard()}<section class="card">${section("ランの自己ベスト")}${runBests(records.run)}</section></div>
   </div>`;
-  return `${titleBlock("トレーニング記録", "")}<div class="records-workspace">${tabs}${body}</div>`;
+  return `${titleBlock("進捗", "")}<div class="records-workspace">${tabs}${body}</div>`;
 }
 
 const dayDisplay = (day, options) => formatDate(`${day}T12:00:00`, options);
@@ -875,7 +1125,11 @@ function lapMarkup(laps) {
 
 function recordRunGoal(entry) {
   const goal = R.timeGoal(entry.goalSeconds);
-  return goal ? `<p class="form-note">${goal / 60}分の時間目標 · ${entry.duration >= goal ? "達成" : `${R.formatTime(entry.duration)}で終了`}</p>` : "";
+  const meters = R.distanceGoal(entry.goalMeters);
+  const plan = R.intervalPlan(entry.intervalPlan);
+  return (goal ? `<p class="form-note">${goal / 60}分の時間目標 · ${entry.duration >= goal ? "達成" : `${R.formatTime(entry.duration)}で終了`}</p>` : "") +
+    (meters ? `<p class="form-note">${meters / 1000} kmの距離目標 · ${Math.round(entry.distance * 1000) >= meters ? "達成" : entry.distance ? `${number(entry.distance, 3)} kmで終了` : "距離の記録なし"}</p>` : "") +
+    (plan ? `<p class="form-note">区間練習 · ${entry.completedIntervals}/${plan.steps.length * plan.rounds}区間完了</p>` : "");
 }
 
 function resultView() {
@@ -928,7 +1182,7 @@ function editRecord(type, id) {
   </form>`);
 }
 
-function saveRecordEdit(form) {
+async function saveRecordEdit(form) {
   const { id, type } = form.dataset;
   const key = type === "run" ? "runs" : "workouts";
   const records = data[key];
@@ -966,34 +1220,28 @@ function saveRecordEdit(form) {
     if (invalid) return;
     if (changed) revised = { ...entry, items, edited: true };
   }
-  if (revised !== entry && !saveData({ ...data, [key]: records.map(item => item.id === id ? revised : item) })) return;
+  if (revised !== entry && !await saveData({ ...data, [key]: records.map(item => item.id === id ? revised : item) })) return;
   paint();
   openRecord(type, id);
   if (revised !== entry) notify("運動の記録を修正しました。");
 }
 
 function profileForm(inDialog = false) {
-  const profile = data.profile;
-  return `<form data-form="profile">
-    <div class="form-grid">
-      ${select("equipment", "使える器具", equipmentNames, profile.equipment)}
-      ${select("level", "筋トレ経験", levelNames, profile.level)}
-      ${select("goal", "運動の目的", goalNames, profile.goal)}
-      ${select("minutes", "1回に使える時間", { 10: "10分", 20: "20分", 30: "30分", 45: "45分" }, profile.minutes)}
-      ${select("days", "週の運動日数", { auto: "実績から自動で決める", 2: "2日", 3: "3日", 4: "4日", 5: "5日" }, profile.manualDays ? profile.days : "auto")}
-    </div>
-    <p class="form-note">目標はいつでも変更できます。記録と当日の調子に合わせて、次のメニューを調整します。</p>
+  const profile = coachProfile();
+  return `<form class="setup-form" data-form="profile">
+    ${goalFields(profile)}${selectionFields(profile)}
     <div class="${inDialog ? "dialog-actions" : "action-row"}"><button type="submit" class="button primary">${icon("check")}設定を保存</button>${inDialog ? button("閉じる", "close") : ""}</div>
   </form>`;
 }
 
 function settingsView() {
-  return `${titleBlock("設定", "使う器具や週の目標を変更。")}
+  return `${titleBlock("設定", "")}
   <div class="subgrid">
     ${globalThis.RepLiftLink?.card("settings") ?? ""}
     <section class="card">${section("トレーニングの条件")}${profileForm()}</section>
     <section class="card">${section("トレーニングの合図")}
       <label class="settings-sound-option"><input type="checkbox" id="camera-sounds" ${data.cameraSounds ? "checked" : ""}>開始・目標到達・休憩終了の音を鳴らす</label>
+      <label class="settings-sound-option"><input type="checkbox" id="camera-hands-free" ${data.cameraHandsFree ? "checked" : ""}>カメラで手放し記録を使う</label>
     </section>
     <section class="card">${section("記録の保存先", "この端末内に保存。アプリの機能はすべて無料です。")}
       <div class="action-row">${button("バックアップを保存", "export", { glyph: "download" })}${button("読み込む", "import", { glyph: "refresh" })}<input type="file" id="import-file" accept=".json,application/json" hidden></div>
@@ -1008,6 +1256,7 @@ function openDialog(title, content, confirm = null) {
   confirmAction = confirm;
   dialog.querySelector(".modal-body").innerHTML = `<div class="modal-head"><h2 id="modal-title">${title}</h2><button class="icon-button" type="button" data-action="close" aria-label="閉じる">${icon("close")}</button></div>${content}`;
   if (!dialog.open) dialog.showModal();
+  dialog.scrollTo(0, 0);
 }
 
 function closeDialog() {
@@ -1033,12 +1282,10 @@ function detail(id) {
 }
 
 function todayDialog() {
-  const slot = todayProgramSlot();
-  const profile = slot ? { ...currentProgram(), ...todayOptions() } : dayProfile();
+  const profile = { ...(currentProgram() ?? coachProfile()), ...todayOptions() };
   openDialog("今日の条件", `<form data-form="today-options"><div class="form-grid">
-    ${select("equipment", "今日使える器具", equipmentNames, profile.equipment)}
-    ${select("minutes", "今日使える時間", timeNames, profile.minutes)}
     ${select("readiness", "今日の調子", readinessNames, todayReadiness())}
+    ${timeField(profile)}
     </div><div class="dialog-actions">${button("いつもの条件に戻す", "reset-today", { kind: "ghost" })}
     <button class="button primary" type="submit">今日のメニューを更新</button></div></form>`);
 }
@@ -1050,6 +1297,81 @@ function startPlan() {
 const weekDayLabels = ["月", "火", "水", "木", "金", "土", "日"];
 const programStates = { recorded: "記録あり", draft: "途中", skipped: "スキップ", missed: "未記録", today: "今日", planned: "予定" };
 const displayDay = (day) => formatDate(`${day}T12:00:00`);
+
+function adaptedData(next) {
+  if (!next.program) return next;
+  const update = C.scheduleWeek(next.program, C.readCoachProfile(next.coachProfile, next.profile), next.workouts, next.runs, T.localDate(), next.draft);
+  if (!update.changes.length) return next;
+  return { ...next, program: update.program, adjustments: { programId: next.program.id, changes: update.changes } };
+}
+
+let checkedScheduleDay = null;
+async function refreshSchedule() {
+  const today = T.localDate();
+  if (checkedScheduleDay === today || !database) return;
+  checkedScheduleDay = today;
+  const next = adaptedData(data);
+  if (next === data) return;
+  if (!await saveData(next)) {
+    checkedScheduleDay = null;
+    return;
+  }
+  if (view === "today" || view === "history") paint();
+}
+
+function activeAdjustmentChanges() {
+  const batch = data.adjustments;
+  return batch?.programId === data.program?.id ? batch?.changes ?? [] : [];
+}
+
+async function undoAdjustments() {
+  const changes = activeAdjustmentChanges();
+  if (!changes.length) return;
+  const program = C.undoWeek(data.program, changes, activeDraft(), data.workouts);
+  if (program === data.program) {
+    notify("この変更の対象は開始済みか、変更されています。");
+    return;
+  }
+  if (await saveData({ ...data, program, adjustments: null })) {
+    paint();
+    notify("戻せる予定の変更を取り消しました。");
+  }
+}
+
+function adaptationRows(changes) {
+  return `<ul class="adaptation-list">${changes.map(change => `<li><strong>${change.kind === "move" ? `${displayDay(change.before)} → ${displayDay(change.after)}`
+    : `${displayDay(change.day)} ・ ${T.catalog[change.exerciseId]?.name ?? ""}`}</strong>
+    <small>${escape(change.reason)}</small></li>`).join("")}</ul>`;
+}
+
+function adjustmentsCard() {
+  const changes = activeAdjustmentChanges();
+  if (!changes.length) return "";
+  return `<section class="card">${section("次の7日間の変更", "", button("元に戻す", "undo-adjustments", { kind: "ghost" }))}
+    ${adaptationRows(changes)}</section>`;
+}
+
+function weeklyReportView() {
+  const report = C.weeklyReport(coachProfile(), currentProgram(), data.workouts, data.runs, T.localDate());
+  return `<div class="subgrid">
+    <section class="card">${section("今週の運動", `${displayDay(report.startDay)}〜${displayDay(report.endDay)}`)}
+      <ul class="weekly-breakdown">
+        <li><strong>筋トレ</strong><small>予定 ${report.plannedSessions}回 ・ 実績 ${report.actualSessions}回</small></li>
+        <li><strong>セット数</strong><small>予定 ${report.plannedSets} ・ 実績 ${report.actualSets}</small></li>
+        <li><strong>ラン</strong><small>実績 ${report.actualRuns}回</small></li>
+      </ul>
+    </section>
+    <section class="card">${section("部位別のセット")}
+      ${report.actualSets ? `<ul class="weekly-breakdown">${report.regionSets.filter(row => row.sets).map(row => `<li><strong>${row.name}</strong><small>${row.sets}セット</small></li>`).join("")}</ul>` : '<p class="form-note">今週のセット記録はまだありません。</p>'}
+    </section>
+    <section class="card">${section("同じ重量で伸びた種目")}
+      ${report.improvements.length ? `<ul class="weekly-breakdown">${report.improvements.map(row =>
+        `<li><strong>${row.name} ＋${row.delta}${unit(T.catalog[row.id])}</strong><small>${row.weight ? `${number(row.weight)} kg ・ ` : ""}${row.previous} → ${row.current}${unit(T.catalog[row.id])}</small></li>`).join("")}</ul>` :
+        '<p class="form-note">同じ重量で前回より伸びた種目がここに表示されます。</p>'}
+    </section>
+    ${report.changes.length ? `<section class="card">${section("予定が変わった理由")}${adaptationRows(report.changes)}</section>` : ""}
+    ${adjustmentsCard()}</div>`;
+}
 
 function coachCard() {
   const program = currentProgram();
@@ -1071,60 +1393,168 @@ function coachCard() {
 }
 
 let coachPreviewDraft = null;
+let coachSetupDraft = null;
+let focusDraft = null;
+let planReturn = "today";
+let focusReturn = "today";
 
-function coachSetup(fromPreview = null) {
-  const program = currentProgram();
-  const prefill = fromPreview ?? program ?? data.profile;
-  const count = Math.max(2, Math.min(4, T.weeklyTarget(data.profile, data.workouts, data.runs)));
-  const pickedDays = prefill.weekdays ?? { 2: [0, 3], 3: [0, 2, 4], 4: [0, 1, 3, 5] }[count];
-  const today = T.localDate();
-  const monday = C.nextMonday(today);
-  openDialog(program ? "4週間プランを作り直す" : "4週間プランを作る", `<form data-form="coach-setup">
-    <div class="form-grid">
-      ${select("goal", "目的", goalNames, prefill.goal)}
-      ${select("equipment", "使える器具", equipmentNames, prefill.equipment)}
-      ${select("level", "筋トレ経験", levelNames, prefill.level)}
-      ${select("minutes", "1回に使える時間", Object.fromEntries(C.minutesChoices.map(minutes => [minutes, timeNames[minutes]])),
-        C.minutesChoices.includes(prefill.minutes) ? prefill.minutes : 20)}
-      ${select("startDay", "開始日", { [today]: `今日（${displayDay(today)}）`, [monday]: `次の月曜（${displayDay(monday)}）` }, fromPreview?.startDay === monday ? monday : today)}
-    </div>
-    <fieldset class="coach-weekday-field"><legend>筋トレできる曜日を2〜4日選択</legend>
-      <div class="coach-weekdays">${weekDayLabels.map((label, index) => `<label><input type="checkbox" name="weekday" value="${index}" ${pickedDays.includes(index) ? "checked" : ""}><span>${label}</span></label>`).join("")}</div>
-    </fieldset>
-    <div class="dialog-actions"><button class="button primary" type="submit">プランを確認する</button></div>
-  </form>`);
+function choiceField(name, legend, choices, selected) {
+  return `<fieldset class="choice-field"><legend>${legend}</legend><div class="choice-grid">${Object.entries(choices).map(([key, label]) =>
+    `<label><input type="checkbox" name="${name}" value="${key}" ${selected.includes(key) ? "checked" : ""}><span>${label}</span></label>`).join("")}</div></fieldset>`;
 }
 
-function coachPreview(form) {
-  const values = new FormData(form);
-  const program = C.makeProgram(newId(), values.get("startDay"), {
-    goal: values.get("goal"), equipment: values.get("equipment"), level: values.get("level"),
-    minutes: Number(values.get("minutes")), weekdays: values.getAll("weekday").map(Number),
-  });
-  if (!program) return notify("筋トレできる曜日を2〜4日選んでください。");
-  coachPreviewDraft = program;
+function timeField(values) {
+  return `<label class="field"><span>所要時間の目安（任意）</span>
+    <span class="measure-field"><input name="minutes" type="number" min="1" step="1" inputmode="numeric" placeholder="指定なし" value="${escape(values.minutes ?? "")}" aria-describedby="time-hint"><span>分</span></span>
+    <small id="time-hint">空欄のまま進めます。運動中は自由にセットを追加できます。</small></label>`;
+}
+
+function goalFields(values) {
+  return `<div class="form-grid">
+    ${select("primaryGoal", "主目的", C.goalNames, values.primaryGoal)}
+    ${select("secondaryGoal", "補助目的（任意）", { "": "なし", ...C.goalNames }, values.secondaryGoal ?? "")}
+    ${select("level", "筋トレ経験", levelNames, values.level)}
+  </div>`;
+}
+
+function selectionFields(values) {
+  return `${choiceField("region", "鍛えたい部位", C.regionNames, values.regions)}
+    ${select("regionMode", "部位の使い方", { prefer: "選んだ部位を優先", only: "選んだ部位だけ" }, values.regionMode)}
+    <p class="field-error" data-field-error="regions" role="alert" hidden></p>
+    ${choiceField("device", "使える器具（器具なしなら空欄）", C.deviceNames, values.devices)}`;
+}
+
+function readSetupFields(form) {
+  const fields = new FormData(form);
+  const minutes = fields.get("minutes");
+  return {
+    primaryGoal: fields.get("primaryGoal"), secondaryGoal: fields.get("secondaryGoal") || null,
+    level: fields.get("level"), regions: fields.getAll("region"), devices: fields.getAll("device"),
+    regionMode: fields.get("regionMode"), days: Number(fields.get("days")) || null, weekdays: fields.getAll("weekday").map(Number),
+    minutes: minutes === "" || minutes === null ? null : Number(minutes), startDay: fields.get("startDay"),
+    readiness: fields.get("readiness") ?? "normal",
+  };
+}
+
+function startCoachSetup() {
+  planReturn = view === "train" ? "train" : "today";
+  const profile = coachProfile();
+  const program = currentProgram();
+  coachSetupDraft = { ...profile, ...(program?.primaryGoal ? program : {}),
+    weekdays: program?.flexibleWeekdays ? [] : program?.weekdays ?? profile.weekdays, startDay: T.localDate() };
+  coachPreviewDraft = null;
+  go("plan-setup");
+}
+
+function coachSetupView() {
+  const today = T.localDate();
+  const monday = C.nextMonday(today);
+  const values = coachSetupDraft ?? coachProfile();
+  return `<div class="work-screen-head">${button("戻る", "plan-exit", { kind: "ghost" })}</div>
+    ${titleBlock("4週間プランを作る", "")}
+    <form class="setup-form" data-form="coach-setup">${goalFields(values)}
+    ${selectionFields(values)}
+    <div class="form-grid">
+      ${timeField(values)}
+      ${select("startDay", "開始日", { [today]: `今日（${displayDay(today)}）`, [monday]: `次の月曜（${displayDay(monday)}）` }, values.startDay === monday ? monday : today)}
+      ${select("days", "週の筋トレ日数", Object.fromEntries(Array.from({ length: 7 }, (_, index) => [index + 1, `週${index + 1}日`])), values.days ?? 2)}
+    </div>
+    <fieldset class="coach-weekday-field"><legend>曜日を指定する（任意）</legend>
+      <p class="form-note">曜日を選ぶと、選んだ曜日の数が週の日数になります。</p>
+      <div class="coach-weekdays">${weekDayLabels.map((label, index) => `<label><input type="checkbox" name="weekday" value="${index}" ${values.weekdays.includes(index) ? "checked" : ""}><span>${label}</span></label>`).join("")}</div>
+    </fieldset>
+    <p class="field-error" data-field-error="form" role="alert" hidden></p>
+    <div class="screen-actions"><button class="button primary" type="submit">プランを確認する</button></div>
+  </form>`;
+}
+
+function showFieldError(form, field, message) {
+  const error = form.querySelector(`[data-field-error="${field}"]`);
+  if (!error) return;
+  error.hidden = false;
+  error.textContent = message;
+  error.tabIndex = -1;
+  error.focus({ preventScroll: true });
+  error.scrollIntoView({ block: "nearest" });
+}
+
+function previewCoachSetup(form) {
+  const values = readSetupFields(form);
+  coachSetupDraft = values;
+  if (values.regionMode === "only" && !values.regions.length) return showFieldError(form, "regions", "鍛えたい部位を1つ以上選んでください。");
+  const program = C.makeProgram(newId(), values.startDay, values);
+  if (!program) return showFieldError(form, "form", "開始日と日数を確認してください。");
+  coachPreviewDraft = { program, options: C.readCoachProfile(values) };
+  go("plan-preview");
+}
+
+function coachPreviewView() {
+  if (!coachPreviewDraft) return coachSetupView();
+  const { program, options } = coachPreviewDraft;
   const selected = program.weekdays.map(day => weekDayLabels[day]).join("・");
-  const menus = ["A", "B"].map(variant => {
+  const samplePlans = ["A", "B"].map(variant => {
     const slot = program.slots.find(item => item.variant === variant);
+    if (!slot) return null;
     const plan = C.programSession(program, slot, {}, data.workouts, new Date(`${slot.day}T12:00:00`));
-    return `<section class="coach-menu-preview"><h3>全身 ${variant}</h3><ul>${plan.items.map(item => {
-      const exercise = T.catalog[item.id];
-      return `<li><span>${exercise.name}</span><strong>${item.target}${unit(exercise)} × ${item.sets}</strong></li>`;
-    }).join("")}</ul></section>`;
-  }).join("");
-  openDialog("4週間プランの確認", `<p>${goalNames[program.goal]} · ${equipmentNames[program.equipment]} · 週${program.weekdays.length}日（${selected}） · 1回${program.minutes}分</p>
+    return { variant, plan };
+  }).filter(Boolean);
+  const ready = samplePlans.length && samplePlans.every(({ plan }) => plan.items.length);
+  const supported = C.availableExercises({ ...options, regionMode: "prefer" });
+  const emptyMenu = `<section class="plan-issue" role="status"><h2>この条件に合う種目がありません</h2>
+    <p>選んだ部位と使える器具を確認してください。${supported.length ? ` 今の器具でできる種目には${supported.slice(0, 3).map(ex => ex.name).join("、")}があります。` : ""}</p>
+    <div class="action-row">${button("部位・器具を選び直す", "coach-back-to-setup")}
+    ${options.regionMode === "only" && supported.length ? button("選んだ部位を優先に変える", "coach-relax") : ""}</div></section>`;
+  return `<div class="work-screen-head">${button("条件に戻る", "coach-back-to-setup", { kind: "ghost" })}</div>
+    ${titleBlock("4週間プランの確認", "")}
+    <p class="plan-summary">${C.goalNames[options.primaryGoal]}${options.secondaryGoal ? ` ＋ ${C.goalNames[options.secondaryGoal]}` : ""} ・ 週${program.weekdays.length}日（${selected}）
+      ${options.minutes ? ` ・ 約${options.minutes}分が目安` : ""}</p>
+    ${ready ? `<section class="plan-section"><h2>日程</h2>
     <ol class="coach-preview">${[1, 2, 3, 4].map(week => `<li><strong>${week}週目</strong><span>
       ${program.slots.filter(slot => slot.week === week).map(slot => `${displayDay(slot.day)} ${slot.variant}`).join("・")}</span></li>`).join("")}</ol>
-    <div class="coach-menu-previews">${menus}</div>
-    <p>回数は直近の実績に合わせて調整します。4週目はセット数を抑えます。</p>
-    ${currentProgram() ? "<p>これまでの筋トレの記録は引き継ぎます。</p>" : ""}
-    <div class="dialog-actions">${button("条件を見直す", "coach-back-to-setup", { kind: "ghost" })}
-    ${button("このプランを始める", "confirm", { kind: "primary" })}</div>`,
-  () => {
-    if (!saveData({ ...data, program })) return;
-    closeDialog();
-    paint();
-  });
+    </section><section class="plan-section"><h2>メニュー</h2><div class="coach-menu-previews">${samplePlans.map(({ variant, plan }) =>
+      `<section class="coach-menu-preview"><h3>メニュー ${variant}</h3><p>セット間 ${compactSeconds(plan.rest)}</p>
+      <div class="exercise-list">${workoutList(plan.items)}</div></section>`).join("")}</div></section>
+      <div class="screen-actions">${button("このプランを始める", "coach-confirm", { kind: "primary" })}</div>` : emptyMenu}`;
+}
+
+async function confirmCoachSetup() {
+  if (view !== "plan-preview" || !coachPreviewDraft) return;
+  const { program, options } = coachPreviewDraft;
+  const slot = program.slots[0];
+  if (!slot || !C.programSession(program, slot, {}, data.workouts).items.length) return;
+  if (!await saveData({ ...data, program, coachProfile: options, configured: true, adjustments: null })) return;
+  coachPreviewDraft = null;
+  coachSetupDraft = null;
+  go("today");
+}
+
+function startFocusSetup() {
+  focusReturn = view === "train" ? "train" : "today";
+  focusDraft = { ...coachProfile(), readiness: todayReadiness() };
+  go("focus");
+}
+
+function focusView() {
+  const values = focusDraft ?? coachProfile();
+  return `<div class="work-screen-head">${button("戻る", "focus-exit", { kind: "ghost" })}</div>
+    ${titleBlock("今日の筋トレ", "")}<form class="setup-form" data-form="focus">
+    ${selectionFields(values)}${select("readiness", "今日の調子", readinessNames, values.readiness)}
+    <p class="field-error" data-field-error="form" role="alert" hidden></p>
+    <div id="focus-menu"></div><div class="screen-actions"><button class="button primary" type="submit">メニューを見る</button></div></form>`;
+}
+
+let focusPlan = null;
+function previewFocus(form) {
+  const values = readSetupFields(form);
+  const options = { ...coachProfile(), regions: values.regions, devices: values.devices, regionMode: values.regionMode, readiness: values.readiness };
+  focusDraft = options;
+  if (values.regionMode === "only" && !values.regions.length) return showFieldError(form, "regions", "鍛えたい部位を1つ以上選んでください。");
+  focusPlan = C.buildToday(options, { readiness: values.readiness }, data.workouts);
+  if (!focusPlan.items.length) return showFieldError(form, "form", "今の条件で選べる種目がありません。部位または器具を変更してください。");
+  const menu = $("#focus-menu");
+  menu.innerHTML = `<section class="plan-section"><h2>今日のメニュー</h2><div class="exercise-list">${workoutList(focusPlan.items)}</div>
+    ${button("このメニューで始める", "focus-start", { kind: "primary", glyph: "play" })}</section>`;
+  menu.scrollIntoView({ block: "start" });
 }
 
 function coachSchedule() {
@@ -1163,10 +1593,10 @@ function coachMove(id) {
     <button class="button primary" type="submit">日付を変更する</button></div></form>`);
 }
 
-function updateCoachSlot(id, nextDay) {
+async function updateCoachSlot(id, nextDay) {
   const updated = C.alterSlot(currentProgram(), id, data.workouts, activeDraft(), T.localDate(), nextDay);
   if (!updated) return notify("この予定は変更できません。");
-  if (!saveData({ ...data, program: updated })) return;
+  if (!await saveData({ ...data, program: updated })) return;
   paint();
   coachSchedule();
 }
@@ -1260,7 +1690,7 @@ function changeRoutineItems(change) {
   editRoutine(values);
 }
 
-function saveRoutine(form) {
+async function saveRoutine(form) {
   const values = routineValues(form);
   const updated = C.readRoutine({ ...values, items: values.items.map(item => ({ ...item,
     sets: Number(item.sets), target: Number(item.target), weight: Number(item.weight),
@@ -1272,7 +1702,7 @@ function saveRoutine(form) {
   if (index >= 0) routines[index] = updated;
   else if (routines.length < C.MAX_ROUTINES) routines.unshift(updated);
   else return notify(`マイメニューは${C.MAX_ROUTINES}件まで保存できます。`);
-  if (!saveData({ ...data, routines })) return;
+  if (!await saveData({ ...data, routines })) return;
   closeDialog();
   paint();
 }
@@ -1281,16 +1711,19 @@ function deleteRoutine(id) {
   if (!currentRoutines().some(item => item.id === id)) return;
   openDialog("このメニューを削除しますか？", `<p>このメニューで行った筋トレの記録は残ります。</p>
     <div class="dialog-actions">${button("戻る", "routine-edit", { extra: `data-id="${escape(id)}"` })}
-    ${button("削除する", "confirm", { kind: "primary" })}</div>`, () => {
-    if (!saveData({ ...data, routines: currentRoutines().filter(item => item.id !== id) })) return;
+    ${button("削除する", "confirm", { kind: "primary" })}</div>`, async () => {
+    if (!await saveData({ ...data, routines: currentRoutines().filter(item => item.id !== id) })) return;
     closeDialog();
     paint();
   });
 }
 
-function fileExport() {
-  const backup = JSON.stringify({ app: "REP LIFT", version: 2, profile: data.profile, configured: data.configured,
-    runs: data.runs, workouts: data.workouts, program: data.program, routines: data.routines, cameraSounds: Boolean(data.cameraSounds),
+async function fileExport() {
+  await writes;
+  const saved = committedData;
+  const backup = JSON.stringify({ app: "REP LIFT", version: 3, profile: saved.profile, coachProfile: saved.coachProfile, configured: saved.configured,
+    runs: saved.runs, workouts: saved.workouts, draft: saved.draft, program: saved.program, routines: saved.routines,
+    cameraSounds: saved.cameraSounds, cameraHandsFree: saved.cameraHandsFree,
   }, null, 2);
   if (nativeApp) {
     nativeApp.saveBackup(backup);
@@ -1316,14 +1749,20 @@ async function importFile(file) {
       set[ex.unit === "sec" ? "seconds" : "reps"] > 0 && (set.weight == null || (Number.isFinite(set.weight) && set.weight >= 0));
     const validWorkout = (entry) => validBase(entry) && typeof entry.title === "string" && Array.isArray(entry.items) &&
       entry.items.every((item) => item && Object.hasOwn(T.catalog, item.id) && Array.isArray(item.sets) && item.sets.every((set) => validSet(set, T.catalog[item.id])));
-    const validRun = (entry) => validBase(entry) && Number.isFinite(entry.distance) && entry.distance >= 0 &&
-      (entry.goalSeconds == null || [600, 1200, 1800].includes(entry.goalSeconds));
-    if (parsed?.app !== "REP LIFT" || ![1, 2].includes(parsed.version) || !Array.isArray(parsed.workouts) ||
+    const validRun = (entry) => {
+      const plan = entry?.intervalPlan == null ? null : R.intervalPlan(entry.intervalPlan);
+      return validBase(entry) && Number.isFinite(entry.distance) && entry.distance >= 0 &&
+        (entry.goalSeconds == null || [600, 1200, 1800].includes(entry.goalSeconds)) &&
+        (entry.goalMeters == null || R.distanceGoal(entry.goalMeters) !== null) &&
+        (entry.intervalPlan == null || (plan && Number.isInteger(entry.completedIntervals) &&
+          entry.completedIntervals >= 0 && entry.completedIntervals <= plan.steps.length * plan.rounds));
+    };
+    if (parsed?.app !== "REP LIFT" || ![1, 2, 3].includes(parsed.version) || !Array.isArray(parsed.workouts) ||
       !Array.isArray(parsed.runs) || !parsed.workouts.every(validWorkout) || !parsed.runs.every(validRun)) throw new Error("backup");
-    const program = parsed.version === 2 ? C.readProgram(parsed.program) : null;
-    const routines = parsed.version === 2 ? C.readRoutines(parsed.routines) : [];
-    const cameraSounds = parsed.version === 2 ? parsed.cameraSounds : null;
-    if ((parsed.version === 2 && parsed.program != null && !program) || !routines ||
+    const program = parsed.version >= 2 ? readStoredProgram(parsed.program) : null;
+    const routines = parsed.version >= 2 ? C.readRoutines(parsed.routines) : [];
+    const cameraSounds = parsed.version >= 2 ? parsed.cameraSounds : null;
+    if ((parsed.version >= 2 && parsed.program != null && !program) || !routines ||
         (cameraSounds != null && typeof cameraSounds !== "boolean")) throw new Error("backup settings");
     const merge = (current, incoming) => {
       const entries = new Map(current.map((entry) => [entry.id, entry]));
@@ -1332,11 +1771,16 @@ async function importFile(file) {
     };
     const chronological = (a, b) => new Date(a.date) - new Date(b.date);
     const mergedRoutines = merge(data.routines, routines);
-    if (!saveData({
+    const draft = readDraft(parsed.draft, T.profile(parsed.profile));
+    if (!await saveData({
       ...data,
       workouts: merge(data.workouts, parsed.workouts).sort(chronological), runs: merge(data.runs, parsed.runs).sort(chronological),
+      draft: data.draft ?? (draft && !parsed.workouts.some(entry => entry.id === draft.id) &&
+        !data.workouts.some(entry => entry.id === draft.id) ? draft : null),
       program: data.program ?? program, routines: mergedRoutines.slice(0, C.MAX_ROUTINES),
       cameraSounds: data.cameraSounds ?? cameraSounds ?? null,
+      cameraHandsFree: data.configured ? data.cameraHandsFree : Boolean(parsed.cameraHandsFree),
+      coachProfile: data.coachProfile ?? (parsed.coachProfile ? C.readCoachProfile(parsed.coachProfile) : null),
       profile: data.configured ? data.profile : { ...T.profile(parsed.profile), manualDays: Boolean(parsed.profile?.manualDays) },
       configured: data.configured || Boolean(parsed.configured),
     })) return;
@@ -1364,14 +1808,16 @@ function go(page) {
 }
 
 function route() {
+  if (!database) return;
   const page = location.hash.slice(1);
   if (page === "content") return;
   if (view === "session" && activeMilliseconds) updateDraft({}, false);
   sessionTick = 0;
-  const acceptable = [...nav.map((item) => item.id), "session", "result"];
+  const acceptable = [...nav.map((item) => item.id), "session", "result", "settings", "plan-setup", "plan-preview", "focus"];
   view = acceptable.includes(page) ? page : "today";
   if (view === "session" && !activeDraft()) view = "train";
   if (view === "result" && !result) view = "history";
+  if (view === "plan-preview" && !coachPreviewDraft) view = "plan-setup";
   closeDialog();
   paint();
   root.focus({ preventScroll: true });
@@ -1381,13 +1827,14 @@ function route() {
 
 function paint() {
   shell();
-  const views = { today: todayView, train: trainView, run: runView, session: sessionView, history: historyView, result: resultView, settings: settingsView };
+  const views = { today: todayView, train: trainView, run: runView, session: sessionView, history: historyView,
+    result: resultView, settings: settingsView, "plan-setup": coachSetupView, "plan-preview": coachPreviewView, focus: focusView };
   root.innerHTML = views[view]();
   if (view === "run") updateRun();
   if (view === "session") updateSetBest();
 }
 
-function updateSessionDOM() {
+async function updateSessionDOM() {
   if (view !== "session") return;
   const draft = activeDraft();
   if (!draft || draft.reviewing) return;
@@ -1400,7 +1847,7 @@ function updateSessionDOM() {
     const remaining = draft.restUntil - Date.now();
     const seconds = Math.ceil(remaining / 1000);
     if (seconds <= 0) {
-      if (updateDraft({ restUntil: null }, Boolean(rest)) && rest && !document.hidden) {
+      if (await updateDraft({ restUntil: null }, Boolean(rest)) && rest && view === "session" && !document.hidden) {
         if (data.cameraSounds === true && remaining > -1000) nativeApp?.playRestCue?.();
         notify("休憩終了。次のセットを始められます。");
       }
@@ -1427,13 +1874,19 @@ function adjustSessionRest({ delta }) {
 const actions = {
   profile: () => openDialog("トレーニング設定", profileForm(true)),
   "today-options": todayDialog,
-  "short-plan": () => updateToday({ minutes: displayedPlan().timeBudgetMinutes === 5 ? (todayProgramSlot() ? currentProgram().minutes : data.profile.minutes) : 5 }),
-  "reset-today": () => {
-    if (saveData({ ...data, today: null })) { closeDialog(); paint(); }
+  "reset-today": async () => {
+    if (await saveData({ ...data, today: null })) { closeDialog(); paint(); }
   },
   "start-plan": startPlan,
-  "coach-setup": () => coachSetup(),
-  "coach-back-to-setup": () => coachSetup(coachPreviewDraft),
+  "coach-setup": startCoachSetup,
+  "coach-back-to-setup": () => go("plan-setup"),
+  "coach-relax": () => { coachSetupDraft = { ...coachSetupDraft, regionMode: "prefer" }; go("plan-setup"); },
+  "coach-confirm": confirmCoachSetup,
+  "plan-exit": () => go(planReturn),
+  "focus-setup": startFocusSetup,
+  "focus-exit": () => go(focusReturn),
+  "focus-start": () => beginSession(focusPlan),
+  "undo-adjustments": undoAdjustments,
   "coach-schedule": coachSchedule,
   "coach-move": ({ id }) => coachMove(id),
   "coach-skip": ({ id }) => coachSkip(id),
@@ -1474,21 +1927,17 @@ const actions = {
     if (from >= 0 && from < items.length && to >= 0 && to < items.length) [items[from], items[to]] = [items[to], items[from]];
   }),
   "resume-session": () => { closeDialog(); go("session"); },
+  "leave-session": () => go("train"),
   "replace-session": () => confirmAction?.(),
   single: ({ id }) => { closeDialog(); singleSession(id); },
   detail: ({ id }) => detail(id),
-  "camera-reps": () => {
-    const draft = activeDraft();
-    if (view !== "session" || !draft || draft.reviewing || (draft.restUntil ?? 0) > Date.now()) return;
-    receiveCameraRepResult();
-    const { id, target } = currentItem(draft);
-    nativeApp?.openCameraRepCount?.(id, cameraSetKey(draft), target, data.cameraSounds === true);
-  },
-  "adjust-count": ({ delta }) => {
+  "camera-reps": () => openCameraSession(false),
+  "camera-workout": () => openCameraSession(true),
+  "adjust-count": async ({ delta }) => {
     const draft = activeDraft();
     const value = Number($("#count-input")?.value);
     const count = Math.max(0, Math.min(9999, Math.round((Number.isFinite(value) ? value : draft.count) + Number(delta))));
-    if (!updateDraft({ count, countEdited: true }, false)) return;
+    if (!await updateDraft({ count, countEdited: true }, false) || !$("#count-input")) return;
     $("#count-input").value = count;
     updateSetBest();
   },
@@ -1504,15 +1953,35 @@ const actions = {
   "undo-set": undoSet,
   "replace-exercise": replaceExercise,
   "use-exercise": ({ id }) => useExercise(id),
+  "add-set": addSet,
+  "add-exercise": addExercise,
   "edit-set": ({ group, index }) => editSet(Number(group), Number(index)),
   review: () => updateDraft({ reviewing: true, restUntil: null, elapsedStart: null, count: counterValue(activeDraft()) }),
   "back-session": () => updateDraft({ reviewing: false }),
-  "discard-session": () => openDialog("このセッションを破棄しますか？", `<p>まだ保存していないセットの記録が削除されます。</p><div class="dialog-actions">${button("破棄する", "confirm")}${button("続ける", "close", { kind: "primary" })}</div>`, () => {
-    if (saveData({ ...data, draft: null })) { activeMilliseconds = 0; closeDialog(); go("train"); }
+  "discard-session": () => openDialog("このセッションを破棄しますか？", `<p>途中のセット記録が削除されます。</p><div class="dialog-actions">${button("破棄する", "confirm")}${button("続ける", "close", { kind: "primary" })}</div>`, async () => {
+    if (await saveData({ ...data, draft: null })) { activeMilliseconds = 0; closeDialog(); go("train"); }
   }),
   "run-mode": ({ mode }) => { gpsMode = mode === "gps"; paint(); },
-  "run-goal": ({ seconds }) => { selectedRunGoal = R.timeGoal(Number(seconds)); paint(); },
-  "start-run": () => { tracker.start({ gps: gpsMode, goalSeconds: selectedRunGoal }); paint(); },
+  "run-goal": ({ seconds, meters }) => {
+    selectedRunGoal = R.timeGoal(Number(seconds));
+    selectedRunDistance = R.distanceGoal(Number(meters));
+    paint();
+  },
+  "run-practice": ({ practice }) => { runPractice = practice; paint(); },
+  "run-add-step": () => {
+    if (customIntervals.steps.length >= R.maxIntervalSteps) return;
+    const { type } = customIntervals.steps.at(-1);
+    customIntervals.steps.push({ type: type === "run" ? "walk" : "run", seconds: 60 });
+    paint();
+    $(`[data-run-step-type="${customIntervals.steps.length - 1}"]`)?.focus();
+  },
+  "run-remove-step": ({ index }) => {
+    if (customIntervals.steps.length <= 1) return;
+    customIntervals.steps.splice(Number(index), 1);
+    paint();
+    $(`[data-run-step-type="${Math.min(Number(index), customIntervals.steps.length - 1)}"]`)?.focus();
+  },
+  "start-run": startSelectedRun,
   "pause-run": () => { tracker.pause(); paint(); },
   "resume-run": () => { tracker.resume(); paint(); },
   "finish-run": async () => {
@@ -1549,6 +2018,21 @@ document.addEventListener("click", (event) => {
 });
 document.addEventListener("input", (event) => {
   const input = event.target;
+  if (input.form?.dataset.form === "coach-setup") coachSetupDraft = readSetupFields(input.form);
+  if (input.form?.dataset.form === "focus") {
+    const values = readSetupFields(input.form);
+    focusDraft = { ...focusDraft, regions: values.regions, regionMode: values.regionMode, devices: values.devices, readiness: values.readiness };
+    focusPlan = null;
+    $("#focus-menu").replaceChildren();
+  }
+  for (const error of input.form?.querySelectorAll(".field-error") ?? []) error.hidden = true;
+  if (input.matches(".run-interval-editor input, .run-interval-editor select")) {
+    const { runStepType, runStepSeconds } = input.dataset;
+    if (runStepType != null && Object.hasOwn(runIntervalNames, input.value)) customIntervals.steps[runStepType].type = input.value;
+    if (runStepSeconds != null) customIntervals.steps[runStepSeconds].seconds = input.valueAsNumber;
+    if (input.id === "run-rounds") customIntervals.rounds = input.valueAsNumber;
+    $("#run-interval-error").hidden = true;
+  }
   if (input.id === "library-search") {
     libraryQuery = input.value;
     $("#library-items").innerHTML = libraryItems();
@@ -1564,11 +2048,13 @@ document.addEventListener("input", (event) => {
     updateSetBest();
   }
 });
-document.addEventListener("change", (event) => {
+document.addEventListener("change", async (event) => {
   if (event.target.id === "import-file") importFile(event.target.files[0]);
-  if (event.target.id === "camera-sounds" && !saveData({ ...data, cameraSounds: event.target.checked })) {
-    event.target.checked = Boolean(data.cameraSounds);
+  const cameraSetting = { "camera-sounds": "cameraSounds", "camera-hands-free": "cameraHandsFree" }[event.target.id];
+  if (cameraSetting && !await saveData({ ...data, [cameraSetting]: event.target.checked })) {
+    event.target.checked = Boolean(data[cameraSetting]);
   }
+  if (event.target.id === "set-effort") updateDraft({ setEffort: event.target.value || null }, false);
   if (event.target.dataset.historyExercise) historyExercise(event.target.dataset.historyExercise, Number(event.target.value));
   if (event.target.hasAttribute("data-routine-exercise")) {
     const rows = [...event.target.form.querySelectorAll("[data-routine-exercise]")];
@@ -1579,7 +2065,7 @@ document.addEventListener("change", (event) => {
     });
   }
 });
-document.addEventListener("submit", (event) => {
+document.addEventListener("submit", async (event) => {
   const form = event.target;
   if (!form.dataset.form) return;
   event.preventDefault();
@@ -1587,17 +2073,20 @@ document.addEventListener("submit", (event) => {
   if (form.dataset.form === "edit-record") return saveRecordEdit(form);
   if (form.dataset.form === "save-run") return saveRun(form);
   if (form.dataset.form === "edit-set") return saveSetEdit(form);
-  if (form.dataset.form === "coach-setup") return coachPreview(form);
+  if (form.dataset.form === "coach-setup") return previewCoachSetup(form);
+  if (form.dataset.form === "focus") return previewFocus(form);
+  if (form.dataset.form === "add-exercise") return appendExercise(form);
   if (form.dataset.form === "coach-move") return updateCoachSlot(form.dataset.id, new FormData(form).get("day"));
   if (form.dataset.form === "routine-builder") return saveRoutine(form);
   if (form.dataset.form === "today-options") {
-    const { equipment, minutes, readiness } = Object.fromEntries(new FormData(form));
-    return updateToday({ equipment, minutes: Number(minutes), readiness });
+    const { minutes, readiness } = Object.fromEntries(new FormData(form));
+    return updateToday({ minutes: minutes ? Number(minutes) : null, readiness });
   }
   if (form.dataset.form === "profile") {
-    const values = Object.fromEntries(new FormData(form));
-    const profile = { ...T.profile(values), manualDays: values.days !== "auto" };
-    if (!saveData({ ...data, profile, configured: true })) return;
+    const values = readSetupFields(form);
+    if (values.regionMode === "only" && !values.regions.length) return showFieldError(form, "regions", "鍛えたい部位を1つ以上選んでください。");
+    const preferences = C.readCoachProfile({ ...coachProfile(), ...values });
+    if (!await saveData({ ...data, coachProfile: preferences, configured: true })) return;
     closeDialog();
     paint();
     notify("トレーニング設定を保存しました。");
@@ -1608,11 +2097,24 @@ window.addEventListener("hashchange", route);
 document.addEventListener("visibilitychange", () => {
   sessionTick = 0;
   if (activeMilliseconds && activeDraft()) updateDraft({}, false);
+  if (!document.hidden) {
+    flushSharedDays();
+    refreshSchedule();
+  }
 });
 window.addEventListener("pagehide", () => {
   if (activeMilliseconds && activeDraft()) updateDraft({}, false);
 });
 setInterval(updateSessionDOM, 250);
-if (runState.phase === "finished" && data.runs.some(({ id }) => id === runState.id)) tracker.acknowledgeSaved(runState.id);
-route();
-receiveCameraRepResult();
+store.load(readData).then(async (loaded) => {
+  database = loaded.database;
+  committedData = data = loaded.data;
+  flushSharedDays();
+  if (runState.phase === "finished" && data.runs.some(({ id }) => id === runState.id)) tracker.acknowledgeSaved(runState.id);
+  route();
+  await receiveCameraRepResult();
+  await refreshSchedule();
+}).catch(error => {
+  console.error("REP LIFT migration", error);
+  root.innerHTML = `<section class="card"><h1>記録を読み込めませんでした</h1><p>アプリを開き直してください。</p></section>`;
+});
