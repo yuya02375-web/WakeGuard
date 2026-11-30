@@ -444,8 +444,9 @@ async function openCameraSession(batch) {
   const draft = activeDraft();
   if (view !== "session" || !draft || draft.reviewing || (draft.restUntil ?? 0) > Date.now()) return;
   const { id, target } = currentItem(draft);
-  if ((batch || id === "plank") && nativeApp?.openCameraWorkout) {
-    const sets = cameraWorkoutSets(draft);
+  if ((batch || id === "plank" || data.cameraHandsFree) && nativeApp?.openCameraWorkout) {
+    const queue = cameraWorkoutSets(draft);
+    const sets = batch ? queue : queue.slice(0, 1);
     if (sets.length) nativeApp.openCameraWorkout(JSON.stringify({ sets: sets.map(({ group, ...set }) => set),
       sounds: data.cameraSounds === true, handsFree: data.cameraHandsFree }));
   } else {
@@ -464,6 +465,7 @@ function sessionView() {
   const logged = loggedSets(draft);
   const resting = Boolean(draft.restUntil && draft.restUntil > Date.now());
   const actual = counterValue(draft);
+  const canUseCamera = nativeApp?.supportsCameraRepCount?.(ex.id);
   const next = activeSets.length + 1 < item.sets ? `同じ種目のセット ${activeSets.length + 2}` : T.catalog[draft.items[draft.index + 1]?.id]?.name;
   return `<div class="work-screen-head">${button("筋トレに戻る", "leave-session", { kind: "ghost" })}
     ${button("終了・保存", "review", { glyph: "check" })}</div>
@@ -486,16 +488,18 @@ function sessionView() {
             <label class="field count-field"><span>実際の${ex.unit === "sec" ? "秒数" : "回数"}</span><input id="count-input" type="number" inputmode="numeric" min="1" max="9999" step="1" placeholder="${item.target}" value="${actual || (draft.countEdited ? "0" : "")}" ${draft.elapsedStart ? "disabled" : ""}></label>
             ${ex.load ? `<label class="field count-field"><span>使用重量（kg）</span><input id="weight-input" type="number" inputmode="decimal" min="0" max="500" step="0.1" value="${escape(draft.weight)}"></label>` : ""}
           </div>
-          ${ex.unit === "sec" ? `<div class="action-row set-timer">${button(draft.elapsedStart ? "タイマーを停止" : "タイマー開始", "set-timer", { glyph: "clock" })}${draft.elapsedStart ? '<output id="rep-count" aria-label="経過秒数">' + actual + '</output>秒' : ""}</div>` : ""}
+          ${ex.unit === "sec" ? `<div class="action-row set-timer">${button(draft.elapsedStart ? "タイマーを停止" : "タイマー開始", "set-timer", { glyph: "clock" })}${draft.elapsedStart
+            ? '<output id="rep-count" aria-label="経過秒数">' + actual + '</output>秒'
+            : canUseCamera ? button("カメラで計る", "camera-reps", { glyph: "camera" }) : ""}</div>` : ""}
           <label class="set-effort"><span>セットのきつさ</span><select id="set-effort" aria-label="セットのきつさ"><option value="">あとで選ぶ</option>${Object.entries(effortNames).map(([id, name]) =>
             `<option value="${id}" ${draft.setEffort === id ? "selected" : ""}>${name}</option>`).join("")}</select></label>
           <div class="set-commit">
             ${button(actual || draft.countEdited || draft.elapsedStart ? "実績を記録" : `${item.target}${unit(ex)}できた`, "log-set", { kind: "primary", glyph: "check", extra: `data-key="${escape(setCommitKey(draft))}"` })}
             <span id="set-delta" class="chip active" hidden></span>
           </div>
-          ${nativeApp?.supportsCameraRepCount?.(ex.id) ? `<div class="camera-actions">
-            ${button(ex.unit === "sec" ? "カメラで計る" : "カメラで数える", "camera-reps", { glyph: "camera" })}
-            ${nativeApp?.openCameraWorkout && !draft.single && cameraWorkoutSets(draft).length > 1 && ex.unit !== "sec"
+          ${canUseCamera ? `<div class="camera-actions">
+            ${ex.unit === "reps" ? button("カメラで数える", "camera-reps", { glyph: "camera" }) : ""}
+            ${nativeApp?.openCameraWorkout && !draft.single && !draft.elapsedStart && cameraWorkoutSets(draft).length > 1
               ? button("カメラで続けて計測", "camera-workout", { glyph: "layers" }) : ""}</div>` : ""}
           ${ex.unit === "reps" ? `<details class="rep-adjustments"><summary>1回ずつ数える</summary><div class="action-row">
           ${button("−1回", "adjust-count", { extra: 'data-delta="-1" aria-label="1回減らす"' })}
@@ -711,7 +715,7 @@ async function saveSetEdit(form) {
 function reviewView(draft) {
   const count = loggedSets(draft);
   return `${titleBlock("筋トレを保存", `${escape(draft.title)} · ${count}セット`)}
-    <section class="card review-card">${section("今日のきつさは？", "次のメニューの目安回数に反映します。")}
+    <section class="card review-card">${section("今日のきつさは？", "今後の予定の調整に使います。")}
       ${count ? `${setLog(draft)}<form data-form="save-workout"><fieldset class="effort"><legend>運動のきつさ</legend><div class="segmented">
         <label><input type="radio" name="effort" value="easy"><span>余裕があった</span></label>
         <label><input type="radio" name="effort" value="normal" checked><span>ちょうどいい</span></label>
@@ -743,10 +747,12 @@ async function saveWorkout(form) {
   if (data.workouts.some(({ id }) => id === entry.id)) return;
   const comparison = T.compareWorkout(entry, data.workouts, { ...data.profile, equipment: draft.equipment });
   const next = adaptedData(addSharedDay({ ...data, workouts: [...data.workouts, entry], draft: null }, entry.activityDay));
+  const changes = next.adjustments !== data.adjustments ? next.adjustments.changes : [];
   if (!await saveData(next)) return;
   flushSharedDays();
   activeMilliseconds = 0;
-  result = { kind: "workout", title: entry.title, subtitle: `${entry.items.length}種目 · ${entry.items.reduce((total, item) => total + item.sets.length, 0)}セット`, comparison };
+  result = { kind: "workout", title: entry.title, subtitle: `${entry.items.length}種目 · ${entry.items.reduce((total, item) => total + item.sets.length, 0)}セット`,
+    comparison, changes };
   go("result");
 }
 
@@ -1090,7 +1096,6 @@ function historyExercise(id, preferredWeight) {
   openDialog(`${ex.name}の推移`, `${weightSelector}<div class="records-exercise-summary">
     <dl class="progress-numbers"><div><dt>前回</dt><dd>${label(progress.previous)}</dd></div><div><dt>自己ベスト</dt><dd>${label(progress.best)}</dd></div><div><dt>今回</dt><dd>${label(progress.latest)}</dd></div></dl>
     <p class="form-note">前回との差 ${delta(progress.previous)} · 自己ベストとの差 ${delta(progress.best)}</p>
-    <p class="next-target"><strong>次の目安 ${label(progress.next.target)}</strong> <span>${escape(progress.next.reason)}</span></p>
     </div>${recordChart(progress.timeline.slice(0, 8).reverse(), label)}`);
 }
 
@@ -1103,7 +1108,7 @@ function comparisonMarkup(comparison) {
   return values ? `<div class="result-list">${values}</div>` : empty("history", "運動を記録しました", "履歴から今回の内容を確認できます。");
 }
 
-function workoutComparisonMarkup(comparison, showAdvice = false) {
+function workoutComparisonMarkup(comparison) {
   return `<div class="result-list">${comparison.map((item) => {
     const label = (value) => value == null ? "—" : `${number(value)}${item.unit}`;
     const gain = item.delta > 0 ? `自己ベスト＋${number(item.delta)}${item.unit}` : item.delta === null ? "初記録" : item.delta === 0 ? "自己ベストと同じ" : "";
@@ -1112,7 +1117,6 @@ function workoutComparisonMarkup(comparison, showAdvice = false) {
       <dl class="progress-numbers"><div><dt>前回</dt><dd>${label(item.previous)}</dd></div>
         <div><dt>自己ベスト</dt><dd>${label(item.best)}</dd></div>
         <div><dt>今回</dt><dd>${label(item.value)}</dd></div></dl>
-      ${showAdvice && item.nextTarget ? `<p class="next-target"><strong>次回 ${label(item.nextTarget)}</strong> <span>${escape(item.nextReason)}</span></p>` : ""}
       </article>`;
   }).join("")}</div>`;
 }
@@ -1139,7 +1143,8 @@ function resultView() {
   return `${titleBlock(renewed ? "自己ベスト更新！" : "運動を記録しました", `${escape(result.title)} · ${result.subtitle}`)}
     <section class="card result-card">
       ${section("今回の結果", workout ? "" : "自己ベストとの比較", `<span class="section-icon">${icon(renewed ? "trophy" : "check")}</span>`)}
-      ${workout ? workoutComparisonMarkup(result.comparison, true) : recordRunGoal(result) + comparisonMarkup(result.comparison) + lapMarkup(result.lapSeconds)}
+      ${workout ? workoutComparisonMarkup(result.comparison) : recordRunGoal(result) + comparisonMarkup(result.comparison) + lapMarkup(result.lapSeconds)}
+      ${result.changes?.length ? `<div class="plan-section"><h2>次の予定の変更</h2>${adaptationRows(result.changes)}</div>` : ""}
       <div class="action-row">${linkButton("記録を見る", "history", "history")}${linkButton("今日の画面へ", "today")}</div>
     </section>`;
 }
