@@ -2,11 +2,14 @@
 """Verify the camera counter through the signed app on a private Android emulator."""
 
 import argparse
+from io import BytesIO
 from pathlib import Path
 import re
 import subprocess
 import time
 from xml.etree import ElementTree
+
+from PIL import Image, ImageChops
 
 from verify_rep_lift_link import TRAINING, adb, label_matches, launch, read_node, shell, tap, tap_label, visible_nodes
 
@@ -100,6 +103,16 @@ def capture_diagnostics():
     try:
         image = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=15)
         Path("replift-camera-failure.png").write_bytes(image)
+        with Image.open(BytesIO(image)) as screen:
+            width, height = screen.size
+            camera_crop = (width // 12, height * 7 // 20, width * 11 // 12, height * 11 // 20)
+            reference = screen.crop(camera_crop).convert("RGB")
+        for sample in range(1, 7):
+            time.sleep(4)
+            next_frame = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=15)
+            with Image.open(BytesIO(next_frame)) as screen:
+                delta = ImageChops.difference(reference, screen.crop(camera_crop).convert("RGB")).getbbox()
+                print(f"Camera preview sample {sample}: changed area {delta}", flush=True)
         for node in visible_nodes():
             label = node.get("text") or node.get("content-desc") or ""
             if label:
@@ -133,11 +146,14 @@ def verify_continuous_camera():
     tap_workout_action("カメラで続けて計測")
     read_node("カメラ計測・セット 1 / 2", package=TRAINING)
     first, confirm = read_detected_count("セットを記録")
+    print(f"Detected {first} repetitions in camera set 1", flush=True)
     tap(confirm)
     read_node("カメラ計測・セット 2 / 2", package=TRAINING)
     read_node("休憩 あと", exact=False, package=TRAINING)
     tap_label("休憩を終了")
+    print("Rest cleared with the original camera preview still open", flush=True)
     second, confirm = read_detected_count("セットを確認")
+    print(f"Detected {second} repetitions in camera set 2", flush=True)
     tap(confirm)
 
     read_node("筋トレを保存", package=TRAINING)

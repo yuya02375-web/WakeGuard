@@ -359,6 +359,8 @@ def verify_location_denial():
     tap_label("終了・保存", scroll=True)
     read_node("ランを保存", scroll=True)
     read_node("時間目標 10分", exact=False, scroll=True, package=TRAINING)
+    tap_label("保存する", scroll=True)
+    read_node("10分の時間目標 ·", exact=False, scroll=True, package=TRAINING)
     print("Verified Android permission denial falls back to the run timer", flush=True)
     print("Verified Android permission denial preserves the selected 10-minute time goal", flush=True)
 
@@ -440,6 +442,8 @@ def verify_distance_goal():
 
 
 def verify_interval_denial():
+    # The last test denied this permission on the same install. Reset Android's
+    # prompt flags while retaining its saved run and other history.
     for name in ("ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"):
         shell("pm", "clear-permission-flags", TRAINING, f"android.permission.{name}", "user-set", "user-fixed")
     launch(TRAINING)
