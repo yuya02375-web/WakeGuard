@@ -125,6 +125,8 @@ def capture_diagnostics():
                    "shell", "dumpsys", "window", "displays")
     print_filtered("Camera logs", r"repcamera|camerax|cameraservice|camera2cameraimpl|mlkit|jank|fatal exception",
                    "logcat", "-d", "-t", "1200")
+    print_filtered("Pose analysis diagnostics", r"repcamera",
+                   "logcat", "-d", "-s", "RepCamera:D", "*:S")
 
 
 def begin_pushups():
@@ -186,6 +188,8 @@ def verify_continuous_camera():
 def verify_camera(args):
     # Keep the release-check viewport consistent across camera fixtures.
     shell("wm", "density", "320")
+    if args.fixture_reps:
+        shell("setprop", "log.tag.RepCamera", "DEBUG")
     if args.rotation is not None:
         shell("settings", "put", "system", "accelerometer_rotation", "0")
         shell("settings", "put", "system", "user_rotation", str(args.rotation // 90))

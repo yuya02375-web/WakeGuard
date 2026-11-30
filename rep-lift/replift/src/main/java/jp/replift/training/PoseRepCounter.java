@@ -15,7 +15,7 @@ final class PoseRepCounter {
     private static final double MAX_CRUNCH_SUPPORT_SHIFT = 13;
 
     private enum Exercise { PUSHUP, KNEE_PUSHUP, SQUAT, CRUNCH, PLANK }
-    private enum Position { UNSUITABLE, START, MIDDLE, TURN }
+    enum Position { UNSUITABLE, START, MIDDLE, TURN }
     private enum Phase { FIND_START, FIND_TURN, RETURN_TO_START }
 
     static final class Point {
@@ -53,12 +53,21 @@ final class PoseRepCounter {
         final boolean tracking;
         final boolean ready;
         final boolean atStart;
+        final Position position;
+        final boolean alternativeTurn;
 
         Update(int count, boolean tracking, boolean ready, boolean atStart) {
+            this(count, tracking, ready, atStart, Position.UNSUITABLE, false);
+        }
+
+        Update(int count, boolean tracking, boolean ready, boolean atStart,
+               Position position, boolean alternativeTurn) {
             this.count = count;
             this.tracking = tracking;
             this.ready = ready;
             this.atStart = atStart;
+            this.position = position;
+            this.alternativeTurn = alternativeTurn;
         }
     }
 
@@ -162,6 +171,7 @@ final class PoseRepCounter {
 
     boolean measuresTime() { return exercise == Exercise.PLANK; }
     int plankRemainderMillis() { return (int) (plankMillis % 1000); }
+    String phaseName() { return phase.name(); }
 
     /** For an interruption such as pausing or switching cameras. Completed reps remain. */
     void resetTracking() {
@@ -208,12 +218,13 @@ final class PoseRepCounter {
         }
 
         Position position = trackedSide == 0 ? leftPosition : rightPosition;
+        boolean alternativeTurn = (trackedSide == 0 ? rightPosition : leftPosition) == Position.TURN;
         boolean tracking = Math.max(leftConfidence, rightConfidence) >= MIN_CONFIDENCE;
         if (trackedSide == -1 || position == Position.UNSUITABLE) {
             if (lastPosition >= 0 && elapsedMillis - lastPosition > TRACKING_GAP_MS) clearCycle();
             candidateSince = -1;
             plankLastFrame = -1;
-            latest = new Update(count, tracking, false, false);
+            latest = new Update(count, tracking, false, false, Position.UNSUITABLE, alternativeTurn);
             return latest;
         }
 
@@ -224,12 +235,12 @@ final class PoseRepCounter {
                 count = (int) (plankMillis / 1000);
             }
             plankLastFrame = allowCounting ? elapsedMillis : -1;
-            latest = new Update(count, true, true, true);
+            latest = new Update(count, true, true, true, position, alternativeTurn);
             return latest;
         }
         advance(position, elapsedMillis, trackedSide == 0 ? left : right, allowCounting);
         latest = new Update(count, true, phase != Phase.FIND_START,
-                phase == Phase.FIND_TURN && position == Position.START);
+                phase == Phase.FIND_TURN && position == Position.START, position, alternativeTurn);
         return latest;
     }
 

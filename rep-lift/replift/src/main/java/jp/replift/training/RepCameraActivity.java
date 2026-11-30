@@ -65,6 +65,7 @@ import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions;
 import org.json.JSONArray;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
@@ -426,6 +427,7 @@ public final class RepCameraActivity extends ComponentActivity {
         counter = new PoseRepCounter(exercise);
         startGate = new PoseRepCounter.StartGate(false);
         stillness.reset();
+        if (analyzer != null) analyzer.nextSet();
         updateSetDetails();
         if (restUntil > 0) updateRest();
         else showStatus(R.string.rep_camera_framing);
@@ -459,6 +461,7 @@ public final class RepCameraActivity extends ComponentActivity {
         PoseRepCounter.Update update = counter.update(elapsedMillis, left, right, startGate.isCounting());
         boolean hadStarted = startGate.hasStarted();
         int countdown = startGate.observe(elapsedMillis, update);
+        if (analyzer != null) analyzer.describePose(elapsedMillis, update);
         if (!hadStarted && startGate.hasStarted()) playTone(ToneGenerator.TONE_PROP_BEEP, 180, false);
         boolean added = count != update.count;
         if (added) {
@@ -520,12 +523,13 @@ public final class RepCameraActivity extends ComponentActivity {
     }
 
     private final class CameraAnalyzer implements ImageAnalysis.Analyzer {
-        private final PoseDetector detector = PoseDetection.getClient(new PoseDetectorOptions.Builder()
-                .setDetectorMode(PoseDetectorOptions.STREAM_MODE).build());
+        private PoseDetector detector;
         private final int generation;
+        private final PoseDiagnostics diagnostics = Log.isLoggable(TAG, Log.DEBUG) ? new PoseDiagnostics() : null;
         private boolean processing;
         private boolean stopped;
         private int consecutiveErrors;
+        private int setGeneration;
 
         CameraAnalyzer(int generation) {
             this.generation = generation;
@@ -544,12 +548,18 @@ public final class RepCameraActivity extends ComponentActivity {
                 return;
             }
             long elapsedMillis = SystemClock.elapsedRealtime();
+            int frameSet = setGeneration;
             processing = true;
             try {
+                if (detector == null) {
+                    detector = PoseDetection.getClient(new PoseDetectorOptions.Builder()
+                            .setDetectorMode(PoseDetectorOptions.STREAM_MODE).build());
+                    if (diagnostics != null) Log.d(TAG, "Pose detector opened for set " + (completed.size() + 1));
+                }
                 InputImage input = InputImage.fromMediaImage(image, proxy.getImageInfo().getRotationDegrees());
                 detector.process(input).addOnCompleteListener(getMainExecutor(), task -> {
                     try {
-                        if (!stopped) {
+                        if (!stopped && frameSet == setGeneration) {
                             if (task.isSuccessful()) {
                                 consecutiveErrors = 0;
                                 cancelCameraTimeout();
@@ -560,14 +570,14 @@ public final class RepCameraActivity extends ComponentActivity {
                             }
                         }
                     } finally {
-                        finishFrame(proxy);
+                        finishFrame(proxy, frameSet);
                     }
                 });
             } catch (RuntimeException failure) {
                 try {
                     failedFrame(elapsedMillis);
                 } finally {
-                    finishFrame(proxy);
+                    finishFrame(proxy, frameSet);
                 }
             }
         }
@@ -579,15 +589,71 @@ public final class RepCameraActivity extends ComponentActivity {
             }
         }
 
-        private void finishFrame(ImageProxy proxy) {
+        private void finishFrame(ImageProxy proxy, int frameSet) {
             proxy.close();
             processing = false;
-            if (stopped) detector.close();
+            if (stopped || frameSet != setGeneration) closeDetector();
+        }
+
+        void nextSet() {
+            setGeneration++;
+            consecutiveErrors = 0;
+            if (diagnostics != null) diagnostics.reset();
+            // Let the current task finish before closing its client. The next
+            // analyzed frame will start a fresh streaming detector after rest.
+            if (!processing) closeDetector();
+        }
+
+        void describePose(long frameTime, PoseRepCounter.Update update) {
+            if (diagnostics != null) diagnostics.record(frameTime, update);
+        }
+
+        private void closeDetector() {
+            if (detector != null) {
+                detector.close();
+                detector = null;
+            }
         }
 
         void stop() {
             stopped = true;
-            if (!processing) detector.close();
+            if (!processing) closeDetector();
+        }
+    }
+
+    private final class PoseDiagnostics {
+        private final int[] poses = new int[PoseRepCounter.Position.values().length];
+        private long windowStart;
+        private long lastFrame;
+        private long largestGap;
+        private long longestAnalysis;
+        private int armedFrames;
+        private int alternateTurns;
+
+        void record(long now, PoseRepCounter.Update update) {
+            if (windowStart == 0) windowStart = now;
+            if (lastFrame != 0) largestGap = Math.max(largestGap, now - lastFrame);
+            lastFrame = now;
+            longestAnalysis = Math.max(longestAnalysis, SystemClock.elapsedRealtime() - now);
+            poses[update.position.ordinal()]++;
+            if (startGate.isCounting()) armedFrames++;
+            if (update.alternativeTurn) alternateTurns++;
+            if (now - windowStart < 2000) return;
+            Log.d(TAG, "Set " + (completed.size() + 1) + " start=" + poses[PoseRepCounter.Position.START.ordinal()]
+                    + " middle=" + poses[PoseRepCounter.Position.MIDDLE.ordinal()]
+                    + " turn=" + poses[PoseRepCounter.Position.TURN.ordinal()]
+                    + " unsuitable=" + poses[PoseRepCounter.Position.UNSUITABLE.ordinal()]
+                    + " alternateTurn=" + alternateTurns + " armed=" + armedFrames
+                    + " phase=" + counter.phaseName() + " count=" + update.count
+                    + " maxFrameGapMs=" + largestGap + " maxAnalysisMs=" + longestAnalysis);
+            reset();
+            lastFrame = now;
+        }
+
+        void reset() {
+            Arrays.fill(poses, 0);
+            windowStart = lastFrame = largestGap = longestAnalysis = 0;
+            armedFrames = alternateTurns = 0;
         }
     }
 
