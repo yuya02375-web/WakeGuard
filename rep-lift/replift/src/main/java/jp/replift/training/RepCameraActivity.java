@@ -640,6 +640,7 @@ public final class RepCameraActivity extends ComponentActivity {
             if (update.alternativeTurn) alternateTurns++;
             if (now - windowStart < 2000) return;
             Log.d(TAG, "Set " + (completed.size() + 1) + " start=" + poses[PoseRepCounter.Position.START.ordinal()]
+                    + " nearStart=" + poses[PoseRepCounter.Position.NEAR_START.ordinal()]
                     + " middle=" + poses[PoseRepCounter.Position.MIDDLE.ordinal()]
                     + " turn=" + poses[PoseRepCounter.Position.TURN.ordinal()]
                     + " unsuitable=" + poses[PoseRepCounter.Position.UNSUITABLE.ordinal()]

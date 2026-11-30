@@ -43,11 +43,13 @@ public final class VerifyPoseRepCounter {
         verifySlowCamera();
         verifyKneeSupport();
         verifyStartGate();
+        verifyPushupStartHysteresis("pushup", PUSH_START, PUSH_TURN, 14);
+        verifyPushupStartHysteresis("kneePushup", KNEE_PUSH_START, KNEE_PUSH_TURN, 34);
         verifyPlank();
         verifyStillness();
         System.out.println("Verified push-up, knee push-up, squat and crunch trajectories, start countdown, "
                 + "shallow motions, jitter, occlusion, side change, mirrored input, restored counts, "
-                + "plank timing and five seconds of stillness for hands-free recording");
+                + "push-up countdown hysteresis, plank timing and five seconds of stillness for hands-free recording");
     }
 
     private static void verifyPlank() {
@@ -244,6 +246,59 @@ public final class VerifyPoseRepCounter {
         check(gate.isCounting() && recovered.count == 1, "reacquisition preserves completed reps only");
         gate.suspend();
         check(gate.hasStarted() && !gate.isCounting(), "camera pause preserves set start status");
+    }
+
+    private static void verifyPushupStartHysteresis(String exercise, PoseRepCounter.Side start,
+                                                     PoseRepCounter.Side turn, int elbowShift) {
+        PoseRepCounter.Point elbow = new PoseRepCounter.Point(start.elbow.x + elbowShift,
+                start.elbow.y, start.elbow.confidence);
+        PoseRepCounter.Side near = new PoseRepCounter.Side(start.shoulder, elbow, start.wrist,
+                start.hip, start.knee, start.ankle);
+        PoseRepCounter.Side lowered = interpolate(start, turn, 0.54f);
+        PoseRepCounter.Point obscured = new PoseRepCounter.Point(elbow.x, elbow.y, 0.20f);
+        PoseRepCounter.Side lowConfidence = new PoseRepCounter.Side(start.shoulder, obscured, start.wrist,
+                start.hip, start.knee, start.ankle);
+
+        PoseRepCounter counter = new PoseRepCounter(exercise);
+        PoseRepCounter.StartGate gate = new PoseRepCounter.StartGate(false);
+        long now = 0;
+        for (int frame = 0; frame < 40; frame++, now += 100) {
+            var update = counter.update(now, near, null, gate.isCounting());
+            check(update.position == PoseRepCounter.Position.NEAR_START && gate.observe(now, update) == -1,
+                    exercise + " near-top geometry alone cannot start a countdown");
+        }
+
+        boolean sawCountdown = false;
+        for (PoseRepCounter.Side interruption : new PoseRepCounter.Side[]{lowered, turn, lowConfidence, null}) {
+            for (int frame = 0; frame < 24; frame++, now += 100) {
+                var update = counter.update(now, frame < 2 || frame % 3 == 2 ? start : near, null, gate.isCounting());
+                sawCountdown |= gate.observe(now, update) > 0;
+                check(!gate.isCounting(), exercise + " previous hold cannot survive a real interruption");
+            }
+            var update = counter.update(now, interruption, null, gate.isCounting());
+            check(gate.observe(now, update) == -1, exercise + " lowering or losing confidence resets the hold");
+            now += 100;
+        }
+        check(sawCountdown, exercise + " near-top variation keeps the hold through the readiness window");
+        for (int frame = 0; frame < 42; frame++, now += 100) {
+            var update = counter.update(now, frame < 2 || frame % 3 == 2 ? start : near, null, gate.isCounting());
+            gate.observe(now, update);
+        }
+        check(gate.isCounting(), exercise + " alternating strict and near-top frames arm counting");
+        for (int frame = 0; frame < 6; frame++, now += 100) {
+            gate.observe(now, counter.update(now, turn, null, gate.isCounting()));
+        }
+        for (int frame = 0; frame < 6; frame++, now += 100) {
+            var update = counter.update(now, near, null, gate.isCounting());
+            gate.observe(now, update);
+            check(update.count == 0, exercise + " near-top frames do not complete a repetition");
+        }
+        PoseRepCounter.Update result = null;
+        for (int frame = 0; frame < 6; frame++, now += 100) {
+            result = counter.update(now, start, null, gate.isCounting());
+            gate.observe(now, result);
+        }
+        check(result.count == 1, exercise + " a complete strict return after the deep turn counts exactly once");
     }
 
     private static final class Track {

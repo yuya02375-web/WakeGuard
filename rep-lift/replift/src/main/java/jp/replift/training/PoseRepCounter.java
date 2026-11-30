@@ -15,7 +15,7 @@ final class PoseRepCounter {
     private static final double MAX_CRUNCH_SUPPORT_SHIFT = 13;
 
     private enum Exercise { PUSHUP, KNEE_PUSHUP, SQUAT, CRUNCH, PLANK }
-    enum Position { UNSUITABLE, START, MIDDLE, TURN }
+    enum Position { UNSUITABLE, START, NEAR_START, MIDDLE, TURN }
     private enum Phase { FIND_START, FIND_TURN, RETURN_TO_START }
 
     static final class Point {
@@ -106,7 +106,10 @@ final class PoseRepCounter {
                 counting = false;
                 stableSince = -1;
             }
-            if (!continuous || !pose.atStart) {
+            // Once the strict top has begun the hold, small elbow-angle variation
+            // can continue it. A lowered or untracked pose still resets the hold.
+            boolean maintainingStart = stableSince >= 0 && pose.ready && pose.position == Position.NEAR_START;
+            if (!continuous || (!pose.atStart && !maintainingStart)) {
                 stableSince = -1;
                 return -1;
             }
@@ -372,6 +375,7 @@ final class PoseRepCounter {
         }
         double elbow = angle(s.shoulder, s.elbow, s.wrist);
         if (elbow >= 155) return Position.START;
+        if (elbow >= 145) return Position.NEAR_START;
         if (elbow <= 100) return Position.TURN;
         return Position.MIDDLE;
     }
