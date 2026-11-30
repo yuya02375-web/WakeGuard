@@ -307,7 +307,7 @@
         if (change.undone || change.exerciseId !== item.id || change.weight !== item.weight) continue;
         const earlierSlot = program.slots.find(entry => entry.id === change.slotId);
         if (change.slotId !== slot.id && !(earlierSlot && earlierSlot.day < slot.day && slotRecord(program, earlierSlot, workouts))) continue;
-        if (change.kind === "target") target = change.after;
+        if (change.kind === "target" && plan.readiness !== "light") target = change.after;
         if (change.kind === "sets") sets = Math.min(sets, change.after);
       }
       return { ...item, target, sets };
@@ -355,7 +355,8 @@
         const effort = set => set.effort || workout.effort || workout.difficulty;
         const complete = hasTarget && attempted.length === planned.sets && attempted.every(set => setResult(exercise, set) >= planned.target);
         const attempt = {
-          id: workout.id, weight, target: hasTarget ? planned.target : null,
+          id: workout.id, weight, coveredSets: attempted.length,
+          minimum: attempted.reduce((minimum, set) => Math.min(minimum, setResult(exercise, set)), Infinity),
           easy: complete && sameWeight && attempted.every(set => effort(set) === "easy"),
           hard: (hasTarget && !complete) || attempted.some(set => ["hard", "heavy"].includes(effort(set))),
         };
@@ -409,9 +410,10 @@
       for (const slot of eligible) {
         const plan = programSession(updated, slot, {}, workouts, dateAnchor(slot.day));
         const item = plan.items.find(item => item.id === exerciseId);
-        if (!item || (progress && item.weight !== latest.weight)) continue;
+        if (!item || (progress && (item.weight !== latest.weight ||
+            [latest, previous].some(attempt => attempt.coveredSets < item.sets || attempt.minimum < item.target)))) continue;
         const step = T.catalog[exerciseId].unit === "sec" ? 5 : 1;
-        const before = progress ? latest.target : item.sets;
+        const before = progress ? item.target : item.sets;
         const after = progress ? Math.min(MAX_TARGET, before + step) : Math.max(1, before - 1);
         if (before === after) break;
         add({ kind, key, slotId: slot.id, day: slot.day, exerciseId, weight: item.weight, before, after });
