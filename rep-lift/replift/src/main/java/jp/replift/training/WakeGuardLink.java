@@ -82,9 +82,11 @@ final class WakeGuardLink {
 
     void enqueueActivityDay(String day, Consumer<Boolean> callback) {
         WORKER.execute(() -> {
+            LocalDate today = LocalDate.now();
+            LocalDate parsed;
             try {
-                LocalDate parsed = LocalDate.parse(day);
-                if (!day.equals(parsed.toString()) || parsed.isAfter(LocalDate.now())) {
+                parsed = LocalDate.parse(day);
+                if (!day.equals(parsed.toString()) || parsed.isAfter(today)) {
                     callback.accept(false);
                     return;
                 }
@@ -103,8 +105,16 @@ final class WakeGuardLink {
                 return;
             }
             TreeSet<String> pending = pendingDates();
-            pending.add(day);
-            boolean saved = prefs.edit().putStringSet(PENDING_RESTORE, pending).putStringSet(QUEUED_DAYS, queued).commit();
+            SharedPreferences.Editor edit = prefs.edit().putStringSet(QUEUED_DAYS, queued);
+            // The live activity reward uses record. Older days are restored as history.
+            if (parsed.equals(today)) {
+                String prior = prefs.getString(PENDING_TODAY, null);
+                if (prior != null && !day.equals(prior)) pending.add(prior);
+                edit.putString(PENDING_TODAY, day);
+            } else {
+                pending.add(day);
+            }
+            boolean saved = edit.putStringSet(PENDING_RESTORE, pending).commit();
             callback.accept(saved);
             if (saved) publish();
         });

@@ -16,8 +16,8 @@ hold='tpad=start_mode=clone:start_duration=8'
 case "${1:-camera-video}" in
   camera-video)
     ffmpeg -hide_banner -loglevel error -y -ss 66.8 -t 3.2 -i "$source_video" -an \
-      -filter_complex "[0:v]${frame},split[down][reverse];[reverse]reverse[up];[down][up]concat=n=2:v=1:a=0,setpts=1.2*PTS,${hold}[out]" \
-      -map '[out]' -c:v libx264 -pix_fmt yuv420p -crf 26 -movflags +faststart "$cycle_video"
+      -filter_complex "[0:v]${frame},split[down][reverse];[down]tpad=stop_mode=clone:stop_duration=1[bottom];[reverse]reverse[up];[bottom][up]concat=n=2:v=1:a=0,setpts=1.2*PTS,tpad=start_mode=clone:start_duration=12[out]" \
+      -map '[out]' -c:v libx264 -pix_fmt yuv420p -crf 26 -g 40 -movflags +faststart "$cycle_video"
     ;;
   camera-knee)
     ffmpeg -hide_banner -loglevel error -y -ss 49.95 -t 14.25 -i "$source_video" -an \
