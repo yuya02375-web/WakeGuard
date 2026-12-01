@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -36,6 +37,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -59,9 +61,13 @@ public final class MainActivity extends Activity {
     private static final int RUN_NOTIFICATION_PERMISSION = 7304;
     private static final int CAMERA_REP_COUNT = 7305;
     private static final int CAMERA_WORKOUT = 7306;
+    private static final int REMINDER_PERMISSION = 7307;
     private static final String CAMERA_RESULT_ID = "cameraResultId";
     private static final String CAMERA_RESULT_JSON = "cameraResultJson";
+    private static final String CAMERA_PENDING_ID = "cameraPendingId";
+    private static final String CAMERA_PENDING_REQUEST = "cameraPendingRequest";
     private static final int MAX_BACKUP_BYTES = 20 * 1024 * 1024;
+    private static final Pattern DOCUMENT_NAME = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}");
     private static final ExecutorService FILE_WORKER = Executors.newSingleThreadExecutor();
 
     private final AtomicReference<Backup> stagedImport = new AtomicReference<>();
@@ -73,6 +79,7 @@ public final class MainActivity extends Activity {
     private GpsRunSession gpsRun;
     private WakeGuardLink link;
     private WebView webView;
+    private FrameLayout windowRoot;
     private boolean running;
     private boolean requestingLocationPermission;
     private String queuedRunAction;
@@ -81,17 +88,27 @@ public final class MainActivity extends Activity {
     private byte[] stagedExport;
     private String cameraSetKey;
     private String cameraWorkoutRequest;
+    private String cameraWorkoutId;
     private ToneGenerator workoutCue;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (state != null) cameraSetKey = state.getString("cameraSetKey");
-        if (state != null) cameraWorkoutRequest = state.getString("cameraWorkoutRequest");
-        String cameraResultId = getPreferences(MODE_PRIVATE).getString(CAMERA_RESULT_ID, null);
-        String cameraResultJson = getPreferences(MODE_PRIVATE).getString(CAMERA_RESULT_JSON, null);
+        SharedPreferences cameraPrefs = getPreferences(MODE_PRIVATE);
+        String pendingCameraId = cameraPrefs.getString(CAMERA_PENDING_ID, null);
+        if (state != null && pendingCameraId != null && pendingCameraId.equals(state.getString("cameraWorkoutId"))) {
+            cameraWorkoutId = pendingCameraId;
+            cameraWorkoutRequest = cameraPrefs.getString(CAMERA_PENDING_REQUEST, null);
+        } else if (state != null && state.getString("cameraWorkoutId") == null) {
+            // Adopt an Android-restored 2.0 camera activity that predates the durable request.
+            cameraWorkoutRequest = state.getString("cameraWorkoutRequest");
+        }
+        String cameraResultId = cameraPrefs.getString(CAMERA_RESULT_ID, null);
+        String cameraResultJson = cameraPrefs.getString(CAMERA_RESULT_JSON, null);
         if (cameraResultId != null && cameraResultJson != null) {
             cameraRepResult.set(new CameraRepResult(cameraResultId, cameraResultJson));
         }
+        if (cameraWorkoutRequest == null && cameraRepResult.get() == null) recoverCameraWorkout();
         gpsRun = GpsRunSession.get(this);
         link = new WakeGuardLink(this, progress -> runOnUiThread(() ->
                 evaluate("window.__repliftWakeGuardState?.(" + progress + ");")));
@@ -103,6 +120,8 @@ public final class MainActivity extends Activity {
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
         if (GpsRunService.OPEN_RUN.equals(getIntent().getAction())) webView.loadUrl(INDEX + "#run");
+        else if (RepLiftHomeWidget.OPEN_LAST_RUN.equals(getIntent().getAction())) webView.loadUrl(INDEX + "#last-run");
+        else if (RepLiftHomeWidget.OPEN_TODAY.equals(getIntent().getAction())) webView.loadUrl(INDEX + "#today");
         else if (state == null || webView.restoreState(state) == null) webView.loadUrl(INDEX);
     }
 
@@ -110,6 +129,8 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         if (GpsRunService.OPEN_RUN.equals(intent.getAction())) evaluate("window.location.hash = 'run';");
+        else if (RepLiftHomeWidget.OPEN_TODAY.equals(intent.getAction())) evaluate("window.__repliftOpenSurface?.('today');");
+        else if (RepLiftHomeWidget.OPEN_LAST_RUN.equals(intent.getAction())) evaluate("window.__repliftOpenSurface?.('last-run');");
     }
 
     private void configureWindow() {
@@ -127,6 +148,7 @@ public final class MainActivity extends Activity {
 
     private void configureWebView() {
         FrameLayout root = new FrameLayout(this);
+        windowRoot = root;
         int background = getColor(R.color.replift_background);
         root.setBackgroundColor(background);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -172,7 +194,27 @@ public final class MainActivity extends Activity {
         });
         root.addView(webView, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
+        applyAppearance(RepLiftHomeWidget.appearance(this));
         root.requestApplyInsets();
+    }
+
+    private void applyAppearance(String appearance) {
+        int nightMode = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        boolean dark = "dark".equals(appearance) || (!"light".equals(appearance)
+                && nightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES);
+        int background = dark ? Color.rgb(29, 33, 30) : Color.rgb(245, 243, 239);
+        if (windowRoot != null) windowRoot.setBackgroundColor(background);
+        if (webView != null) webView.setBackgroundColor(background);
+        if (Build.VERSION.SDK_INT >= 30) {
+            int lightBars = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            android.view.WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) controller.setSystemBarsAppearance(dark ? 0 : lightBars, lightBars);
+        } else {
+            View decor = getWindow().getDecorView();
+            int lightBars = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            decor.setSystemUiVisibility((decor.getSystemUiVisibility() & ~lightBars) | (dark ? 0 : lightBars));
+        }
     }
 
     private static boolean trustedUri(Uri uri) {
@@ -254,7 +296,8 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void openCameraRepCount(String exercise, String setKey, int target, boolean sounds) {
-            if (setKey != null && setKey.length() <= 2048 && supportsCameraRepCount(exercise)) {
+            if (setKey != null && setKey.length() <= 2048 && supportsCameraRepCount(exercise)
+                    && !PoseRepCounter.countsSides(exercise)) {
                 runOnUiThread(() -> startCameraRepCount(exercise, setKey, target, sounds));
             }
         }
@@ -263,6 +306,11 @@ public final class MainActivity extends Activity {
             if (request == null || request.length() > CameraWorkout.MAX_JSON_SIZE
                     || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) return;
             runOnUiThread(() -> startCameraWorkout(request));
+        }
+
+        @JavascriptInterface public void openCameraPractice(String exercise, String appearance) {
+            if (!supportsCameraRepCount(exercise)) return;
+            runOnUiThread(() -> startCameraPractice(exercise, appearance));
         }
 
         @JavascriptInterface public String getCameraRepResult() {
@@ -293,6 +341,17 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> requestRunStart(GpsRunService.START, null, options));
         }
 
+        @JavascriptInterface public void startTimerRun(String options) {
+            if (options == null || options.length() > 4096 || GpsRunSession.wantsGps(options)) return;
+            runOnUiThread(() -> requestRunStart(GpsRunService.START, null, options));
+        }
+
+        @JavascriptInterface public void markGpsLap(String id) {
+            runOnUiThread(() -> changeRun(GpsRunService.MARK_LAP, id));
+        }
+
+        @JavascriptInterface public String getFinishedRunRoute(String id) { return gpsRun.finishedRoute(id); }
+
         @JavascriptInterface public void resumeGpsRun(String id) {
             runOnUiThread(() -> requestRunStart(GpsRunService.RESUME, id, null));
         }
@@ -314,11 +373,44 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void saveBackup(String json) {
-            if (json != null && json.length() <= MAX_BACKUP_BYTES) {
-                runOnUiThread(() -> pickBackupDestination(json));
-            } else {
-                runOnUiThread(() -> toast("バックアップのサイズが上限を超えています。"));
+            saveDocument("application/json", "rep-lift-" + LocalDate.now() + ".json", json);
+        }
+
+        @JavascriptInterface public void saveDocument(String mime, String name, String content) {
+            if (mime == null || name == null || !DOCUMENT_NAME.matcher(name).matches()) return;
+            String extension = switch (mime) {
+                case "application/json" -> ".json";
+                case "text/csv" -> ".csv";
+                case "application/gpx+xml" -> ".gpx";
+                default -> null;
+            };
+            if (extension == null || !name.endsWith(extension)) return;
+            if (content == null || content.length() > MAX_BACKUP_BYTES) {
+                runOnUiThread(() -> toast("ファイルのサイズが上限を超えています。"));
+                return;
             }
+            runOnUiThread(() -> pickDocumentDestination(mime, name, content));
+        }
+
+        @JavascriptInterface public void updateHomeSummary(String json) {
+            runOnUiThread(() -> {
+                if (RepLiftHomeWidget.save(MainActivity.this, json)) applyAppearance(RepLiftHomeWidget.appearance(MainActivity.this));
+            });
+        }
+
+        @JavascriptInterface public void pinHomeWidget() {
+            runOnUiThread(() -> {
+                if (!RepLiftHomeWidget.pin(MainActivity.this)) toast("ホーム画面でウィジェットを追加できます。");
+            });
+        }
+
+        @JavascriptInterface public void requestReminderPermissions() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, REMINDER_PERMISSION);
+                }
+            });
         }
     }
 
@@ -343,14 +435,93 @@ public final class MainActivity extends Activity {
 
     private void startCameraWorkout(String request) {
         if (!canOpenCameraWorkout() || CameraWorkout.read(request) == null) return;
+        recoverCameraWorkout();
+        if (!canOpenCameraWorkout()) return;
+        String id = UUID.randomUUID().toString();
+        boolean persisted = getPreferences(MODE_PRIVATE).edit().putString(CAMERA_PENDING_ID, id)
+                .putString(CAMERA_PENDING_REQUEST, request).commit();
+        if (!persisted) {
+            toast("端末に記録を準備できませんでした。回数を手入力できます。");
+            return;
+        }
         Intent camera = new Intent(this, RepCameraActivity.class)
-                .putExtra(RepCameraActivity.EXTRA_WORKOUT, request);
+                .putExtra(RepCameraActivity.EXTRA_WORKOUT, request)
+                .putExtra(RepCameraActivity.EXTRA_WORKOUT_ID, id);
         cameraWorkoutRequest = request;
+        cameraWorkoutId = id;
         try {
             startActivityForResult(camera, CAMERA_WORKOUT);
         } catch (ActivityNotFoundException | SecurityException failure) {
             cameraWorkoutRequest = null;
+            cameraWorkoutId = null;
+            finishCameraWorkout(null, id, null);
             toast("カメラを開けません。回数を入力できます。");
+        }
+    }
+
+    private void startCameraPractice(String exercise, String appearance) {
+        if (!canOpenCameraWorkout()) return;
+        Intent camera = new Intent(this, RepCameraActivity.class)
+                .putExtra(RepCameraActivity.EXTRA_EXERCISE, exercise)
+                .putExtra(RepCameraActivity.EXTRA_PRACTICE, true)
+                .putExtra(RepCameraActivity.EXTRA_APPEARANCE,
+                        "light".equals(appearance) || "dark".equals(appearance) ? appearance : "system");
+        try {
+            startActivity(camera);
+        } catch (ActivityNotFoundException | SecurityException failure) {
+            toast("カメラを開けません。");
+        }
+    }
+
+    private void recoverCameraWorkout() {
+        SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        String id = prefs.getString(CAMERA_PENDING_ID, null);
+        if (id == null) return;
+        finishCameraWorkout(CameraWorkout.read(prefs.getString(CAMERA_PENDING_REQUEST, null)), id, null);
+    }
+
+    private void finishCameraWorkout(CameraWorkout workout, String pendingId, Intent data) {
+        SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        SharedPreferences checkpoint = getSharedPreferences(CameraWorkout.CHECKPOINT_PREFS, MODE_PRIVATE);
+        SharedPreferences.Editor resultEditor = prefs.edit().remove(CAMERA_PENDING_ID).remove(CAMERA_PENDING_REQUEST);
+        try {
+            if (workout != null) {
+                List<CameraWorkout.Tally> results = data == null ? Collections.emptyList()
+                        : workout.readCounts(data.getStringExtra(RepCameraActivity.EXTRA_WORKOUT_COUNTS));
+                CameraWorkout.Tally partial = data == null ? null : workout.readPartial(results.size(),
+                        data.getStringExtra(RepCameraActivity.EXTRA_WORKOUT_PARTIAL));
+                long active = data == null ? 0 : Math.max(0,
+                        data.getLongExtra(RepCameraActivity.EXTRA_ACTIVE_MILLISECONDS, 0));
+                if (results.isEmpty() && partial == null) {
+                    CameraWorkout.Checkpoint saved = workout.readCheckpoint(pendingId,
+                            checkpoint.getString(CameraWorkout.CHECKPOINT_STATE, null));
+                    if (saved != null) {
+                        results = saved.completed();
+                        partial = saved.partial();
+                        active = saved.activeMillis();
+                    }
+                }
+                if (!results.isEmpty() || partial != null && partial.count() > 0) {
+                    String id = pendingId != null ? pendingId : UUID.randomUUID().toString();
+                    JSONObject description = new JSONObject().put("id", id)
+                            .put("sets", workout.describeResults(results)).put("activeMilliseconds", active);
+                    if (partial != null && partial.count() > 0) {
+                        description.put("partial", workout.describeTally(results.size(), partial));
+                    }
+                    String json = description.toString();
+                    if (resultEditor.putString(CAMERA_RESULT_ID, id).putString(CAMERA_RESULT_JSON, json).commit()) {
+                        checkpoint.edit().clear().apply();
+                        cameraRepResult.set(new CameraRepResult(id, json));
+                        notifyCameraRepResult();
+                    } else {
+                        toast("カメラの途中記録を保存できませんでした。");
+                    }
+                    return;
+                }
+            }
+            if (resultEditor.commit() && pendingId != null) checkpoint.edit().remove(CameraWorkout.CHECKPOINT_STATE).apply();
+        } catch (org.json.JSONException failure) {
+            Log.w("RepLiftCamera", "Could not write camera set results", failure);
         }
     }
 
@@ -384,7 +555,8 @@ public final class MainActivity extends Activity {
         queuedRunAction = action;
         queuedRunId = id;
         queuedRunOptions = options;
-        if (!GpsRunService.hasPreciseLocation(this)) {
+        boolean needsGps = GpsRunService.START.equals(action) ? GpsRunSession.wantsGps(options) : gpsRun.tracksGps();
+        if (needsGps && !GpsRunService.hasPreciseLocation(this)) {
             requestingLocationPermission = true;
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION}, GPS_PERMISSION);
@@ -396,6 +568,10 @@ public final class MainActivity extends Activity {
         if (requestCode != GPS_PERMISSION) return;
         requestingLocationPermission = false;
         if (GpsRunService.hasPreciseLocation(this)) startQueuedRun();
+        else if (GpsRunService.RESUME.equals(queuedRunAction) && gpsRun.isPaused() && gpsRun.matches(queuedRunId)) {
+            gpsRun.switchToTimer("denied");
+            startQueuedRun();
+        }
         else {
             queuedRunAction = null;
             queuedRunId = null;
@@ -448,15 +624,15 @@ public final class MainActivity extends Activity {
         catch (ActivityNotFoundException e) { toast("ファイルアプリを開けません。"); }
     }
 
-    private void pickBackupDestination(String json) {
+    private void pickDocumentDestination(String mime, String name, String content) {
         if (stagedExport != null) return;
-        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > MAX_BACKUP_BYTES) { toast("バックアップのサイズが上限を超えています。"); return; }
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_BACKUP_BYTES) { toast("ファイルのサイズが上限を超えています。"); return; }
         stagedExport = bytes;
         Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         create.addCategory(Intent.CATEGORY_OPENABLE);
-        create.setType("application/json");
-        create.putExtra(Intent.EXTRA_TITLE, "rep-lift-" + LocalDate.now() + ".json");
+        create.setType(mime);
+        create.putExtra(Intent.EXTRA_TITLE, name);
         try { startActivityForResult(create, EXPORT_BACKUP); }
         catch (ActivityNotFoundException e) {
             stagedExport = null;
@@ -484,29 +660,16 @@ public final class MainActivity extends Activity {
         if (requestCode == CAMERA_WORKOUT) {
             CameraWorkout workout = CameraWorkout.read(cameraWorkoutRequest);
             cameraWorkoutRequest = null;
-            if (resultCode == RESULT_OK && data != null && workout != null) {
-                var results = workout.readCounts(data.getStringExtra(RepCameraActivity.EXTRA_WORKOUT_COUNTS));
-                if (!results.isEmpty()) {
-                    try {
-                        String id = UUID.randomUUID().toString();
-                        String json = new JSONObject().put("id", id).put("sets", workout.describeResults(results))
-                                .put("activeMilliseconds", Math.max(0,
-                                        data.getLongExtra(RepCameraActivity.EXTRA_ACTIVE_MILLISECONDS, 0))).toString();
-                        if (publishCameraResult(id, json)) {
-                            getSharedPreferences(CameraWorkout.CHECKPOINT_PREFS, MODE_PRIVATE).edit().clear().apply();
-                        }
-                    } catch (org.json.JSONException failure) {
-                        Log.w("RepLiftCamera", "Could not write camera set results", failure);
-                    }
-                }
-            }
+            String id = cameraWorkoutId;
+            cameraWorkoutId = null;
+            finishCameraWorkout(workout, id, resultCode == RESULT_OK ? data : null);
             return;
         }
         Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
         if (requestCode == EXPORT_BACKUP) {
             byte[] bytes = stagedExport;
             stagedExport = null;
-            if (uri != null && bytes != null) FILE_WORKER.execute(() -> writeBackup(uri, bytes));
+            if (uri != null && bytes != null) FILE_WORKER.execute(() -> writeDocument(uri, bytes));
         } else if (requestCode == IMPORT_BACKUP && uri != null) {
             FILE_WORKER.execute(() -> readBackup(uri));
         }
@@ -533,15 +696,15 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void writeBackup(Uri uri, byte[] bytes) {
+    private void writeDocument(Uri uri, byte[] bytes) {
         try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
             if (output == null) throw new IOException("No output stream");
             output.write(bytes);
         } catch (IOException | SecurityException e) {
-            runOnUiThread(() -> toast("バックアップを保存できませんでした。"));
+            runOnUiThread(() -> toast("ファイルを保存できませんでした。"));
             return;
         }
-        runOnUiThread(() -> toast("バックアップを保存しました。"));
+        runOnUiThread(() -> toast("ファイルを保存しました。"));
     }
 
     private void toast(String message) {
@@ -552,6 +715,7 @@ public final class MainActivity extends Activity {
         if (webView != null) webView.saveState(state);
         state.putString("cameraSetKey", cameraSetKey);
         state.putString("cameraWorkoutRequest", cameraWorkoutRequest);
+        state.putString("cameraWorkoutId", cameraWorkoutId);
         super.onSaveInstanceState(state);
     }
 

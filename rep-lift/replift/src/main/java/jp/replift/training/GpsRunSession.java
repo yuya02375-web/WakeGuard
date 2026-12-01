@@ -42,12 +42,29 @@ final class GpsRunSession {
     private int accuracyMeters = -1;
     private int goalSeconds;
     private int goalMeters;
+    private int goalPaceSeconds;
+    private boolean trackGps = true;
+    private boolean saveRoute;
+    private boolean sound;
+    private boolean vibration;
+    private String mode = "outdoor";
+    private String fallback = "off";
+    private String practice = "";
+    private String courseSlotId = "";
+    private final List<Lap> manualLaps = new ArrayList<>();
+    private RunGuidance guidance = new RunGuidance();
+    private GpsRunMetrics.Segment lastRouteSegment;
+    private long lastRouteFixTime;
     private RunIntervals intervals;
     private boolean goalNotified;
     private boolean recovered;
     private boolean foreground;
     private GpsRunMetrics metrics = new GpsRunMetrics();
     private volatile String snapshot;
+    private volatile FinishedRoute finishedRoute;
+
+    private record Lap(long seconds, long meters) { }
+    private record FinishedRoute(String runId, String json) { }
 
     private GpsRunSession(Context app) {
         preferences = app.getSharedPreferences("gps_run", Context.MODE_PRIVATE);
@@ -68,6 +85,17 @@ final class GpsRunSession {
     double distanceKm() { return Math.round(metrics.distanceMeters()) / 1000.0; }
     int goalSeconds() { return goalSeconds; }
     int goalMeters() { return goalMeters; }
+    boolean tracksGps() { return trackGps; }
+    boolean sound() { return sound; }
+    boolean vibration() { return vibration; }
+    boolean hasPaceGoal() { return goalPaceSeconds > 0; }
+    Integer recentPaceSeconds() {
+        return isRunning() && "active".equals(gps) ? guidance.recentPaceSeconds(paceStep(seconds())) : null;
+    }
+    String finishedRoute(String id) {
+        FinishedRoute route = finishedRoute;
+        return route != null && route.runId().equals(id) ? route.json() : null;
+    }
     RunIntervals.Status interval() { return intervals == null ? null : intervals.at(seconds()); }
     boolean goalReached() {
         return goalSeconds > 0 && seconds() >= goalSeconds
@@ -101,14 +129,35 @@ final class GpsRunSession {
         if (isPaused()) beginTracking();
     }
 
+    void switchToTimer(String reason) {
+        if (!isPaused() && !isRunning()) return;
+        trackGps = false;
+        fallback = validFallback(reason);
+        gps = fallback;
+        lastGoodFixAt = -1L;
+        accuracyMeters = -1;
+        breakGpsSegment();
+        checkpoint();
+        publish();
+    }
+
+    void markLap() {
+        if (!isRunning() || manualLaps.size() >= 500) return;
+        long seconds = seconds();
+        if (seconds < 1 || !manualLaps.isEmpty() && manualLaps.get(manualLaps.size() - 1).seconds() >= seconds) return;
+        manualLaps.add(new Lap(seconds, Math.round(metrics.distanceMeters())));
+        checkpoint();
+        publish();
+    }
+
     private void beginTracking() {
         phase = "running";
-        gps = "searching";
+        gps = trackGps ? "searching" : fallback;
         recovered = false;
         startedAt = SystemClock.elapsedRealtime();
         lastGoodFixAt = -1L;
         accuracyMeters = -1;
-        metrics.resetBaseline();
+        breakGpsSegment();
         checkpoint();
         publish();
     }
@@ -137,7 +186,7 @@ final class GpsRunSession {
         startedAt = -1L;
         lastGoodFixAt = -1L;
         accuracyMeters = -1;
-        metrics.resetBaseline();
+        breakGpsSegment();
     }
 
     void discard() {
@@ -158,6 +207,20 @@ final class GpsRunSession {
         accuracyMeters = -1;
         goalSeconds = 0;
         goalMeters = 0;
+        goalPaceSeconds = 0;
+        trackGps = true;
+        saveRoute = false;
+        sound = false;
+        vibration = false;
+        mode = "outdoor";
+        fallback = "off";
+        practice = "";
+        courseSlotId = "";
+        manualLaps.clear();
+        guidance = new RunGuidance();
+        lastRouteSegment = null;
+        lastRouteFixTime = 0;
+        finishedRoute = null;
         intervals = null;
         goalNotified = false;
         recovered = false;
@@ -172,7 +235,7 @@ final class GpsRunSession {
     }
 
     void onFix(Location location) {
-        if (!isRunning()) return;
+        if (!isRunning() || !trackGps) return;
         long now = SystemClock.elapsedRealtime();
         long fixTime = location.getElapsedRealtimeNanos() / 1_000_000L;
         double accuracy = location.hasAccuracy() ? location.getAccuracy() : -1;
@@ -182,10 +245,23 @@ final class GpsRunSession {
         if (quality == GpsRunMetrics.Quality.WEAK) {
             gps = "weak";
             accuracyMeters = -1;
+            breakGpsSegment();
         } else {
             gps = "active";
             lastGoodFixAt = now;
             accuracyMeters = (int) Math.round(accuracy);
+            GpsRunMetrics.Segment segment = metrics.segment();
+            if (segment != null) {
+                if (lastRouteSegment != null && segment.fromActive() != lastRouteSegment.toActive()) {
+                    guidance.endRouteSegment(lastRouteSegment, lastRouteFixTime);
+                }
+                guidance.paceFor(segment, paceStep(segment.fromActive() / 1000L), paceStep(segment.toActive() / 1000L));
+                lastRouteSegment = segment;
+                if (saveRoute) {
+                    lastRouteFixTime = System.currentTimeMillis() - (now - fixTime);
+                    guidance.appendRoute(segment, lastRouteFixTime);
+                }
+            }
         }
         publish();
     }
@@ -195,7 +271,7 @@ final class GpsRunSession {
         gps = status;
         lastGoodFixAt = -1L;
         accuracyMeters = -1;
-        metrics.resetBaseline();
+        breakGpsSegment();
         publish();
     }
 
@@ -204,12 +280,26 @@ final class GpsRunSession {
         if ("active".equals(gps) && SystemClock.elapsedRealtime() - lastGoodFixAt > FIX_TIMEOUT_MS) {
             gps = "searching";
             accuracyMeters = -1;
+            breakGpsSegment();
         }
         publish();
     }
 
     private long elapsedMillis(long now) {
         return accumulatedMillis + (startedAt < 0 ? 0L : Math.max(0L, now - startedAt));
+    }
+
+    private int paceStep(long seconds) {
+        RunIntervals.Status step = intervals == null ? null : intervals.at(seconds);
+        if (step == null || step.complete()) return 0;
+        return "run".equals(step.type()) ? step.index() : -1;
+    }
+
+    private void breakGpsSegment() {
+        metrics.resetBaseline();
+        guidance.endRouteSegment(lastRouteSegment, lastRouteFixTime);
+        lastRouteSegment = null;
+        lastRouteFixTime = 0;
     }
 
     void checkpoint() {
@@ -220,7 +310,12 @@ final class GpsRunSession {
         put(record, "lapDistanceMeters", metrics.lapDistanceMeters());
         put(record, "lapStartedAtActiveMillis", metrics.lapStartedAtActiveMillis());
         put(record, "lapSeconds", new JSONArray(metrics.lapSeconds()));
+        put(record, "manualLaps", lapJson());
         put(record, "goalNotified", goalNotified);
+        if (saveRoute) {
+            put(record, "route", routeJson());
+            put(record, "routeTruncated", guidance.truncated());
+        }
         preferences.edit().putString(CHECKPOINT, record.toString()).apply();
     }
 
@@ -254,6 +349,7 @@ final class GpsRunSession {
                 throw new JSONException("Invalid GPS checkpoint");
             }
             metrics = new GpsRunMetrics(distance, lapDistance, lapStarted, lapSeconds);
+            restoreExtras(record, accumulatedMillis / 1000L);
             recovered = record.optBoolean("recovered");
             if (isRunning()) {
                 phase = "paused";
@@ -275,6 +371,15 @@ final class GpsRunSession {
         put(state, "recovered", recovered);
         if (goalSeconds != 0) put(state, "goalSeconds", goalSeconds);
         if (goalMeters != 0) put(state, "goalMeters", goalMeters);
+        if (goalPaceSeconds != 0) put(state, "goalPaceSeconds", goalPaceSeconds);
+        put(state, "mode", mode);
+        put(state, "trackGps", trackGps);
+        put(state, "fallback", fallback);
+        put(state, "saveRoute", saveRoute);
+        put(state, "sound", sound);
+        put(state, "vibration", vibration);
+        if (!practice.isEmpty()) put(state, "practice", practice);
+        if (!courseSlotId.isEmpty()) put(state, "courseSlotId", courseSlotId);
         if (intervals != null) {
             JSONObject plan = new JSONObject();
             JSONArray steps = new JSONArray();
@@ -291,7 +396,7 @@ final class GpsRunSession {
         return state;
     }
 
-    private static JSONObject decodeSetup(String options) {
+    static JSONObject decodeSetup(String options) {
         if (options != null) {
             try {
                 return new JSONObject(options);
@@ -300,9 +405,24 @@ final class GpsRunSession {
         return new JSONObject();
     }
 
+    static boolean wantsGps(String options) {
+        JSONObject config = decodeSetup(options);
+        return !"treadmill".equals(config.optString("mode")) && config.optBoolean("trackGps", true);
+    }
+
     private void readSetup(JSONObject record) {
         goalSeconds = validGoalSeconds(record.optInt("goalSeconds"));
         goalMeters = goalSeconds == 0 ? validGoalMeters(record.optInt("goalMeters")) : 0;
+        int proposedPace = record.optInt("goalPaceSeconds");
+        goalPaceSeconds = proposedPace >= 60 && proposedPace <= 3600 ? proposedPace : 0;
+        mode = "treadmill".equals(record.optString("mode")) ? "treadmill" : "outdoor";
+        trackGps = "outdoor".equals(mode) && record.optBoolean("trackGps", true);
+        fallback = trackGps ? "off" : validFallback(record.optString("fallback"));
+        saveRoute = "outdoor".equals(mode) && record.optBoolean("saveRoute") && (trackGps || record.has("id"));
+        sound = record.optBoolean("sound");
+        vibration = record.optBoolean("vibration");
+        practice = boundedString(record.optString("practice"), 60);
+        courseSlotId = boundedString(record.optString("courseSlotId"), 128);
         intervals = null;
         JSONObject plan = record.optJSONObject("intervalPlan");
         if (plan == null) return;
@@ -321,21 +441,78 @@ final class GpsRunSession {
     }
 
     private static int validGoalSeconds(int seconds) {
-        return switch (seconds) {
-            case 600, 1200, 1800 -> seconds;
-            default -> 0;
-        };
+        return seconds >= 1 && seconds <= 60 * 24 * 60 ? seconds : 0;
     }
 
     private static int validGoalMeters(int meters) {
-        return meters == 3000 || meters == 5000 ? meters : 0;
+        return meters >= 1 && meters <= 500_000 ? meters : 0;
+    }
+
+    private static String validFallback(String value) {
+        return switch (value) {
+            case "denied", "unavailable", "error" -> value;
+            default -> "off";
+        };
+    }
+
+    private static String boundedString(String value, int length) {
+        return value.length() <= length ? value : value.substring(0, length);
+    }
+
+    private JSONArray lapJson() {
+        JSONArray result = new JSONArray();
+        for (Lap lap : manualLaps) result.put(new JSONArray().put(lap.seconds()).put(lap.meters()));
+        return result;
+    }
+
+    private JSONArray routeJson() {
+        JSONArray result = new JSONArray();
+        for (RunGuidance.RoutePoint point : guidance.route()) {
+            JSONArray coordinates = new JSONArray();
+            try {
+                coordinates.put(point.lat());
+                coordinates.put(point.lon());
+                coordinates.put(point.wallTime());
+                coordinates.put(point.startsSegment());
+            } catch (JSONException invalid) {
+                throw new IllegalStateException(invalid);
+            }
+            result.put(coordinates);
+        }
+        return result;
+    }
+
+    private void restoreExtras(JSONObject record, long elapsedSeconds) {
+        JSONArray laps = record.optJSONArray("manualLaps");
+        if (laps != null) {
+            long previous = 0;
+            for (int index = 0; index < Math.min(500, laps.length()); index++) {
+                JSONArray pair = laps.optJSONArray(index);
+                if (pair == null) continue;
+                long seconds = pair.optLong(0, -1), meters = pair.optLong(1, -1);
+                if (seconds <= previous || seconds > elapsedSeconds || meters < 0
+                        || meters > Math.round(metrics.distanceMeters())) continue;
+                manualLaps.add(new Lap(seconds, meters));
+                previous = seconds;
+            }
+        }
+        JSONArray route = saveRoute ? record.optJSONArray("route") : null;
+        if (route != null) {
+            for (int index = 0; index < Math.min(RunGuidance.MAX_POINTS, route.length()); index++) {
+                JSONArray point = route.optJSONArray(index);
+                if (point == null) continue;
+                guidance.restorePoint(new RunGuidance.RoutePoint(point.optDouble(0), point.optDouble(1),
+                        point.optLong(2), point.optBoolean(3) || guidance.pointCount() == 0));
+            }
+            if (record.optBoolean("routeTruncated") || route.length() > RunGuidance.MAX_POINTS) guidance.markTruncated();
+        }
     }
 
     private void publish() {
         JSONObject state = baseJson();
         long seconds = seconds();
         double distance = distanceKm();
-        put(state, "source", id == null ? "manual" : "gps");
+        put(state, "source", id != null && (trackGps || metrics.distanceMeters() > 0) ? "gps" : "manual");
         put(state, "gps", gps);
         put(state, "seconds", seconds);
         put(state, "distanceKm", distance);
@@ -343,6 +520,10 @@ final class GpsRunSession {
         put(state, "paceSeconds", distance > 0 && seconds > 0 ? Math.round(seconds / distance) : null);
         put(state, "splitPaceSeconds", metrics.lastLapSeconds() > 0 ? metrics.lastLapSeconds() : null);
         put(state, "lapSeconds", new JSONArray(metrics.lapSeconds()));
+        put(state, "manualLaps", lapJson());
+        put(state, "recentPaceSeconds", recentPaceSeconds());
+        put(state, "routePointCount", guidance.pointCount());
+        put(state, "routeTruncated", guidance.truncated());
         put(state, "accuracyMeters", accuracyMeters >= 0 ? accuracyMeters : null);
         put(state, "canGps", true);
         if (intervals != null) {
@@ -355,6 +536,9 @@ final class GpsRunSession {
             put(status, "remainingSeconds", step.remainingSeconds());
             put(status, "complete", step.complete());
             put(state, "interval", status);
+        }
+        if (isFinished() && saveRoute && guidance.pointCount() > 1) {
+            finishedRoute = new FinishedRoute(id, routeJson().toString());
         }
         snapshot = state.toString();
         for (Consumer<String> listener : listeners) listener.accept(snapshot);

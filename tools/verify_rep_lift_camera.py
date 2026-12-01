@@ -15,8 +15,10 @@ from verify_rep_lift_link import TRAINING, adb, label_matches, launch, read_node
 
 
 CAMERA = "android.permission.CAMERA"
-CAMERA_TITLE = "カメラで回数を測る"
-CONFIRM = "この回数を使う"
+CAMERA_TITLE = "カメラ計測・セット 1 / 1"
+CAMERA_REVIEW = "セットを確認"
+MANUAL = "手動で入力"
+REP_INPUT = "実績の回数"
 
 
 def has_visible_bounds(node):
@@ -54,12 +56,12 @@ def tap_workout_action(label, *, exact=True):
 
 
 def open_camera(*, wait_for_title=True):
-    tap_workout_action("カメラで数える")
+    tap_workout_action("カメラで計測")
     if wait_for_title:
         read_node(CAMERA_TITLE, package=TRAINING)
 
 
-def read_detected_count(confirmation=CONFIRM):
+def read_detected_count(confirmation=CAMERA_REVIEW):
     deadline = time.monotonic() + 70
     while time.monotonic() < deadline:
         try:
@@ -78,14 +80,23 @@ def read_detected_count(confirmation=CONFIRM):
     raise AssertionError("No complete repetition was detected in the camera video fixture")
 
 
-def entered_count():
-    for node in visible_nodes():
-        for value in (node.get("text") or "", node.get("content-desc") or ""):
-            described_count = re.fullmatch(r"(\d+),\s*実際の回数", value)
-            if described_count:
-                return int(described_count.group(1))
-            if node.get("class") == "android.widget.EditText" and value.isdigit():
-                return int(value)
+def entered_count(*, minimum=0):
+    for _ in range(8):
+        try:
+            nodes = visible_nodes()
+        except (ElementTree.ParseError, subprocess.SubprocessError):
+            time.sleep(.5)
+            continue
+        for node in nodes:
+            if node.get("package") != TRAINING:
+                continue
+            for value in (node.get("text") or "", node.get("content-desc") or ""):
+                described_count = re.fullmatch(rf"(\d+),\s*{REP_INPUT}", value)
+                if described_count and int(described_count.group(1)) >= minimum:
+                    return int(described_count.group(1))
+                if node.get("class") == "android.widget.EditText" and value.isdigit() and int(value) >= minimum:
+                    return int(value)
+        time.sleep(.5)
     raise AssertionError("The workout set did not receive a numeric rep count")
 
 
@@ -131,9 +142,9 @@ def capture_diagnostics():
 
 def begin_pushups():
     read_node("今日", package=TRAINING)
-    tap_label("筋トレ")
+    tap_label("運動")
     tap_workout_action("腕立て伏せ")
-    read_node("実際の回数", exact=False)
+    read_node(REP_INPUT, exact=False)
 
 
 def scroll_to_workout_top():
@@ -185,9 +196,52 @@ def verify_continuous_camera():
     print("Verified two native camera sets with one launch, rest, a review correction and workout save", flush=True)
 
 
+def open_exercise_detail(label):
+    tap_label("図鑑を開く", scroll=True)
+    read_node("種目図鑑", package=TRAINING)
+    tap_workout_action(label, exact=False)
+    read_node("フォームのポイント", package=TRAINING, scroll=True)
+
+
+def verify_lunge_and_bridge():
+    tap_label("筋トレに戻る")
+    open_exercise_detail("リバースランジ")
+    tap_label("カメラで練習", scroll=True)
+    read_node("カメラ判定の練習", package=TRAINING)
+    read_node("左 0 · 右 0", package=TRAINING)
+    read_node("後ろに引いた側", exact=False, package=TRAINING)
+    tap_label("閉じる")
+    tap_label("この種目を記録", scroll=True)
+    tap_label("新しく始める", scroll=True)
+    read_node("左の回数", exact=False, package=TRAINING)
+    tap_label("左の回数を1増やす")
+    tap_label("右")
+    tap_label("右の回数を1増やす")
+    tap_label("右の回数を1増やす")
+    open_camera()
+    read_node("リバースランジ", package=TRAINING)
+    read_node("目標 左右各", exact=False, package=TRAINING)
+    read_node("左 1 · 右 2", package=TRAINING)
+    tap_label(MANUAL)
+    tap_label("セットを記録")
+    read_node("左1回 · 右2回", exact=False, scroll=True, package=TRAINING)
+
+    scroll_to_workout_top()
+    tap_label("筋トレに戻る")
+    open_exercise_detail("ヒップリフト")
+    tap_label("カメラで練習", scroll=True)
+    read_node("カメラ判定の練習", package=TRAINING)
+    read_node("ヒップリフト", package=TRAINING)
+    read_node("肩と足を床につけたまま", exact=False, package=TRAINING)
+    read_node("計測 0 回", package=TRAINING)
+    tap_label("閉じる")
+    print("Verified Android camera entry and practice for reverse lunges and hip lifts, and left/right handoff", flush=True)
+
+
 def verify_camera(args):
     # Keep the release-check viewport consistent across camera fixtures.
     shell("wm", "density", "320")
+    shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
     if args.fixture_reps:
         shell("setprop", "log.tag.RepCamera", "DEBUG")
     if args.rotation is not None:
@@ -201,19 +255,19 @@ def verify_camera(args):
         tap_workout_action("種目を変更")
         tap_workout_action("膝つき腕立て伏せに変更")
         scroll_to_workout_top()
-    read_node("実際の回数", exact=False, scroll=True)
+    read_node(REP_INPUT, exact=False, scroll=True)
     open_camera(wait_for_title=False)
     tap(read_node(("DON’T ALLOW", "DON'T ALLOW", "Don’t allow", "Don't allow", "許可しない")))
     read_node("カメラの利用が許可されていません", package=TRAINING)
-    assert read_node(CONFIRM, package=TRAINING).get("enabled") == "false"
-    tap_label("手動で入力")
-    read_node("実際の回数", exact=False, scroll=True)
+    assert read_node(CAMERA_REVIEW, package=TRAINING).get("enabled") == "false"
+    tap_label(MANUAL)
+    read_node(REP_INPUT, exact=False, scroll=True)
+    assert entered_count() == 0
     print("Verified Android camera permission denial returns to the current manual set", flush=True)
 
     shell("pm", "grant", TRAINING, CAMERA)
     if args.fixture_reps:
         # Exercise both sets in the emulator's first authorized camera stream.
-        shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
         verify_continuous_camera()
         return
     open_camera()
@@ -221,26 +275,35 @@ def verify_camera(args):
     if args.fixture_knee:
         exercise = "膝つき腕立て伏せ"
         read_node(exercise, package=TRAINING)
-        shown, confirm = read_detected_count()
-        tap(confirm)
-        read_node("実績を記録", scroll=True)
-        actual = entered_count()
-        # An additional rep can arrive between reading the screen and pressing confirm.
+        shown, _ = read_detected_count()
+        tap_label(MANUAL)
+        read_node(REP_INPUT, exact=False, scroll=True)
+        actual = entered_count(minimum=shown)
+        # An additional repetition can finish while the handoff control is tapped.
         assert actual >= shown, f"Camera displayed {shown}, but only {actual} returned"
-        print(f"Verified {actual} camera repetitions prefilled the Android workout set", flush=True)
-        tap_workout_action("実績を記録")
-        read_node(f"1セット目 · {actual}回", exact=False, scroll=True)
-        print(f"Verified {actual} camera repetitions of {exercise} were returned and recorded in the workout set", flush=True)
+        tap_label("回数を1増やす")
+        assert entered_count(minimum=actual + 1) == actual + 1
+        tap_label("セットを記録")
+        read_node(f"1セット目 · {actual + 1}回", exact=False, scroll=True)
+        print(f"Verified {actual} video-detected repetitions of {exercise} return to an editable manual set", flush=True)
     else:
         waiting = ("最初の姿勢をとってください", "計測中") if args.fixture_still else "横から全身を映してください"
         read_node(waiting, package=TRAINING)
         time.sleep(2)
-        assert read_node(CONFIRM, package=TRAINING).get("enabled") == "false"
+        assert read_node(CAMERA_REVIEW, package=TRAINING).get("enabled") == "false"
         read_node("計測 0 回", package=TRAINING)
-        tap_label("手動で入力")
-        read_node("実際の回数", exact=False, scroll=True)
+        tap_label(MANUAL)
+        read_node(REP_INPUT, exact=False, scroll=True)
         subject = "a detected still pose" if args.fixture_still else "no person"
         print(f"Verified live camera keeps zero with {subject} and returns to manual input", flush=True)
+        if not args.fixture_still:
+            tap_label("回数を1増やす")
+            tap_label("回数を1増やす")
+            open_camera()
+            read_node("計測 2 回", package=TRAINING)
+            tap_label(MANUAL)
+            assert entered_count(minimum=2) == 2
+            verify_lunge_and_bridge()
 
 
 def main():

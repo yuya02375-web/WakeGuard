@@ -14,8 +14,11 @@ final class GpsRunMetrics {
 
     private record Fix(double latitude, double longitude, double accuracy,
                        long time, long activeMillis) { }
+    record Segment(double fromLat, double fromLon, double toLat, double toLon,
+                   long fromActive, long toActive, long fixSpan, double meters) { }
 
     private Fix baseline;
+    private Segment segment;
     private double distanceMeters;
     private double lapDistanceMeters;
     private long lapStartedAtActiveMillis;
@@ -33,6 +36,7 @@ final class GpsRunMetrics {
 
     Quality addFix(double latitude, double longitude, double accuracy, long fixTime,
                    long now, long startedAt, long activeMillis) {
+        segment = null;
         if (fixTime < now - MAX_FIX_AGE_MS || fixTime > now + 1000 || fixTime < startedAt) {
             return Quality.STALE;
         }
@@ -56,6 +60,8 @@ final class GpsRunMetrics {
             return Quality.GOOD;
         }
 
+        segment = new Segment(baseline.latitude(), baseline.longitude(), current.latitude(), current.longitude(),
+                baseline.activeMillis(), current.activeMillis(), interval, meters);
         distanceMeters += meters;
         double remaining = LAP_METERS - lapDistanceMeters;
         if (meters >= remaining) {
@@ -82,6 +88,7 @@ final class GpsRunMetrics {
     }
 
     void resetBaseline() { baseline = null; }
+    Segment segment() { return segment; }
     double distanceMeters() { return distanceMeters; }
     double lapDistanceMeters() { return lapDistanceMeters; }
     long lapStartedAtActiveMillis() { return lapStartedAtActiveMillis; }

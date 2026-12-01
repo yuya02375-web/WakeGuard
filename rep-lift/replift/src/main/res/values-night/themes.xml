@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="replift_background">#171716</color>
+    <color name="replift_background">#1D211E</color>
     <style name="Theme.RepLift" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/replift_background</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:colorAccent">#FF986D</item>
+        <item name="android:colorAccent">#FF8055</item>
     </style>
 </resources>

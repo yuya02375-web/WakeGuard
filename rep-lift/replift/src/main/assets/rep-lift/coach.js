@@ -13,27 +13,13 @@
     strength: "筋力", hypertrophy: "筋肉量", tone: "引き締め", endurance: "筋持久力",
     fitness: "体力づくり", mobility: "動きやすさ", running: "ランの補強", habit: "運動習慣",
   });
-  const regionNames = Object.freeze({
-    chest: "胸", back: "背中", shoulders: "肩", arms: "腕", core: "腹", glutes: "尻",
-    quads: "太もも前", hamstrings: "太もも裏", calves: "ふくらはぎ",
-  });
-  const deviceNames = Object.freeze({
-    dumbbell: "ダンベル", bench: "ベンチ", legPress: "レッグプレス", latPulldown: "ラットプルダウン",
-    chestPress: "チェストプレス", legCurl: "レッグカール",
-  });
-  const regionByExercise = {
-    pushup: "chest", kneePushup: "chest", squat: "quads", crunch: "core", bridge: "glutes",
-    birdDog: "core", proneY: "shoulders", reverseLunge: "glutes", plank: "core",
-    calfRaise: "calves", hamstringWalkout: "hamstrings", benchPushup: "chest", benchPress: "chest",
-    lateralRaise: "shoulders", dumbbellCurl: "arms", closePushup: "arms", reverseSnowAngel: "back",
-    dumbbellSquat: "quads", dumbbellRow: "back", floorPress: "chest", dumbbellHinge: "hamstrings",
-    legPress: "quads", latPulldown: "back", chestPress: "chest", legCurl: "hamstrings",
-  };
-  const devicesByExercise = {
-    benchPushup: ["bench"], benchPress: ["dumbbell", "bench"], lateralRaise: ["dumbbell"], dumbbellCurl: ["dumbbell"],
-    dumbbellSquat: ["dumbbell"], dumbbellRow: ["dumbbell"], floorPress: ["dumbbell"], dumbbellHinge: ["dumbbell"],
-    legPress: ["legPress"], latPulldown: ["latPulldown"], chestPress: ["chestPress"], legCurl: ["legCurl"],
-  };
+  const { regionNames, deviceNames } = T;
+  const legacyGymDevices = ["dumbbell", "legPress", "latPulldown", "chestPress", "legCurl"];
+  const originalIds = new Set(Object.keys(T.catalog).slice(0, 25));
+  const courseModes = Object.freeze({ strength: "筋トレ中心", run: "ラン中心", hybrid: "筋トレとラン" });
+  const routineModes = ["straight", "alternating", "circuit", "emom"];
+  const levels = { beginner: 0, regular: 1, advanced: 2 };
+  const exerciseRegion = id => T.catalog[id]?.region ?? "";
   const prescriptions = {
     strength: { reps: 5, hold: 15, sets: 3, rest: 120 },
     hypertrophy: { reps: 9, hold: 25, sets: 4, rest: 90 },
@@ -77,28 +63,101 @@
   function readCoachProfile(values, legacy) {
     const settings = T.profile(legacy);
     const primaryGoal = Object.hasOwn(goalNames, values?.primaryGoal) ? values.primaryGoal : settings.goal;
-    const legacyDevices = settings.equipment === "gym" ? Object.keys(deviceNames).filter(id => id !== "bench") :
+    const legacyDevices = settings.equipment === "gym" ? legacyGymDevices :
       settings.equipment === "dumbbell" ? ["dumbbell"] : [];
     const devices = Array.isArray(values?.devices) ? readChoices(values.devices, deviceNames) : legacyDevices;
     const weekdays = Array.isArray(values?.weekdays) ? [...new Set(values.weekdays.filter(day => boundedInteger(day, 0, 6)))].sort((a, b) => a - b) : [];
     const days = weekdays.length || (boundedInteger(values?.days, 1, 7) ? values.days : settings.days);
+    const course = [4, 8, 12].includes(values?.weeks) || Object.hasOwn(courseModes, values?.mode);
     return {
       primaryGoal, secondaryGoal: Object.hasOwn(goalNames, values?.secondaryGoal) && values.secondaryGoal !== primaryGoal ? values.secondaryGoal : null,
       regions: readChoices(values?.regions, regionNames), regionMode: values?.regionMode === "only" ? "only" : "prefer",
       devices, days, weekdays, minutes: Number.isSafeInteger(values?.minutes) && values.minutes > 0 ? values.minutes : null,
       level: Object.hasOwn(T.labels.level, values?.level) ? values.level : settings.level,
+      ...(course ? {
+        weeks: [4, 8, 12].includes(values.weeks) ? values.weeks : 8,
+        mode: Object.hasOwn(courseModes, values.mode) ? values.mode : "strength",
+        goalTarget: readGoalTarget(values.goalTarget),
+        weights: readWeights(values.weights, devices),
+      } : {}),
     };
+  }
+
+  function readGoalTarget(goal) {
+    if (!goal || !["reps", "weight", "distance", "frequency"].includes(goal.kind)) return null;
+    const value = Number(goal.value);
+    const exercise = T.catalog[goal.exerciseId];
+    if (["reps", "weight"].includes(goal.kind) && (!exercise || (goal.kind === "weight" && !exercise.load))) return null;
+    if (goal.kind === "weight" && !validWeight(value)) return null;
+    if (goal.kind === "weight" && value === 0) return null;
+    if (goal.kind === "reps" && (!boundedInteger(value, 1, MAX_TARGET) || exercise.unit !== "reps")) return null;
+    if (goal.kind === "frequency" && !boundedInteger(value, 1, 7)) return null;
+    if (goal.kind === "distance" && !boundedInteger(value, 100, 500000)) return null;
+    const weight = Number(goal.weight);
+    if (goal.kind === "reps" && exercise.load && goal.weight != null && !validWeight(weight)) return null;
+    return {
+      kind: goal.kind, value,
+      ...(exercise ? { exerciseId: exercise.id } : {}),
+      ...(goal.kind === "reps" && exercise.load && goal.weight != null ? { weight } : {}),
+    };
+  }
+
+  function validWeight(value) {
+    return Number.isFinite(value) && value >= 0 && value <= 500 && Math.abs(value * 10 - Math.round(value * 10)) <= 1e-7;
+  }
+
+  function readWeights(value, devices) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    return Object.fromEntries(devices.flatMap(id => {
+      const values = value[id];
+      if (!Array.isArray(values)) return [];
+      const weights = [...new Set(values.filter(weight => validWeight(weight) && weight > 0))].sort((a, b) => a - b);
+      return weights.length ? [[id, weights]] : [];
+    }));
+  }
+
+  function readPlaces(rows) {
+    if (rows == null) return [];
+    if (!Array.isArray(rows) || rows.length > 24) return null;
+    const ids = new Set();
+    const places = [];
+    for (const row of rows) {
+      const name = typeof row?.name === "string" ? row.name.trim() : "";
+      if (!isId(row?.id) || ids.has(row.id) || !name || name.length > 40 ||
+          !Array.isArray(row.devices) || !row.devices.every(id => Object.hasOwn(deviceNames, id))) return null;
+      const devices = readChoices(row.devices, deviceNames);
+      places.push({ id: row.id, name, devices, weights: readWeights(row.weights, devices) });
+      ids.add(row.id);
+    }
+    return places;
+  }
+
+  function placeOptions(place) {
+    const valid = place && readPlaces([place])?.[0];
+    return valid ? { placeId: valid.id, devices: valid.devices, weights: valid.weights, expandedCatalog: true } : {};
   }
 
   function availableExercises(profile, options = {}) {
     const settings = readCoachProfile({ ...profile, ...Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)) }, profile);
+    const excluded = readChoices(options.excludedRegions ?? profile?.excludedRegions, regionNames);
     return Object.values(T.catalog).filter(exercise =>
-      (devicesByExercise[exercise.id] ?? []).every(device => settings.devices.includes(device)) &&
-      (settings.regionMode !== "only" || settings.regions.includes(regionByExercise[exercise.id])));
+      exercise.devices.every(device => settings.devices.includes(device)) &&
+      !excluded.includes(exercise.region) &&
+      (settings.regionMode !== "only" || settings.regions.includes(exercise.region)));
   }
 
   function equipmentLabel(id) {
-    return (devicesByExercise[id] ?? []).map(device => deviceNames[device]).join("・") || "器具なし";
+    return T.catalog[id]?.devices.map(device => deviceNames[device]).join("・") || "器具なし";
+  }
+
+  function substitutions(id, profile, options = {}) {
+    const exercise = T.catalog[id];
+    if (!exercise) return [];
+    const settings = readCoachProfile({ ...profile, ...options }, profile);
+    const rank = candidate => (candidate.unit === exercise.unit ? 8 : 0) + (candidate.unilateral === exercise.unilateral ? 4 : 0) +
+      (candidate.diagram === exercise.diagram ? 3 : 0) + (levels[candidate.difficulty] <= levels[settings.level] ? 2 : 0);
+    return availableExercises(profile, options).filter(candidate => candidate.id !== id && candidate.region === exercise.region)
+      .sort((a, b) => rank(b) - rank(a));
   }
 
   function chronological(workouts, today) {
@@ -111,7 +170,7 @@
     for (const workout of workouts) {
       for (const item of (workout.items ?? []).slice().reverse()) {
         if (item.id !== exercise.id) continue;
-        const set = item.sets?.at(-1);
+        const set = item.sets?.findLast(T.workingSet);
         if (set && Number.isFinite(set.weight) && set.weight >= 0) return set.weight;
       }
     }
@@ -121,7 +180,9 @@
   function buildToday(profile, options = {}, workouts = [], now = new Date()) {
     const settings = readCoachProfile({ ...profile, ...Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)) }, profile);
     const readiness = Object.hasOwn(T.labels.readiness, options.readiness) ? options.readiness : "normal";
-    const candidates = availableExercises(settings);
+    const expanded = Boolean(settings.weeks || options.expandedCatalog);
+    const candidates = availableExercises(settings, options).filter(exercise =>
+      !exercise.custom && (expanded || originalIds.has(exercise.id)));
     const recipe = prescriptions[settings.primaryGoal];
     const history = chronological(workouts, T.localDate(now));
     const equipment = settings.devices.some(device => device !== "dumbbell" && device !== "bench") ? "gym" :
@@ -134,14 +195,17 @@
     const preferred = new Set(settings.regions);
     const regionsUsed = new Set();
     const variant = options.variant === "B";
+    const goalItemId = settings.goalTarget?.exerciseId;
+    const weights = readWeights(options.weights ?? settings.weights, settings.devices);
     const groups = variant ? ["back", "glutes", "core", "chest", "quads", "hamstrings", "shoulders", "calves", "arms"] :
       ["quads", "chest", "back", "core", "glutes", "shoulders", "hamstrings", "arms", "calves"];
     const rank = exercise => {
-      const region = regionByExercise[exercise.id];
+      const region = exercise.region;
       const priority = secondary.indexOf(exercise.id);
       const difficulty = settings.level === "beginner" && exercise.id === "kneePushup" ? 2 : 0;
-      return (preferred.has(region) ? 40 : 0) + (priority >= 0 ? 13 - priority : 0) +
-        (devicesByExercise[exercise.id]?.length ?? 0) * 3 + difficulty + (groups.length - groups.indexOf(region)) / 10;
+      const mismatchedLevel = expanded && levels[exercise.difficulty] > levels[settings.level] + 1 ? 16 : 0;
+      return (exercise.id === goalItemId ? 70 : 0) + (preferred.has(region) ? 40 : 0) + (priority >= 0 ? 13 - priority : 0) +
+        exercise.devices.length * 3 + difficulty - mismatchedLevel + (groups.length - groups.indexOf(region)) / 10;
     };
     const ranked = candidates.map((exercise, index) => ({ exercise, index, score: rank(exercise) }))
       .sort((a, b) => b.score - a.score || (variant ? b.index - a.index : a.index - b.index))
@@ -149,7 +213,7 @@
     const ordered = [];
     const repeats = [];
     for (const exercise of ranked) {
-      const region = regionByExercise[exercise.id];
+      const region = exercise.region;
       if (regionsUsed.has(region)) repeats.push(exercise);
       else {
         ordered.push(exercise);
@@ -162,9 +226,23 @@
       Math.max(focus, settings.level === "beginner" ? 4 : 5);
     const items = [...ordered, ...repeats].slice(0, count).map(exercise => {
       const timed = exercise.unit === "sec";
-      const target = (timed ? recipe.hold + (exercise.base - 15) + levelBonus * 5 :
-        recipe.reps + Math.max(-3, Math.min(3, exercise.base - 8)) + levelBonus) * (readiness === "light" ? 0.8 : 1);
-      return { id: exercise.id, sets, target: Math.max(timed ? 5 : 1, Math.round(target)), weight: completedWeight(exercise, history) };
+      const startingTarget = timed ? recipe.hold + (exercise.base - 15) + levelBonus * 5 :
+        recipe.reps + Math.max(-3, Math.min(3, exercise.base - 8)) + levelBonus;
+      const previousWeight = completedWeight(exercise, history);
+      const availableWeights = exercise.load ? weights[exercise.devices[0]] : null;
+      const weight = availableWeights?.length && previousWeight > 0 ?
+        availableWeights.filter(value => value <= previousWeight).at(-1) ?? 0 : previousWeight;
+      const baselineHistory = profile?.startDay ? history.filter(entry => T.activityDay(entry) < profile.startDay) : history;
+      const recentItem = expanded && baselineHistory.map(entry => entry.items?.find(item =>
+        exercise.id === item.id && item.sets?.some(set => T.workingSet(set) && (set.weight ?? 0) === weight))).find(Boolean);
+      const recentRecord = recentItem?.sets?.findLast(set => T.workingSet(set) && (set.weight ?? 0) === weight);
+      const provenTarget = recentRecord && (!exercise.unilateral || exercise.unit === "sec" || (recentRecord.left != null && recentRecord.right != null)) ?
+        T.setValue(recentRecord, exercise) : 0;
+      const target = Math.max(timed ? 5 : 1, Math.round((provenTarget || startingTarget) * (readiness === "light" ? 0.8 : 1)));
+      return { id: exercise.id, sets, target, weight, ...(expanded ? {
+        targetMin: target, targetMax: Math.min(MAX_TARGET, target + (timed ? 10 : 2)),
+        ...(exercise.unilateral ? { unilateral: true } : {}),
+      } : {}) };
     });
 
     if (settings.minutes && items.length) {
@@ -186,6 +264,7 @@
     return {
       title, reason, description: reason, readiness, equipment, devices: settings.devices,
       regions: settings.regions, regionMode: settings.regionMode, isRecovery: readiness === "light",
+      ...(expanded ? { weights } : {}),
       minutes: Math.ceil(estimatedSeconds / 60), timeBudgetMinutes: settings.minutes, estimatedSeconds, rest, items,
     };
   }
@@ -198,6 +277,33 @@
     return { goal: value.goal, equipment: value.equipment, level: value.level, minutes: value.minutes, weekdays: value.weekdays.slice().sort((a, b) => a - b) };
   }
 
+  function readRunPlan(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const meters = value.goalMeters == null ? null : Number(value.goalMeters);
+    const seconds = value.goalSeconds == null ? null : Number(value.goalSeconds);
+    const pace = value.goalPaceSeconds ?? value.paceTargetSeconds ?? null;
+    if (meters != null && !boundedInteger(meters, 100, 500000) || seconds != null && !boundedInteger(seconds, 1, 86400) ||
+        pace != null && !boundedInteger(pace, 120, 1800)) return null;
+    const intervalPlan = value.intervalPlan ?? null;
+    if (intervalPlan && (!Array.isArray(intervalPlan.steps) || !boundedInteger(intervalPlan.steps.length, 1, 12) ||
+        !boundedInteger(intervalPlan.rounds, 1, 20) || !intervalPlan.steps.every(step =>
+          ["run", "walk"].includes(step?.type) && boundedInteger(step.seconds, 5, 3600)))) return null;
+    return { goalMeters: meters, goalSeconds: seconds, goalPaceSeconds: pace,
+      intervalPlan: intervalPlan && { rounds: intervalPlan.rounds, steps: intervalPlan.steps.map(({ type, seconds }) => ({ type, seconds })) } };
+  }
+
+  function runForCourse(preferences, weekIndex, order) {
+    const distance = preferences.goalTarget?.kind === "distance" ? preferences.goalTarget.value : null;
+    const finalWeek = weekIndex === preferences.weeks - 1;
+    const minutes = preferences.minutes ?? 20;
+    if (distance && finalWeek) return readRunPlan({ goalMeters: Math.max(100, distance) });
+    if (preferences.level === "beginner" || order % 2 === 0) {
+      const rounds = Math.max(1, Math.min(20, Math.round(minutes / 2)));
+      return readRunPlan({ intervalPlan: { steps: [{ type: "run", seconds: 60 }, { type: "walk", seconds: 60 }], rounds } });
+    }
+    return readRunPlan({ goalSeconds: Math.min(86400, minutes * 60) });
+  }
+
   function makeProgram(id, startDay, values) {
     if (!values || !isId(id) || id.length > 120 || !parseDay(startDay)) return null;
     const modern = Object.hasOwn(values, "primaryGoal");
@@ -206,26 +312,59 @@
     const startWeekday = weekday(startDay);
     const offsets = preferences.weekdays.length ? preferences.weekdays.map(day => (day - startWeekday + 7) % 7).sort((a, b) => a - b) :
       Array.from({ length: preferences.days }, (_, index) => Math.floor(7 * index / preferences.days));
-    const slots = Array.from({ length: 4 }, (_, weekIndex) => offsets.map((days, index) => ({
-      id: `${id}:${weekIndex + 1}:${index}`,
-      day: offset(startDay, weekIndex * 7 + days),
-      week: weekIndex + 1,
-      variant: (weekIndex * offsets.length + index) % 2 === 0 ? "A" : "B",
-    }))).flat();
+    const slots = Array.from({ length: preferences.weeks ?? 4 }, (_, weekIndex) => offsets.map((days, index) => {
+      const order = weekIndex * offsets.length + index;
+      const kind = preferences.mode === "run" || (preferences.mode === "hybrid" && order % 2 === 1) ? "run" : "strength";
+      return {
+        id: `${id}:${weekIndex + 1}:${index}`, day: offset(startDay, weekIndex * 7 + days), week: weekIndex + 1,
+        variant: order % 2 === 0 ? "A" : "B",
+        ...(preferences.weeks ? { kind, ...(kind === "run" ? { run: runForCourse(preferences, weekIndex, order) } : {}) } : {}),
+      };
+    })).flat();
     const weekdays = preferences.weekdays.length ? preferences.weekdays : offsets.map(days => (startWeekday + days) % 7).sort((a, b) => a - b);
-    return { id, startDay, ...preferences, weekdays, ...(modern ? { flexibleWeekdays: !preferences.weekdays.length || values.flexibleWeekdays === true } : {}), slots };
+    return { id, startDay, ...preferences, weekdays, ...(modern ? { flexibleWeekdays: !preferences.weekdays.length || values.flexibleWeekdays === true } : {}),
+      ...(preferences.weeks ? { restDays: [] } : {}), slots };
+  }
+
+  function programEnd(program) {
+    return offset(program.startDay, (program.weeks ?? 4) * 7 - 1);
+  }
+
+  function readCourseSlot(entry, base, startDay, endDay, weeks) {
+    const kind = entry?.kind ?? "strength";
+    if (!isId(entry?.id) || !["strength", "run"].includes(kind) || !parseDay(entry.day) || entry.day < startDay || entry.day > endDay ||
+        !boundedInteger(entry.week, 1, weeks) || !["A", "B"].includes(entry.variant) ||
+        (base && (entry.week !== base.week || entry.variant !== base.variant)) ||
+        (entry.skipped != null && typeof entry.skipped !== "boolean") || (entry.locked != null && typeof entry.locked !== "boolean")) return null;
+    const items = entry.items == null ? null : readItems(entry.items);
+    const run = kind === "run" ? readRunPlan(entry.run) : null;
+    if (entry.items != null && (!items || kind !== "strength") || kind === "run" && !run ||
+        entry.rest != null && !boundedInteger(entry.rest, 0, 3600)) return null;
+    return { id: entry.id, day: entry.day, week: entry.week, variant: entry.variant, kind,
+      ...(entry.locked ? { locked: true } : {}), ...(entry.skipped ? { skipped: true } : {}),
+      ...(items ? { items } : {}), ...(entry.rest != null ? { rest: entry.rest } : {}), ...(run ? { run } : {}) };
   }
 
   function readProgram(value) {
     const expected = value && makeProgram(value.id, value.startDay, value);
-    if (!expected || !Array.isArray(value.slots) || value.slots.length !== expected.slots.length) return null;
+    if (!expected || !Array.isArray(value.slots) || (expected.weeks ? value.slots.length > expected.weeks * 7 * 2 :
+        value.slots.length !== expected.slots.length)) return null;
     const originalSlots = new Map(expected.slots.map(slot => [slot.id, slot]));
     const ids = new Set();
     const occupiedDays = new Set();
     const slots = [];
-    const endDay = offset(expected.startDay, 27);
+    const endDay = programEnd(expected);
     for (const entry of value.slots) {
       const slot = originalSlots.get(entry?.id);
+      if (expected.weeks) {
+        if ((!slot && !entry?.id?.startsWith(`${expected.id}:day:`)) || ids.has(entry.id)) return null;
+        const valid = readCourseSlot(entry, slot, expected.startDay, endDay, expected.weeks);
+        if (!valid || (!valid.skipped && occupiedDays.has(valid.day))) return null;
+        ids.add(valid.id);
+        if (!valid.skipped) occupiedDays.add(valid.day);
+        slots.push(valid);
+        continue;
+      }
       if (!slot || ids.has(slot.id) || !parseDay(entry.day) || entry.day < expected.startDay || entry.day > endDay ||
           entry.week !== slot.week || entry.variant !== slot.variant ||
           (entry.skipped != null && typeof entry.skipped !== "boolean") ||
@@ -234,16 +373,20 @@
       if (!entry.skipped) occupiedDays.add(entry.day);
       slots.push({ ...slot, day: entry.day, ...(entry.skipped ? { skipped: true } : {}) });
     }
-    const program = { ...expected, slots };
+    if (expected.weeks && !Array.isArray(value.restDays ?? [])) return null;
+    const restDays = expected.weeks ? [...new Set(value.restDays ?? [])] : null;
+    if (restDays?.some(day => !parseDay(day) || day < expected.startDay || day > endDay || occupiedDays.has(day))) return null;
+    const program = { ...expected, slots, ...(restDays ? { restDays: restDays.sort() } : {}) };
     if (!Array.isArray(value.autoChanges)) return program;
     const keys = new Set();
     const autoChanges = value.autoChanges.filter(change => {
       if (!change || typeof change.key !== "string" || !change.key || keys.has(change.key) || !ids.has(change.slotId) ||
           !parseDay(change.at) || !parseDay(change.day)) return false;
       const valid = change.kind === "move" ? parseDay(change.before) && parseDay(change.after) :
-        ["target", "sets"].includes(change.kind) && Object.hasOwn(T.catalog, change.exerciseId) &&
-        boundedInteger(change.before, 1, MAX_TARGET) && boundedInteger(change.after, 1, MAX_TARGET) &&
-        Number.isFinite(change.weight) && change.weight >= 0;
+        Object.hasOwn(T.catalog, change.exerciseId) && validWeight(change.weight) &&
+        (change.kind === "weight" ? validWeight(change.before) && validWeight(change.after) && change.after > change.before &&
+          boundedInteger(change.resetTarget, 1, MAX_TARGET) : ["target", "sets", "restoreSets"].includes(change.kind) &&
+          boundedInteger(change.before, 1, MAX_TARGET) && boundedInteger(change.after, 1, MAX_TARGET));
       if (valid) keys.add(change.key);
       return valid;
     }).map(change => ({ ...change, reason: changeReason(change) }));
@@ -258,17 +401,20 @@
     return { ...plan, ...routine, ...planned };
   }
 
-  function slotRecord(program, slot, workouts) {
+  function slotRecord(program, slot, workouts = [], runs = []) {
+    if (slot.kind === "run") return runs.find(entry => entry.courseSlotId === slot.id ||
+      (entry.programId === program.id && entry.slotId === slot.id));
     return workouts.find(entry => entry.programId === program.id && entry.slotId === slot.id &&
       entry.items?.some(item => item.sets?.length));
   }
 
   function slotIsDraft(program, slot, draft) {
-    return draft?.programId === program.id && draft?.slotId === slot.id;
+    return (draft?.programId === program.id && draft?.slotId === slot.id) ||
+      draft?.courseSlotId === slot.id || draft?.run?.courseSlotId === slot.id;
   }
 
-  function slotStatus(program, slot, workouts, today, draft) {
-    if (slotRecord(program, slot, workouts)) return "recorded";
+  function slotStatus(program, slot, workouts, today, draft, runs = []) {
+    if (slotRecord(program, slot, workouts, runs)) return "recorded";
     if (slotIsDraft(program, slot, draft)) return "draft";
     if (slot.skipped) return "skipped";
     if (slot.day < today) return "missed";
@@ -276,16 +422,17 @@
     return "planned";
   }
 
-  function slotForToday(program, workouts, today) {
-    return program?.slots.find(slot => slotStatus(program, slot, workouts, today) === "today") ?? null;
+  function slotForToday(program, workouts, today, runs = []) {
+    return program?.slots.find(slot => slot.day === today && slotStatus(program, slot, workouts, today, null, runs) === "today") ?? null;
   }
 
-  function alterSlot(program, slotId, workouts, draft, today, nextDay) {
+  function alterSlot(program, slotId, workouts, draft, today, nextDay, runs = []) {
     const slot = program?.slots.find(entry => entry.id === slotId);
-    if (!slot || slot.skipped || slotRecord(program, slot, workouts) || slotIsDraft(program, slot, draft)) return null;
+    if (!slot || slot.skipped || slot.locked || slotRecord(program, slot, workouts, runs) || slotIsDraft(program, slot, draft)) return null;
     if (nextDay !== undefined) {
-      const end = offset(program.startDay, 27);
+      const end = programEnd(program);
       if (!parseDay(nextDay) || nextDay < today || nextDay < program.startDay || nextDay > end ||
+          program.restDays?.includes(nextDay) ||
           program.slots.some(entry => entry.id !== slotId && !entry.skipped && entry.day === nextDay)) return null;
     }
     return {
@@ -296,25 +443,108 @@
     };
   }
 
+  function daysForWeek(program, firstDay, workouts = [], runs = [], draft = null, today = T.localDate()) {
+    const lastDay = program && programEnd(program);
+    return Array.from({ length: 7 }, (_, index) => {
+      const day = offset(firstDay, index);
+      const slot = program?.slots.find(entry => entry.day === day && !entry.skipped) ?? null;
+      const locked = slot?.locked ?? Boolean(program?.restDays?.includes(day));
+      const inCourse = Boolean(program && day >= program.startDay && day <= lastDay);
+      const status = slot ? slotStatus(program, slot, workouts, today, draft, runs) : "rest";
+      return { day, slot, kind: slot?.kind ?? (slot ? "strength" : "rest"), locked, status, inCourse,
+        editable: inCourse && day >= today && !["recorded", "draft"].includes(status),
+        changes: (program?.autoChanges ?? []).filter(change => !change.undone && (change.day === day || change.slotId === slot?.id)) };
+    });
+  }
+
+  function upgradeProgramForEditing(program) {
+    if (program.weeks) return program;
+    const coach = readCoachProfile(program.primaryGoal ? { ...program, weeks: 4 } : { weeks: 4, weekdays: program.weekdays }, program);
+    return readProgram({ ...program, ...coach, slots: program.slots.map(slot => ({ ...slot, kind: "strength" })) });
+  }
+
+  function editDay(original, day, patch, { workouts = [], runs = [], draft = null, today = T.localDate() } = {}) {
+    if (!original || !patch || !parseDay(day) || day < today || day < original.startDay || day > programEnd(original)) return null;
+    const program = upgradeProgramForEditing(original);
+    if (!program) return null;
+    const existing = program.slots.find(slot => slot.day === day && !slot.skipped);
+    const kind = patch.kind ?? existing?.kind ?? "rest";
+    if (!["strength", "run", "rest"].includes(kind) || (patch.locked != null && typeof patch.locked !== "boolean")) return null;
+    if (existing && (slotRecord(program, existing, workouts, runs) || slotIsDraft(program, existing, draft))) return null;
+    if (kind === "rest") {
+      const restDays = program.restDays.filter(date => date !== day);
+      if (patch.locked ?? program.restDays.includes(day)) restDays.push(day);
+      return { ...program, restDays: restDays.sort(), slots: program.slots.map(slot => slot.id === existing?.id ? { ...slot, skipped: true } : slot),
+        ...(program.autoChanges ? { autoChanges: program.autoChanges.map(change => change.slotId === existing?.id ? { ...change, undone: true } : change) } : {}) };
+    }
+    const newDay = patch.nextDay ?? day;
+    if (!parseDay(newDay) || newDay < today || newDay < program.startDay || newDay > programEnd(program) ||
+        (newDay !== day && (program.restDays.includes(newDay) ||
+          program.slots.some(slot => slot.id !== existing?.id && slot.day === newDay && !slot.skipped)))) return null;
+    const week = Math.round((dateAnchor(day) - dateAnchor(program.startDay)) / 86400000);
+    const prior = existing ?? program.slots.find(slot => slot.day === day && slot.skipped);
+    const prefix = `${program.id}:day:${day}`;
+    const usedIds = new Set(program.slots.map(slot => slot.id));
+    let id = prior?.id ?? prefix;
+    if (!prior) for (let index = 2; usedIds.has(id); index += 1) id = `${prefix}:${index}`;
+    const seed = prior ?? { id, week: Math.floor(week / 7) + 1, variant: "A" };
+    const edited = seed.kind === kind && !seed.skipped ? { ...seed } : { id, week: seed.week, variant: seed.variant };
+    Object.assign(edited, { day: newDay, kind, locked: patch.locked ?? seed.locked ?? false });
+    if (kind === "run") {
+      edited.run = patch.run ?? existing?.run ?? runForCourse(program, edited.week - 1, 0);
+    } else {
+      if (Object.hasOwn(patch, "items")) edited.items = patch.items;
+      if (Object.hasOwn(patch, "rest")) edited.rest = patch.rest;
+    }
+    const validated = readCourseSlot(edited, null, program.startDay, programEnd(program), program.weeks);
+    if (!validated) return null;
+    const restDays = program.restDays.filter(date => date !== newDay);
+    const slots = prior ? program.slots.map(slot => slot.id === id ? validated : slot) : [...program.slots, validated];
+    const autoChanges = program.autoChanges?.map(change => change.slotId === id ? { ...change, undone: true } : change);
+    return { ...program, restDays, slots, ...(autoChanges ? { autoChanges } : {}) };
+  }
+
   function programSession(program, slot, options, workouts, now = new Date()) {
+    if (slot.kind === "run") return {
+      title: "ラン", items: [], rest: 0, programId: program.id, slotId: slot.id, courseSlotId: slot.id, kind: "run", run: slot.run,
+      estimatedSeconds: slot.run.goalSeconds ?? (slot.run.intervalPlan ? slot.run.intervalPlan.rounds *
+        slot.run.intervalPlan.steps.reduce((total, step) => total + step.seconds, 0) : 0),
+    };
     const modern = Boolean(program.primaryGoal);
     const plan = modern ? buildToday(program, { ...options, variant: slot.variant }, workouts, now) :
       T.plan({ ...program, ...options }, options?.readiness, workouts, now, slot.variant);
-    const items = plan.items.map(item => {
+    const allowed = new Set(availableExercises(program, options ?? {}).map(exercise => exercise.id));
+    const fixedItems = slot.items?.flatMap(item => {
+      if (allowed.has(item.id)) return [item];
+      const substitute = substitutions(item.id, program, options ?? {}).find(candidate => candidate.unit === T.catalog[item.id].unit);
+      return substitute ? [{ ...item, id: substitute.id, weight: completedWeight(substitute, chronological(workouts, T.localDate(now))),
+        unilateral: substitute.unilateral }] : [];
+    });
+    const items = (fixedItems ?? plan.items).map(item => {
       let sets = slot.week === 4 ? Math.max(1, item.sets - 1) : item.sets;
       let target = item.target;
+      let weight = item.weight;
+      if (fixedItems) return plan.readiness === "light" ?
+        { ...item, sets: Math.max(1, item.sets - 1), target: Math.max(1, Math.round(item.target * 0.8)) } : { ...item };
       for (const change of program.autoChanges ?? []) {
-        if (change.undone || change.exerciseId !== item.id || change.weight !== item.weight) continue;
+        const matchesWeight = change.weight === weight || (change.kind === "weight" && change.accepted && change.after === weight);
+        if (change.undone || change.exerciseId !== item.id || !matchesWeight) continue;
         const earlierSlot = program.slots.find(entry => entry.id === change.slotId);
         if (change.slotId !== slot.id && !(earlierSlot && earlierSlot.day < slot.day && slotRecord(program, earlierSlot, workouts))) continue;
         if (change.kind === "target" && plan.readiness !== "light") target = change.after;
         if (change.kind === "sets") sets = Math.min(sets, change.after);
+        if (change.kind === "restoreSets") sets = Math.min(item.sets, Math.max(sets, change.after));
+        if (change.kind === "weight" && change.accepted && plan.readiness !== "light") {
+          weight = change.after;
+          target = change.resetTarget;
+        }
       }
-      return { ...item, target, sets };
+      return { ...item, target, sets, weight };
     });
-    const estimatedSeconds = items.length ? T.estimatedSeconds(items, plan.rest) : 0;
+    const rest = slot.rest ?? plan.rest;
+    const estimatedSeconds = items.length ? T.estimatedSeconds(items, rest) : 0;
     if (modern) {
-      return { ...plan, items, estimatedSeconds, minutes: Math.ceil(estimatedSeconds / 60), programId: program.id, slotId: slot.id };
+      return { ...plan, items, rest, estimatedSeconds, minutes: Math.ceil(estimatedSeconds / 60), programId: program.id, slotId: slot.id };
     }
     const title = plan.timeBudgetMinutes === 5 ? "5分メニュー" : plan.isRecovery ? "軽めの全身トレーニング" : `全身トレーニング ${slot.variant}`;
     return {
@@ -327,17 +557,19 @@
   function changeReason(change) {
     if (change.kind === "move") return "未実施のトレーニングを次の空き日に移しました。";
     const exercise = T.catalog[change.exerciseId];
+    if (change.kind === "weight") return `${exercise.name}は目安の上限を2回達成できたため、${change.after} kgを${change.accepted ? "次回に設定しました" : "次の重量に提案します"}。`;
     if (change.kind === "sets") return `${exercise.name}は目安に届かないか、きつい回が2回続いたため、次回を${change.after}セットにしました。`;
+    if (change.kind === "restoreSets") return `${exercise.name}は減らしたセット数で2回達成したため、次回を${change.after}セットに戻しました。`;
     const increment = exercise.unit === "sec" ? "5秒" : "1回";
     return `${exercise.name}は同じ重量で2回続けて全セットを余裕をもって達成したため、次回の目安を${increment}増やしました。`;
   }
 
   function setResult(exercise, set) {
-    const value = exercise.unit === "sec" ? set?.seconds : set?.reps;
+    const value = T.setValue(set, exercise);
     return Number.isFinite(value) && value > 0 ? value : 0;
   }
 
-  function evidenceByExercise(workouts) {
+  function evidenceByExercise(workouts, course = false) {
     const evidence = new Map();
     for (const workout of workouts) {
       const considered = new Set();
@@ -345,7 +577,8 @@
         const exercise = T.catalog[item.id];
         if (!exercise || considered.has(item.id) || (evidence.get(item.id)?.length ?? 0) >= 2 ||
             !Array.isArray(item.sets) || !item.sets.length) continue;
-        const sets = item.sets.filter(set => setResult(exercise, set));
+        const sets = item.sets.filter(set => setResult(exercise, set) &&
+          (!course || !exercise.unilateral || exercise.unit === "sec" || (set.left != null && set.right != null)));
         if (!sets.length) continue;
         const planned = item.planned;
         const hasTarget = boundedInteger(planned?.sets, 1, MAX_TARGET) && boundedInteger(planned?.target, 1, MAX_TARGET);
@@ -355,8 +588,9 @@
         const effort = set => set.effort || workout.effort || workout.difficulty;
         const complete = hasTarget && attempted.length === planned.sets && attempted.every(set => setResult(exercise, set) >= planned.target);
         const attempt = {
-          id: workout.id, weight, coveredSets: attempted.length,
+          id: workout.id, day: T.activityDay(workout), weight, coveredSets: attempted.length, plannedSets: planned?.sets,
           minimum: attempted.reduce((minimum, set) => Math.min(minimum, setResult(exercise, set)), Infinity),
+          complete: complete && sameWeight,
           easy: complete && sameWeight && attempted.every(set => effort(set) === "easy"),
           hard: (hasTarget && !complete) || attempted.some(set => ["hard", "heavy"].includes(effort(set))),
         };
@@ -383,44 +617,72 @@
     };
     const existingMove = (program.autoChanges ?? []).some(change => change.kind === "move" && change.at >= pastLimit && change.at <= endDay);
     if (!existingMove) {
-      const missed = program.slots.filter(slot => slot.day >= pastLimit && slotStatus(program, slot, workouts, today, draft) === "missed" &&
+      const missed = program.slots.filter(slot => slot.kind !== "run" && !slot.locked && !slot.items && slot.rest == null &&
+        slot.day >= pastLimit && slotStatus(program, slot, workouts, today, draft, runs) === "missed" &&
         !known.has(JSON.stringify(["move", slot.id]))).sort((a, b) => b.day.localeCompare(a.day))[0];
       const occupied = new Set([...workouts, ...runs, ...(draft ? [draft] : [])].map(T.activityDay));
       const freeDays = Array.from({ length: 7 }, (_, index) => offset(today, index))
         .filter(day => !occupied.has(day));
       for (const day of missed ? freeDays : []) {
-        const moved = alterSlot(updated, missed.id, workouts, draft, today, day);
+        const moved = alterSlot(updated, missed.id, workouts, draft, today, day, runs);
         if (!moved) continue;
         updated = moved;
         add({ kind: "move", slotId: missed.id, day, before: missed.day, after: day, key: JSON.stringify(["move", missed.id]) });
         break;
       }
     }
-    const eligible = updated.slots.filter(slot => slot.day >= today && slot.day <= endDay &&
-      ["today", "planned"].includes(slotStatus(updated, slot, workouts, today, draft))).sort((a, b) => a.day.localeCompare(b.day));
-    const evidence = evidenceByExercise(chronological(workouts, today));
+    const eligible = updated.slots.filter(slot => slot.kind !== "run" && !slot.locked && !slot.items && slot.rest == null &&
+      slot.day >= today && slot.day <= endDay &&
+      ["today", "planned"].includes(slotStatus(updated, slot, workouts, today, draft, runs))).sort((a, b) => a.day.localeCompare(b.day));
+    const evidence = evidenceByExercise(chronological(workouts, today), Boolean(updated.weeks));
     for (const [exerciseId, [latest, previous]] of evidence) {
       if (!latest?.id || !previous?.id || latest.id === previous.id) continue;
       const progress = latest.easy && previous.easy && latest.weight === previous.weight;
       const reduce = latest.hard && previous.hard;
-      if (!progress && !reduce) continue;
-      const kind = progress ? "target" : "sets";
-      const key = JSON.stringify([kind, exerciseId, previous.id, latest.id]);
-      if (known.has(key)) continue;
+      const completed = latest.complete && previous.complete && latest.weight === previous.weight && !latest.hard && !previous.hard;
+      if (!progress && !reduce && !(updated.weeks && completed)) continue;
       for (const slot of eligible) {
         const plan = programSession(updated, slot, {}, workouts, dateAnchor(slot.day));
         const item = plan.items.find(item => item.id === exerciseId);
-        if (!item || (progress && (item.weight !== latest.weight ||
-            [latest, previous].some(attempt => attempt.coveredSets < item.sets || attempt.minimum < item.target)))) continue;
-        const step = T.catalog[exerciseId].unit === "sec" ? 5 : 1;
-        const before = progress ? item.target : item.sets;
-        const after = progress ? Math.min(MAX_TARGET, before + step) : Math.max(1, before - 1);
+        if (!item) continue;
+        const exercise = T.catalog[exerciseId];
+        const coversPlan = item.weight === latest.weight && [latest, previous].every(attempt =>
+          attempt.coveredSets >= item.sets && attempt.minimum >= item.target);
+        const reduction = updated.weeks && completed && coversPlan && (updated.autoChanges ?? []).findLast(change =>
+          !change.undone && change.exerciseId === exerciseId && change.weight === item.weight &&
+          ["sets", "restoreSets"].includes(change.kind) && change.after === item.sets &&
+          change.day <= previous.day && change.day <= latest.day && change.slotId !== slot.id);
+        const recover = reduction?.kind === "sets" && latest.plannedSets === item.sets && previous.plannedSets === item.sets;
+        if (!recover && !reduce && !(progress && coversPlan)) continue;
+        const raiseTo = updated.weeks && progress && coversPlan && exercise.load && item.target >= item.targetMax ?
+          (updated.weights?.[exercise.devices[0]] ?? profile?.weights?.[exercise.devices[0]])?.find(weight => weight > item.weight) : null;
+        if (updated.weeks && !raiseTo && !recover && !reduce && exercise.load && item.target >= item.targetMax) continue;
+        const kind = recover ? "restoreSets" : reduce ? "sets" : raiseTo ? "weight" : "target";
+        const key = JSON.stringify([kind, exerciseId, previous.id, latest.id]);
+        if (known.has(key)) break;
+        if (kind === "weight" && (updated.autoChanges ?? []).some(change => !change.undone && !change.accepted &&
+          change.kind === "weight" && change.slotId === slot.id && change.exerciseId === exerciseId)) break;
+        const step = exercise.unit === "sec" ? 5 : 1;
+        const before = kind === "target" ? item.target : kind === "weight" ? item.weight : item.sets;
+        const after = recover ? Math.min(reduction.before, before + 1) : reduce ? Math.max(1, before - 1) :
+          raiseTo ?? Math.min(MAX_TARGET, before + step);
         if (before === after) break;
-        add({ kind, key, slotId: slot.id, day: slot.day, exerciseId, weight: item.weight, before, after });
+        add({ kind, key, slotId: slot.id, day: slot.day, exerciseId, weight: item.weight, before, after,
+          ...(kind === "weight" ? { resetTarget: item.targetMin, accepted: false } : {}) });
         break;
       }
     }
     return { program: updated, changes };
+  }
+
+  function confirmWeight(program, key, accepted, { workouts = [], runs = [], draft = null, today = T.localDate() } = {}) {
+    const change = program?.autoChanges?.find(entry => entry.key === key && entry.kind === "weight" && !entry.undone && !entry.accepted);
+    const slot = program?.slots.find(entry => entry.id === change?.slotId);
+    if (!slot || slot.day < today || slot.locked || slot.items || slot.skipped ||
+        slotRecord(program, slot, workouts, runs) || slotIsDraft(program, slot, draft)) return null;
+    const updated = { ...change, accepted: accepted === true, ...(accepted ? {} : { undone: true }) };
+    updated.reason = changeReason(updated);
+    return { ...program, autoChanges: program.autoChanges.map(entry => entry.key === key ? updated : entry) };
   }
 
   function undoWeek(program, changes, draft = null, workouts = []) {
@@ -431,9 +693,10 @@
     for (const change of program.autoChanges.slice().reverse()) {
       if (change.undone || !requested.has(change.key)) continue;
       const slot = slots.find(entry => entry.id === change.slotId);
-      if (!slot || slot.skipped || slotIsDraft(program, slot, draft) || slotRecord(program, slot, workouts)) continue;
+      if (!slot || slot.skipped || slot.locked || slotIsDraft(program, slot, draft) || slotRecord(program, slot, workouts)) continue;
       if (change.kind === "move") {
-        if (slot.day !== change.after || slots.some(entry => entry.id !== slot.id && !entry.skipped && entry.day === change.before)) continue;
+        if (slot.day !== change.after || program.restDays?.includes(change.before) ||
+            slots.some(entry => entry.id !== slot.id && !entry.skipped && entry.day === change.before)) continue;
         slots = slots.map(entry => entry.id === slot.id ? { ...entry, day: change.before } : entry);
       }
       remove.add(change.key);
@@ -446,7 +709,7 @@
     const startDay = offset(today, -weekday(today));
     const endDay = offset(startDay, 6);
     const thisWeek = day => day >= startDay && day <= endDay;
-    const relevantSlots = program?.slots.filter(slot => !slot.skipped && thisWeek(slot.day)) ?? [];
+    const relevantSlots = program?.slots.filter(slot => !slot.skipped && slot.kind !== "run" && thisWeek(slot.day)) ?? [];
     const orderedWorkouts = chronological(workouts, today).reverse();
     const weeklyWorkouts = orderedWorkouts.filter(workout => thisWeek(T.activityDay(workout)));
     const regionSets = Object.entries(regionNames).map(([id, name]) => ({ id, name, sets: 0 }));
@@ -469,7 +732,7 @@
           }
           if (inWeek) {
             actualSets += 1;
-            const region = regionSets.find(region => region.id === regionByExercise[item.id]);
+            const region = regionSets.find(region => region.id === exercise.region);
             if (region) region.sets += 1;
           }
         }
@@ -509,7 +772,9 @@
           !boundedInteger(item.target, 1, MAX_TARGET) ||
           (T.catalog[item.id].load && (!Number.isFinite(item.weight) || item.weight < 0 || item.weight > 500 ||
             Math.abs(item.weight * 10 - Math.round(item.weight * 10)) > 1e-7))) return null;
-      result.push({ id: item.id, sets: item.sets, target: item.target, weight: T.catalog[item.id].load ? item.weight : 0 });
+      const exercise = T.catalog[item.id];
+      result.push({ id: item.id, sets: item.sets, target: item.target, weight: exercise.load ? item.weight : 0,
+        ...(exercise.unilateral ? { unilateral: true } : {}) });
     }
     return result;
   }
@@ -519,7 +784,8 @@
         value.name.trim().length > 60 || !secondsChoices.includes(value.rest)) return null;
     const items = readItems(value.items);
     if (!items) return null;
-    return { id: value.id, name: value.name.trim(), equipment: equipmentFor(items), rest: value.rest, items };
+    return { id: value.id, name: value.name.trim(), equipment: equipmentFor(items), rest: value.rest, items,
+      ...(routineModes.includes(value.mode) ? { mode: value.mode } : {}) };
   }
 
   function readRoutines(value) {
@@ -543,6 +809,7 @@
     return {
       title: short ? `${routine.name} · 5分` : routine.name, items, rest, readiness: short ? "light" : "normal",
       equipment: equipmentFor(items), estimatedSeconds: T.estimatedSeconds(items, rest), routineId: routine.id,
+      ...(routine.mode ? { mode: routine.mode } : {}),
     };
   }
 
@@ -552,23 +819,51 @@
     for (const item of entry.items ?? []) {
       if (!item || !Object.hasOwn(T.catalog, item.id) || !Array.isArray(item.sets)) continue;
       const exercise = T.catalog[item.id];
-      const field = exercise.unit === "sec" ? "seconds" : "reps";
-      const sets = item.sets.filter(set => boundedInteger(set?.[field], 1, MAX_TARGET));
+      const sets = item.sets.map(set => ({ set, target: Number(T.setValue(set, exercise)) }))
+        .filter(({ target }) => boundedInteger(target, 1, MAX_TARGET));
       const last = sets.at(-1);
       if (!last) continue;
-      const weight = exercise.load && Number.isFinite(last.weight) ? Math.min(500, Math.max(0, Math.round(last.weight * 10) / 10)) : 0;
-      items.push({ id: item.id, sets: Math.min(sets.length, MAX_SETS), target: last[field], weight });
+      const weight = exercise.load && Number.isFinite(last.set.weight) ? Math.min(500, Math.max(0, Math.round(last.set.weight * 10) / 10)) : 0;
+      items.push({ id: item.id, sets: Math.min(sets.length, MAX_SETS), target: last.target, weight });
       if (items.length === MAX_ITEMS) break;
     }
     const title = typeof name === "string" ? name.trim().slice(0, 60) : "";
-    return readRoutine({ id, name: title || "前回の筋トレ", rest: secondsChoices.includes(entry.rest) ? entry.rest : 60, items });
+    return readRoutine({ id, name: title || "前回の筋トレ", rest: secondsChoices.includes(entry.rest) ? entry.rest : 60, items, mode: entry.mode });
   }
+
+  // セット数と目安は種目ごとに設定。重量は実際に使った値を記録する。
+  const starterRoutines = [
+    ["body-start", "全身の入門", "body", 60, "straight", [["squat", 2, 8], ["wallPushup", 2, 8], ["birdDog", 2, 5], ["bridge", 2, 8]]],
+    ["body-push", "胸と腕の自重トレーニング", "body", 90, "straight", [["kneePushup", 3, 8], ["closePushup", 2, 5], ["pikePushup", 2, 5]]],
+    ["body-legs", "脚とお尻の自重トレーニング", "body", 60, "straight", [["squat", 3, 10], ["splitSquat", 2, 6], ["bridge", 3, 10], ["calfRaise", 2, 12]]],
+    ["body-core", "体幹の安定", "body", 45, "circuit", [["deadBug", 2, 6], ["plank", 2, 20], ["birdDog", 2, 6]]],
+    ["body-posture", "背中と肩を動かす", "body", 45, "alternating", [["proneY", 2, 8], ["reverseSnowAngel", 2, 8], ["birdDog", 2, 6]]],
+    ["body-short", "4種目の自重サーキット", "body", 60, "circuit", [["squat", 2, 8], ["kneePushup", 2, 6], ["mountainClimber", 2, 6], ["bridge", 2, 10]]],
+    ["dumbbell-start", "ダンベル1組で全身", "dumbbell", 90, "straight", [["dumbbellSquat", 2, 8], ["floorPress", 2, 8], ["dumbbellRow", 2, 8], ["dumbbellHinge", 2, 8]]],
+    ["dumbbell-upper", "胸と背中の交互セット", "dumbbell", 90, "alternating", [["floorPress", 3, 8], ["dumbbellRow", 3, 8], ["lateralRaise", 2, 10], ["rearDeltFly", 2, 10]]],
+    ["dumbbell-lower", "ダンベルで脚とお尻", "dumbbell", 90, "straight", [["dumbbellSquat", 3, 8], ["dumbbellHinge", 3, 8], ["splitSquat", 2, 8], ["calfRaise", 2, 12]]],
+    ["dumbbell-shoulders", "肩を前・横・後ろから鍛える", "dumbbell", 60, "straight", [["dumbbellShoulderPress", 3, 8], ["lateralRaise", 3, 10], ["rearDeltFly", 2, 10]]],
+    ["dumbbell-arms", "腕の表と裏を交互に鍛える", "dumbbell", 60, "alternating", [["dumbbellCurl", 3, 8], ["overheadExtension", 3, 8], ["hammerCurl", 2, 10]]],
+    ["dumbbell-balance", "片脚バランスと体幹", "dumbbell", 60, "straight", [["singleLegRdl", 3, 6], ["dumbbellRow", 2, 8], ["deadBug", 2, 6], ["singleLegBridge", 2, 8]]],
+    ["gym-start", "マシンで全身", "gym", 90, "straight", [["legPress", 2, 10], ["chestPress", 2, 10], ["latPulldown", 2, 10], ["legCurl", 2, 10]]],
+    ["gym-pull", "マシンで背中", "gym", 90, "straight", [["latPulldown", 3, 8], ["seatedMachineRow", 3, 8], ["rearDeltFly", 2, 10]]],
+    ["gym-push", "ジムで胸と肩", "gym", 90, "straight", [["chestPress", 3, 8], ["dumbbellShoulderPress", 3, 8], ["cableFly", 2, 10]]],
+    ["gym-lower", "マシンで脚", "gym", 90, "straight", [["legPress", 3, 8], ["legCurl", 3, 8], ["machineLegExtension", 2, 10]]],
+    ["gym-barbell", "バーベルで全身", "gym", 150, "straight", [["barbellBackSquat", 3, 6], ["barbellBenchPress", 3, 6], ["barbellRow", 3, 8]]],
+    ["gym-hips", "お尻ともも裏を重点的に", "gym", 120, "straight", [["barbellHipThrust", 3, 8], ["barbellRdl", 3, 8], ["legCurl", 2, 10]]],
+  ];
+  const templates = Object.freeze(starterRoutines.map(([id, name, category, rest, mode, sets]) => {
+    const routine = readRoutine({ id: `template:${id}`, name, rest, mode,
+      items: sets.map(([id, sets, target]) => ({ id, sets, target, weight: 0 })) });
+    return Object.freeze({ ...routine, category, items: Object.freeze(routine.items.map(Object.freeze)) });
+  }));
 
   const coach = Object.freeze({
     MAX_ROUTINES, MAX_ITEMS, MAX_SETS, MAX_TARGET, alterSlot, fromWorkout, makeProgram, minutesChoices, nextMonday,
     offset, programSession, readPreferences, readProgram, readRoutine, readRoutines, reference, routineSession,
     secondsChoices, slotForToday, slotRecord, slotStatus, goalNames, regionNames, deviceNames,
-    availableExercises, buildToday, equipmentLabel, readCoachProfile, scheduleWeek, undoWeek, weeklyReport,
+    availableExercises, alternatives: substitutions, buildToday, equipmentLabel, readCoachProfile, scheduleWeek, undoWeek, weeklyReport,
+    readPlaces, placeOptions, programEnd, readRunPlan, daysForWeek, editDay, confirmWeight, exerciseRegion, templates,
   });
   if (typeof module !== "undefined" && module.exports) module.exports = coach;
   else globalThis.RepLiftCoach = coach;

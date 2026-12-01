@@ -14,7 +14,7 @@ final class PoseRepCounter {
     private static final double CRUNCH_RETURN_ANGLE = 2.2;
     private static final double MAX_CRUNCH_SUPPORT_SHIFT = 13;
 
-    private enum Exercise { PUSHUP, KNEE_PUSHUP, SQUAT, CRUNCH, PLANK }
+    private enum Exercise { PUSHUP, KNEE_PUSHUP, SQUAT, CRUNCH, PLANK, REVERSE_LUNGE, BRIDGE }
     enum Position { UNSUITABLE, START, NEAR_START, MIDDLE, TURN }
     private enum Phase { FIND_START, FIND_TURN, RETURN_TO_START }
 
@@ -55,6 +55,8 @@ final class PoseRepCounter {
         final boolean atStart;
         final Position position;
         final boolean alternativeTurn;
+        final int leftCount;
+        final int rightCount;
 
         Update(int count, boolean tracking, boolean ready, boolean atStart) {
             this(count, tracking, ready, atStart, Position.UNSUITABLE, false);
@@ -62,12 +64,19 @@ final class PoseRepCounter {
 
         Update(int count, boolean tracking, boolean ready, boolean atStart,
                Position position, boolean alternativeTurn) {
+            this(count, tracking, ready, atStart, position, alternativeTurn, 0, 0);
+        }
+
+        Update(int count, boolean tracking, boolean ready, boolean atStart,
+               Position position, boolean alternativeTurn, int leftCount, int rightCount) {
             this.count = count;
             this.tracking = tracking;
             this.ready = ready;
             this.atStart = atStart;
             this.position = position;
             this.alternativeTurn = alternativeTurn;
+            this.leftCount = leftCount;
+            this.rightCount = rightCount;
         }
     }
 
@@ -135,6 +144,18 @@ final class PoseRepCounter {
     private double crunchRestLift = Double.NaN;
     private double crunchSupportAngle;
     private double crunchRestCandidate;
+    private double bridgeBaseHip;
+    private double bridgeBaseShoulder;
+    private double bridgeBaseSpan;
+    private double bridgeBaseTorso;
+    private double lungeLeftFoot;
+    private double lungeRightFoot;
+    private double lungeBaseHip;
+    private double lungeTorso;
+    private int lungeRear;
+    private int candidateRear;
+    private int leftCount;
+    private int rightCount;
     private long plankMillis;
     private long plankLastFrame = -1;
     private Phase phase = Phase.FIND_START;
@@ -149,14 +170,23 @@ final class PoseRepCounter {
     }
 
     PoseRepCounter(String exerciseId, int initialCount, int plankRemainderMillis) {
+        this(exerciseId, initialCount, plankRemainderMillis, 0, 0);
+    }
+
+    PoseRepCounter(String exerciseId, int initialCount, int plankRemainderMillis, int initialLeft, int initialRight) {
         exercise = exerciseFor(exerciseId);
         if (exercise == null) throw new IllegalArgumentException("Unsupported exercise");
         count = Math.max(0, Math.min(MAX_COUNT, initialCount));
+        if (exercise == Exercise.REVERSE_LUNGE) {
+            leftCount = Math.max(0, Math.min(MAX_COUNT, initialLeft));
+            rightCount = Math.max(0, Math.min(MAX_COUNT - leftCount, initialRight));
+            count = leftCount + rightCount;
+        }
         if (exercise == Exercise.PLANK) {
             plankMillis = Math.min(MAX_COUNT * 1000L, count * 1000L
                     + Math.max(0, Math.min(999, plankRemainderMillis)));
         }
-        latest = new Update(count, false, false, false);
+        latest = new Update(count, false, false, false, Position.UNSUITABLE, false, leftCount, rightCount);
     }
 
     static boolean supports(String exerciseId) {
@@ -169,10 +199,14 @@ final class PoseRepCounter {
         if ("squat".equals(id)) return Exercise.SQUAT;
         if ("crunch".equals(id)) return Exercise.CRUNCH;
         if ("plank".equals(id)) return Exercise.PLANK;
+        if ("reverseLunge".equals(id)) return Exercise.REVERSE_LUNGE;
+        if ("bridge".equals(id)) return Exercise.BRIDGE;
         return null;
     }
 
+    static boolean countsSides(String exerciseId) { return exerciseFor(exerciseId) == Exercise.REVERSE_LUNGE; }
     boolean measuresTime() { return exercise == Exercise.PLANK; }
+    boolean countsSides() { return exercise == Exercise.REVERSE_LUNGE; }
     int plankRemainderMillis() { return (int) (plankMillis % 1000); }
     String phaseName() { return phase.name(); }
 
@@ -180,7 +214,7 @@ final class PoseRepCounter {
     void resetTracking() {
         clearCycle();
         lastFrame = -1;
-        latest = new Update(count, false, false, false);
+        latest = new Update(count, false, false, false, Position.UNSUITABLE, false, leftCount, rightCount);
     }
 
     private void clearCycle() {
@@ -189,6 +223,9 @@ final class PoseRepCounter {
         lastAtStart = -1;
         candidateSince = -1;
         crunchRestLift = Double.NaN;
+        bridgeBaseTorso = 0;
+        lungeTorso = 0;
+        lungeRear = candidateRear = 0;
         plankLastFrame = -1;
         phase = Phase.FIND_START;
     }
@@ -208,8 +245,12 @@ final class PoseRepCounter {
 
         float leftConfidence = sideConfidence(left);
         float rightConfidence = sideConfidence(right);
-        Position leftPosition = leftConfidence >= MIN_CONFIDENCE ? positionOf(left) : Position.UNSUITABLE;
-        Position rightPosition = rightConfidence >= MIN_CONFIDENCE ? positionOf(right) : Position.UNSUITABLE;
+        if (exercise == Exercise.REVERSE_LUNGE) {
+            return updateLunge(elapsedMillis, left, right, allowCounting,
+                    Math.min(leftConfidence, rightConfidence) >= MIN_CONFIDENCE);
+        }
+        Position leftPosition = leftConfidence >= MIN_CONFIDENCE ? positionOf(left, trackedSide == 0) : Position.UNSUITABLE;
+        Position rightPosition = rightConfidence >= MIN_CONFIDENCE ? positionOf(right, trackedSide == 1) : Position.UNSUITABLE;
 
         if (trackedSide == -1) {
             if (leftPosition != Position.UNSUITABLE
@@ -283,6 +324,12 @@ final class PoseRepCounter {
                 crunchRestLift = crunchRestCandidate;
                 crunchSupportAngle = crunchSupport(side);
             }
+            if (exercise == Exercise.BRIDGE && phase == Phase.FIND_START) {
+                bridgeBaseHip = side.ankle.y - side.hip.y;
+                bridgeBaseShoulder = side.ankle.y - side.shoulder.y;
+                bridgeBaseSpan = Math.abs(side.ankle.x - side.shoulder.x);
+                bridgeBaseTorso = distance(side.hip, side.shoulder);
+            }
             if (phase == Phase.RETURN_TO_START && candidateSince - lastAtStart >= MIN_REP_MS) {
                 count = Math.min(MAX_COUNT, count + 1);
             }
@@ -303,6 +350,10 @@ final class PoseRepCounter {
     }
 
     Side stillnessSide(Side left, Side right) {
+        if (exercise == Exercise.REVERSE_LUNGE) {
+            if (Math.min(sideConfidence(left), sideConfidence(right)) < MIN_CONFIDENCE) return null;
+            return left;
+        }
         Side current = trackedSide == 0 ? left : right;
         if (sideConfidence(current) >= MIN_CONFIDENCE) return current;
         float leftConfidence = sideConfidence(left);
@@ -316,7 +367,7 @@ final class PoseRepCounter {
                 && Float.isFinite(point.confidence) ? point.confidence : 0;
     }
 
-    private Position positionOf(Side side) {
+    private Position positionOf(Side side, boolean calibratedSide) {
         double torso = distance(side.shoulder, side.hip);
         double thigh = distance(side.hip, side.knee);
         double shin = distance(side.knee, side.ankle);
@@ -330,8 +381,120 @@ final class PoseRepCounter {
             case SQUAT: return squat(side, torso, thigh, shin, knee, hip);
             case CRUNCH: return crunch(side, torso, thigh, knee);
             case PLANK: return plank(side, torso, knee);
+            case BRIDGE: return bridge(side, torso, knee, hip, calibratedSide);
             default: throw new AssertionError(exercise);
         }
+    }
+
+    private Position bridge(Side side, double torso, double knee, double hip, boolean calibratedSide) {
+        double footSpan = Math.abs(side.ankle.x - side.shoulder.x);
+        double shoulderHeight = side.ankle.y - side.shoulder.y;
+        double hipHeight = side.ankle.y - side.hip.y;
+        double kneesAboveFeet = side.ankle.y - side.knee.y;
+        if (footSpan < torso * 1.4 || Math.abs(shoulderHeight) > torso * 0.50
+                || kneesAboveFeet < torso * 0.32 || knee < 48 || knee > 145
+                || (side.hip.x - side.shoulder.x) * (side.knee.x - side.hip.x) <= 0) {
+            return Position.UNSUITABLE;
+        }
+        if (!calibratedSide || bridgeBaseTorso <= 0) {
+            return hip <= 150 && hipHeight - shoulderHeight <= torso * 0.15 ? Position.START : Position.MIDDLE;
+        }
+        if (Math.abs(shoulderHeight - bridgeBaseShoulder) > bridgeBaseTorso * 0.24
+                || Math.abs(footSpan - bridgeBaseSpan) > bridgeBaseTorso * 0.30) return Position.UNSUITABLE;
+        double lift = hipHeight - bridgeBaseHip;
+        if (hip <= 153 && lift <= bridgeBaseTorso * 0.12) return Position.START;
+        if (hip >= 160 && lift >= bridgeBaseTorso * 0.26) return Position.TURN;
+        return Position.MIDDLE;
+    }
+
+    private Update updateLunge(long now, Side left, Side right, boolean allowCounting, boolean tracking) {
+        if (!tracking) {
+            candidateSince = -1;
+            if (lastPosition >= 0 && now - lastPosition > TRACKING_GAP_MS) clearCycle();
+            return latest = lungeUpdate(false, Position.UNSUITABLE);
+        }
+        double pelvisY = (left.hip.y + right.hip.y) / 2.0;
+        double shouldersY = (left.shoulder.y + right.shoulder.y) / 2.0;
+        double torso = (distance(left.shoulder, left.hip) + distance(right.shoulder, right.hip)) / 2;
+        double leftKnee = angle(left.hip, left.knee, left.ankle);
+        double rightKnee = angle(right.hip, right.knee, right.ankle);
+        double feetGap = Math.abs(left.ankle.x - right.ankle.x);
+        if (torso <= 0 || pelvisY - shouldersY < torso * 0.64
+                || Math.abs(left.ankle.y - right.ankle.y) > torso * 0.55
+                || Math.min(left.ankle.y, right.ankle.y) - pelvisY < torso * 0.58) {
+            candidateSince = -1;
+            if (lastPosition >= 0 && now - lastPosition > TRACKING_GAP_MS) clearCycle();
+            return latest = lungeUpdate(true, Position.UNSUITABLE);
+        }
+        lastPosition = now;
+        if (!allowCounting && phase == Phase.RETURN_TO_START) {
+            phase = Phase.FIND_TURN;
+            candidateSince = -1;
+        }
+        boolean standing = feetGap < torso * 0.50 && leftKnee >= 153 && rightKnee >= 153;
+        if (standing && phase == Phase.FIND_TURN) {
+            lungeStand(left, right, pelvisY, torso, now);
+            candidateSince = -1;
+            return latest = lungeUpdate(true, Position.START);
+        }
+        double leftTravel = Math.abs(left.ankle.x - lungeLeftFoot);
+        double rightTravel = Math.abs(right.ankle.x - lungeRightFoot);
+        boolean returnToFeet = Math.max(leftTravel, rightTravel) < lungeTorso * 0.48;
+        int rear = outlinedLungeSide(leftTravel, rightTravel);
+        boolean lowered = lungeTorso > 0 && rear != 0 && feetGap >= lungeTorso * 0.95
+                && pelvisY - lungeBaseHip >= lungeTorso * 0.15
+                && leftKnee >= 64 && leftKnee <= 133 && rightKnee >= 64 && rightKnee <= 133;
+        Position position = standing ? Position.START : lowered ? Position.TURN : Position.MIDDLE;
+
+        boolean accepting = switch (phase) {
+            case FIND_START -> standing;
+            case FIND_TURN -> allowCounting && lowered;
+            case RETURN_TO_START -> allowCounting && standing && returnToFeet;
+        };
+        if (!accepting) {
+            candidateSince = -1;
+            return latest = lungeUpdate(true, position);
+        }
+        if (candidateSince < 0 || (phase == Phase.FIND_TURN && candidateRear != rear)) {
+            candidateSince = now;
+            candidateRear = rear;
+        }
+        if (now - candidateSince >= POSITION_HOLD_MS) {
+            if (phase == Phase.FIND_TURN) {
+                phase = Phase.RETURN_TO_START;
+                lungeRear = rear;
+            } else {
+                if (phase == Phase.RETURN_TO_START && candidateSince - lastAtStart >= MIN_REP_MS && count < MAX_COUNT) {
+                    if (lungeRear == 1) leftCount++;
+                    else rightCount++;
+                    count = leftCount + rightCount;
+                }
+                phase = Phase.FIND_TURN;
+                lungeStand(left, right, pelvisY, torso, now);
+            }
+            candidateSince = -1;
+        }
+        return latest = lungeUpdate(true, position);
+    }
+
+    private int outlinedLungeSide(double leftTravel, double rightTravel) {
+        if (leftTravel >= lungeTorso * 0.70 && rightTravel <= lungeTorso * 0.32) return 1;
+        if (rightTravel >= lungeTorso * 0.70 && leftTravel <= lungeTorso * 0.32) return 2;
+        return 0;
+    }
+
+    private void lungeStand(Side left, Side right, double pelvisY, double torso, long now) {
+        lungeLeftFoot = left.ankle.x;
+        lungeRightFoot = right.ankle.x;
+        lungeBaseHip = pelvisY;
+        lungeTorso = torso;
+        lastAtStart = now;
+    }
+
+    private Update lungeUpdate(boolean tracking, Position position) {
+        boolean ready = position != Position.UNSUITABLE && phase != Phase.FIND_START;
+        return new Update(count, tracking, ready, ready && phase == Phase.FIND_TURN && position == Position.START,
+                position, false, leftCount, rightCount);
     }
 
     private static Position plank(Side s, double torso, double knee) {

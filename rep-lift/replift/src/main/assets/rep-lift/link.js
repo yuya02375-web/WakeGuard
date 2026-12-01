@@ -20,6 +20,7 @@
   let pending = "";
   let pendingTimer;
   let message = "";
+  let lastSync = null;
   const expanded = { today: false, settings: false };
 
   const asCount = (value, fallback = 0) => Number.isSafeInteger(value) && value >= 0 ? value : fallback;
@@ -76,21 +77,23 @@
     const days = [...uniqueDays].sort((a, b) => a - b);
     let previous = -Infinity;
     let current = 0;
-    let best = 0;
+    let best = { days: 0 };
+    const dateAt = day => new Date(day * dayMs).toISOString().slice(0, 10);
     for (const day of days) {
       current = previous + 1 === day ? current + 1 : 1;
-      best = Math.max(best, current);
+      if (current >= best.days) best = { days: current, start: dateAt(day - current + 1), end: dateAt(day) };
       previous = day;
     }
-    return { count: days.length, current: previous >= today - 1 ? current : 0, best };
+    const ongoing = current && previous >= today - 1 ? { days: current, start: dateAt(previous - current + 1), end: dateAt(previous) } : { days: 0 };
+    return { count: days.length, current: ongoing, best };
   }
 
   function localActivity({ count, current, best }) {
     return `<section class="link-personal">
       <h3>REP LIFTの運動ストリーク</h3>
       <dl class="link-metrics">
-        <div class="link-metric"><dt>連続運動</dt><dd><span class="link-count"><strong data-replift-current>${current}</strong>日</span></dd></div>
-        <div class="link-metric"><dt>最長連続</dt><dd><span class="link-count"><strong data-replift-best>${best}</strong>日</span></dd></div>
+        ${streakMetric("連続運動", current.days, current.start, current.end, "data-replift-current")}
+        ${streakMetric("最長連続", best.days, best.start, best.end, "data-replift-best")}
       </dl>
       <p class="link-note">${count ? `この端末で運動した日 <strong data-replift-local-days>${count}</strong>日` : "保存した筋トレ・ランはまだありません。"}</p>
     </section>`;
@@ -120,7 +123,8 @@
           <p class="link-note">WakeGuardの起床成功日と、連携で共有された運動日を集計します。同じ日は1日と数えます。</p>
           </div>
         </details>
-      ${settings ? `<div class="link-controls">${action("refresh", "更新")}${action("disconnect", "連携を解除", "ghost")}</div>` : ""}`;
+      ${settings ? `${lastSync ? `<p class="link-note">最終確認 <time datetime="${lastSync.toISOString()}">${new Intl.DateTimeFormat("ja-JP", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }).format(lastSync)}</time></p>` : ""}
+        <div class="link-controls">${action("refresh", "更新")}${action("disconnect", "連携を解除", "ghost")}</div>` : ""}`;
   }
 
   function disconnectedContent(bridge) {
@@ -163,6 +167,7 @@
     pending = "";
     message = "";
     snapshot = value;
+    if (snapshot.enabled && snapshot.status === "connected") lastSync = new Date();
     paint();
   }
 
