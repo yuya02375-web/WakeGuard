@@ -131,6 +131,7 @@
 .check-line input { width: 18px; height: 18px; flex-shrink: 0; accent-color: var(--accent); }
 
 body[data-screen="session"] #content { padding-bottom: calc(130px + env(safe-area-inset-bottom)); }
+body[data-screen="session"] .work-screen-head { position: sticky; top: 0; z-index: 8; background: var(--bg); }
 .session-grid .session-stage { padding: 10px 0 0; border: 0; border-top: 2px solid var(--text); border-radius: 0; background: var(--bg); }
 .session-grid .session-stage > .section-head h2 { font-size: clamp(1.42rem,6vw,2.12rem); }
 .session-grid .set-reference { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; padding: 8px 0; border-block: 1px solid var(--border); }

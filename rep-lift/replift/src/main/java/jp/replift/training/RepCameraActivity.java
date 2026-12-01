@@ -754,10 +754,6 @@ public final class RepCameraActivity extends ComponentActivity {
         window.setNavigationBarContrastEnforced(false);
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false);
-            int systemAppearance = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-            WindowInsetsController controller = window.getInsetsController();
-            if (controller != null) controller.setSystemBarsAppearance(darkAppearance ? 0 : systemAppearance, systemAppearance);
         } else {
             int layout = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
@@ -812,6 +808,16 @@ public final class RepCameraActivity extends ComponentActivity {
         footerSize.topMargin = dp(8);
         root.addView(createFooter(), footerSize);
         setContentView(root);
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Android creates the decor when attaching the content. It has no insets controller before then.
+            root.post(() -> {
+                WindowInsetsController controller = root.getWindowInsetsController();
+                if (controller == null) return;
+                int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(darkAppearance ? 0 : lightBars, lightBars);
+            });
+        }
         updateSetDetails();
         showStatus(R.string.rep_camera_preparing);
     }
