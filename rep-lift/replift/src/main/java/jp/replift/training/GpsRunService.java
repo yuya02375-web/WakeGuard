@@ -13,12 +13,18 @@ import android.content.pm.ServiceInfo;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.util.Log;
 
 import java.util.Locale;
@@ -30,11 +36,12 @@ public final class GpsRunService extends Service implements LocationListener {
     static final String PAUSE = "pause";
     static final String FINISH = "finish";
     static final String DISCARD = "discard";
+    static final String MARK_LAP = "mark-lap";
     static final String OPEN_RUN = "jp.replift.training.OPEN_RUN";
     private static final String RUN_ID = "id";
     private static final String RUN_OPTIONS = "options";
     private static final String CHANNEL = "run_tracking";
-    private static final String GOAL_CHANNEL = "run_goal";
+    private static final String GOAL_CHANNEL = "run_goal_v3";
     private static final int NOTIFICATION_ID = 7330;
     private static final int GOAL_NOTIFICATION_ID = 7331;
     private static final long SAVE_INTERVAL_MS = 5000;
@@ -47,18 +54,20 @@ public final class GpsRunService extends Service implements LocationListener {
     private boolean watching;
     private long lastSave;
     private int lastInterval;
+    private ToneGenerator tones;
 
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
             if (!GpsRunService.this.run.isRunning()) return;
-            if (!hasPreciseLocation(GpsRunService.this)) {
-                GpsRunService.this.run.pause(true);
-                leaveForeground();
-                return;
+            if (GpsRunService.this.run.tracksGps() && !hasPreciseLocation(GpsRunService.this)) {
+                stopLocation();
+                GpsRunService.this.run.switchToTimer("denied");
+                activateForeground(false);
             }
             GpsRunService.this.run.tick();
             boolean goalReached = notifyGoalIfReached();
             boolean intervalChanged = lastInterval != intervalMarker();
+            if (intervalChanged) cueInterval();
             long now = SystemClock.elapsedRealtime();
             if (intervalChanged || goalReached || now - lastSave >= SAVE_INTERVAL_MS) {
                 GpsRunService.this.run.checkpoint();
@@ -97,6 +106,8 @@ public final class GpsRunService extends Service implements LocationListener {
         notifications.createNotificationChannel(channel);
         NotificationChannel goalChannel = new NotificationChannel(GOAL_CHANNEL, "ランの目標", NotificationManager.IMPORTANCE_DEFAULT);
         goalChannel.setShowBadge(false);
+        goalChannel.setSound(null, null);
+        goalChannel.enableVibration(false);
         notifications.createNotificationChannel(goalChannel);
     }
 
@@ -115,12 +126,15 @@ public final class GpsRunService extends Service implements LocationListener {
             stopWatching();
             notifications.notify(NOTIFICATION_ID, notification());
         } else if (run.matches(id) && FINISH.equals(action)) {
+            if (lastInterval != -2) playCue("done");
             run.finish();
             notifyGoalIfReached();
             leaveForeground();
         } else if (run.matches(id) && DISCARD.equals(action)) {
             run.discard();
             leaveForeground();
+        } else if (run.matches(id) && MARK_LAP.equals(action)) {
+            run.markLap();
         } else if (!run.hasForegroundService()) {
             stopSelf(startId);
         }
@@ -128,37 +142,50 @@ public final class GpsRunService extends Service implements LocationListener {
     }
 
     private void enterTracking(String options) {
+        boolean newRun = run.isIdle();
+        boolean useGps = newRun ? GpsRunSession.wantsGps(options) : run.tracksGps();
         try {
             boolean precise = hasPreciseLocation(this);
-            if (!precise || locationManager == null || !locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            if (useGps && (!precise || locationManager == null || !locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER))) {
                 Log.w("RepLiftRun", "GPS provider unavailable or precise permission missing");
-                run.reportStartFailure(precise ? "unavailable" : "denied");
-                leaveForeground();
-                return;
+                if (newRun) {
+                    run.reportStartFailure(precise ? "unavailable" : "denied");
+                    leaveForeground();
+                    return;
+                }
+                run.switchToTimer(precise ? "unavailable" : "denied");
+                useGps = false;
             }
-            if (!run.hasForegroundService()) {
-                startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
-                run.setForegroundService(true);
+            activateForeground(useGps);
+            if (useGps) {
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper());
+                watching = true;
             }
-            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper());
-            watching = true;
         } catch (IllegalStateException | IllegalArgumentException | SecurityException failure) {
             Log.w("RepLiftRun", "Could not enable GPS tracking", failure);
             run.reportStartFailure(hasPreciseLocation(this) ? "unavailable" : "denied");
             leaveForeground();
             return;
         }
-        if (run.isIdle()) {
+        if (newRun) {
             notifications.cancel(GOAL_NOTIFICATION_ID);
             run.start(options);
         } else run.resume();
         lastSave = SystemClock.elapsedRealtime();
         lastInterval = intervalMarker();
+        if (newRun && lastInterval > 0) cueInterval();
         updateIntervalWakeLock();
         handler.removeCallbacks(ticker);
         handler.postDelayed(ticker, 1000);
         notifyGoalIfReached();
         notifications.notify(NOTIFICATION_ID, notification());
+    }
+
+    private void activateForeground(boolean useGps) {
+        int type = useGps ? ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                : Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE;
+        startForeground(NOTIFICATION_ID, notification(), type);
+        run.setForegroundService(true);
     }
 
     @Override public void onLocationChanged(Location location) { run.onFix(location); }
@@ -172,6 +199,10 @@ public final class GpsRunService extends Service implements LocationListener {
     private void stopWatching() {
         handler.removeCallbacks(ticker);
         if (intervalWakeLock.isHeld()) intervalWakeLock.release();
+        stopLocation();
+    }
+
+    private void stopLocation() {
         if (watching && locationManager != null) locationManager.removeUpdates(this);
         watching = false;
     }
@@ -183,7 +214,7 @@ public final class GpsRunService extends Service implements LocationListener {
 
     private void updateIntervalWakeLock() {
         // Only the guided steps need precise callbacks while the display is off.
-        boolean wantHeld = run.isRunning() && intervalMarker() > 0;
+        boolean wantHeld = run.isRunning() && (intervalMarker() > 0 || run.hasPaceGoal());
         if (wantHeld && !intervalWakeLock.isHeld()) intervalWakeLock.acquire();
         if (!wantHeld && intervalWakeLock.isHeld()) intervalWakeLock.release();
     }
@@ -209,7 +240,7 @@ public final class GpsRunService extends Service implements LocationListener {
         Notification notice = new Notification.Builder(this, GOAL_CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setContentTitle(distance ? "REP LIFT · ランの距離目標を達成" : "REP LIFT · ランの時間目標を達成")
-                .setContentText((distance ? run.goalMeters() / 1000 + " km" : run.goalSeconds() / 60 + "分") + "に到達しました。")
+                .setContentText((distance ? distanceLabel(run.goalMeters()) : durationLabel(run.goalSeconds())) + "に到達しました。")
                 .setContentIntent(openRunActivity())
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
@@ -222,6 +253,8 @@ public final class GpsRunService extends Service implements LocationListener {
     private Notification notification() {
         long seconds = run.seconds();
         String progress = String.format(Locale.JAPAN, "%d:%02d  ·  %.2f km", seconds / 60, seconds % 60, run.distanceKm());
+        Integer pace = run.recentPaceSeconds();
+        if (pace != null && run.hasPaceGoal()) progress += String.format(Locale.JAPAN, "  ·  %d:%02d /km", pace / 60, pace % 60);
         if (run.goalReached()) progress += "  ·  目標達成";
         String title = run.isPaused() ? "REP LIFT · ラン一時停止中" : "REP LIFT · ラン計測中";
         String interval = intervalText(run.interval());
@@ -248,6 +281,7 @@ public final class GpsRunService extends Service implements LocationListener {
             notice.addAction(run.isPaused() ? android.R.drawable.ic_media_play : android.R.drawable.ic_media_pause,
                     run.isPaused() ? "再開" : "一時停止", serviceAction(run.isPaused() ? RESUME : PAUSE, 1));
             notice.addAction(android.R.drawable.ic_menu_close_clear_cancel, "終了", serviceAction(FINISH, 2));
+            if (!run.isPaused()) notice.addAction(android.R.drawable.ic_menu_recent_history, "ラップ", serviceAction(MARK_LAP, 3));
         }
         return notice.build();
     }
@@ -263,6 +297,48 @@ public final class GpsRunService extends Service implements LocationListener {
 
     private static String intervalLabel(String type) { return "run".equals(type) ? "走る" : "歩く"; }
 
+    private static String durationLabel(int seconds) {
+        if (seconds < 60) return seconds + "秒";
+        return seconds / 60 + "分" + (seconds % 60 == 0 ? "" : seconds % 60 + "秒");
+    }
+
+    private static String distanceLabel(int meters) {
+        if (meters < 1000) return meters + " m";
+        return (meters % 1000 == 0 ? String.valueOf(meters / 1000) : String.valueOf(meters / 1000.0)) + " km";
+    }
+
+    private void cueInterval() {
+        RunIntervals.Status interval = run.interval();
+        if (interval != null) playCue(interval.complete() ? "done" : interval.type());
+    }
+
+    private void playCue(String cue) {
+        if ((!run.sound() && !run.vibration()) || notifications.getCurrentInterruptionFilter() == NotificationManager.INTERRUPTION_FILTER_NONE) return;
+        if (run.sound()) {
+            try {
+                if (tones == null) tones = new ToneGenerator(AudioManager.STREAM_MUSIC, 70);
+                int tone = switch (cue) {
+                    case "run" -> ToneGenerator.TONE_PROP_BEEP;
+                    case "walk" -> ToneGenerator.TONE_PROP_ACK;
+                    default -> ToneGenerator.TONE_PROP_BEEP2;
+                };
+                tones.startTone(tone, 250);
+            } catch (RuntimeException ignored) { }
+        }
+        if (run.vibration()) {
+            Vibrator device = Build.VERSION.SDK_INT >= 31 ? getSystemService(VibratorManager.class).getDefaultVibrator()
+                    : getSystemService(Vibrator.class);
+            if (device != null && device.hasVibrator()) {
+                long[] pattern = switch (cue) {
+                    case "run" -> new long[]{0, 90};
+                    case "walk" -> new long[]{0, 80, 100, 80};
+                    default -> new long[]{0, 230};
+                };
+                device.vibrate(VibrationEffect.createWaveform(pattern, -1));
+            }
+        }
+    }
+
     private PendingIntent serviceAction(String action, int request) {
         return PendingIntent.getService(this, request, command(this, action, run.id()),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -270,6 +346,7 @@ public final class GpsRunService extends Service implements LocationListener {
 
     @Override public void onDestroy() {
         stopWatching();
+        if (tones != null) tones.release();
         if (run.hasForegroundService()) run.pause(true);
         run.setForegroundService(false);
         super.onDestroy();

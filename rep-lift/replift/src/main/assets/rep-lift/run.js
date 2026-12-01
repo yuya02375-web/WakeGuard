@@ -11,6 +11,13 @@
   const MAX_INTERVAL_ROUNDS = 20;
   const INTERVAL_MODES = new Set(['run', 'walk']);
   const TIMER_CHECKPOINT = 'rep-lift-timer-run';
+  const RUN_MODES = new Set(['outdoor', 'treadmill', 'manual']);
+  const NATIVE_ROUTE_POINTS = 16000;
+  const MAX_PRESETS = 50;
+
+  function cleanText(value, length) {
+    return typeof value === 'string' ? value.trim().slice(0, length) : '';
+  }
 
   function distanceBetween(from, to) {
     const radians = Math.PI / 180;
@@ -87,6 +94,19 @@
       this.goalSeconds = null;
       this.goalMeters = null;
       this.intervalPlan = null;
+      this.goalPaceSeconds = null;
+      this.mode = 'outdoor';
+      this.practice = '';
+      this.courseSlotId = '';
+      this.manualLaps = [];
+      this.sound = false;
+      this.vibration = false;
+      this.nativeStartingTrack = false;
+      this.routeEnabled = false;
+      this.paceLegs = [];
+      this.paceStep = null;
+      this.paceMeters = 0;
+      this.paceTime = 0;
       this.distanceMeters = 0;
       this.splitDistanceMeters = 0;
       this.splitSeconds = 0;
@@ -129,13 +149,20 @@
         splitPaceSeconds: this.splitPaceSeconds,
         gps: this.gps,
         canGps: this.canGps,
-        source: this.nativeStarting ? 'gps' : this.source,
+        source: this.nativeStarting && this.nativeStartingTrack ? 'gps' : this.source,
+        mode: this.mode,
+        practice: this.practice,
+        courseSlotId: this.courseSlotId,
+        manualLaps: this.manualLaps.map(mark => [...mark]),
+        recentPaceSeconds: this.gps === 'active' && this.paceMeters >= 299.999 &&
+          this.paceStep === this.stepAt(seconds) ? Math.round(1000 * this.paceTime / this.paceMeters) : null,
         date: this.date,
         id: this.id,
         activityDay: this.activityDay,
         recovered: this.recovered,
         ...(this.goalSeconds ? { goalSeconds: this.goalSeconds } : {}),
         ...(this.goalMeters ? { goalMeters: this.goalMeters } : {}),
+        ...(this.goalPaceSeconds ? { goalPaceSeconds: this.goalPaceSeconds } : {}),
         ...(this.intervalPlan && {
           intervalPlan: this.intervalPlan,
           interval: RunTracker.intervalAt(this.intervalPlan, seconds),
@@ -156,9 +183,12 @@
         this.emit();
         if (state.phase === 'finished' && this.finishRequest?.id === state.id) this.settleFinish(state);
       } else if (this.nativeStarting && ['denied', 'unavailable', 'error'].includes(state.gps)) {
+        const tryNativeTimer = this.nativeStartingTrack;
         this.nativeStarting = false;
         this.start({ gps: false, fallback: state.gps, goalSeconds: this.goalSeconds,
-          goalMeters: this.goalMeters, intervalPlan: this.intervalPlan });
+          goalMeters: this.goalMeters, intervalPlan: this.intervalPlan, goalPaceSeconds: this.goalPaceSeconds,
+          mode: this.mode, practice: this.practice, courseSlotId: this.courseSlotId, sound: this.sound,
+          vibration: this.vibration, nativeTimer: tryNativeTimer });
       } else if (this.nativeRun) {
         this.nativeRun = null;
         this.settleFinish(null);
@@ -166,32 +196,46 @@
       }
     }
 
-    start({ gps = true, fallback = 'off', goalSeconds = null, goalMeters = null, intervalPlan = null } = {}) {
+    start({ gps = true, fallback = 'off', goalSeconds = null, goalMeters = null, intervalPlan = null,
+      goalPaceSeconds = null, mode = 'outdoor', practice, courseSlotId,
+      sound = false, vibration = false, saveRoute = false, nativeTimer = true } = {}) {
       if (this.nativeRun || this.nativeStarting || this.phase !== 'idle') return this.snapshot();
       const goal = RunTracker.timeGoal(goalSeconds);
       const distanceGoal = goal ? null : RunTracker.distanceGoal(goalMeters);
-    const plan = RunTracker.intervalPlan(intervalPlan);
-    const configuredBridge = typeof this.native?.startConfiguredGpsRun === 'function';
-    if (gps && this.native && (distanceGoal || plan) && !configuredBridge) {
-      gps = false;
-      fallback = 'unavailable';
-    }
-    this.clearSession();
-    this.goalSeconds = goal;
-    this.goalMeters = distanceGoal;
-    this.intervalPlan = plan;
-      if (gps && this.native) {
-        this.nativeStarting = true;
-        this.emit();
-      if (configuredBridge) {
-        this.native.startConfiguredGpsRun(JSON.stringify({ goalSeconds: goal, goalMeters: distanceGoal, intervalPlan: plan }));
-      } else {
-        this.native.startGpsRun(goal ?? 0);
+      const plan = RunTracker.intervalPlan(intervalPlan);
+      const configuredBridge = typeof this.native?.startConfiguredGpsRun === 'function';
+      const validMode = RUN_MODES.has(mode) ? mode : 'outdoor';
+      gps = Boolean(gps) && validMode === 'outdoor';
+      if (gps && this.native && (distanceGoal || plan || goalPaceSeconds || saveRoute) && !configuredBridge) {
+        gps = false;
+        fallback = 'unavailable';
       }
+      this.clearSession();
+      this.goalSeconds = goal;
+      this.goalMeters = distanceGoal;
+      this.intervalPlan = plan;
+      this.goalPaceSeconds = RunTracker.paceGoal(goalPaceSeconds);
+      this.mode = validMode;
+      this.practice = cleanText(practice, 60);
+      this.courseSlotId = cleanText(courseSlotId, 128);
+      this.sound = sound === true;
+      this.vibration = vibration === true;
+      this.routeEnabled = saveRoute === true && gps;
+      const canStartNativeTimer = nativeTimer && typeof this.native?.startTimerRun === 'function';
+      if (gps && this.native || !gps && canStartNativeTimer) {
+        this.nativeStarting = true;
+        this.nativeStartingTrack = gps;
+        this.emit();
+        const options = JSON.stringify({ goalSeconds: goal, goalMeters: distanceGoal, intervalPlan: plan,
+          goalPaceSeconds: this.goalPaceSeconds, mode: this.mode, practice: this.practice, courseSlotId: this.courseSlotId,
+          sound: this.sound, vibration: this.vibration, saveRoute: this.routeEnabled, trackGps: gps, fallback });
+        if (!gps) this.native.startTimerRun(options);
+        else if (configuredBridge) this.native.startConfiguredGpsRun(options);
+        else this.native.startGpsRun(goal ?? 0);
         return this.snapshot();
       }
-    this.source = gps && this.canGps ? 'gps' : 'manual';
-    this.gps = this.source === 'gps' ? 'searching' : gps ? 'unavailable' : fallback;
+      this.source = gps && this.canGps ? 'gps' : 'manual';
+      this.gps = this.source === 'gps' ? 'searching' : gps ? 'unavailable' : fallback;
       this.startedAt = this.now();
       this.date = new Date(this.startedAt).toISOString();
       this.id = newId();
@@ -202,6 +246,25 @@
       this.startTicker();
       this.startWatch();
       return this.emit();
+    }
+
+    markLap() {
+      if (this.nativeRun) {
+        if (this.nativeRun.phase === 'running') this.native.markGpsLap?.(this.nativeRun.id);
+        return this.snapshot();
+      }
+      const state = this.snapshot();
+      if (state.phase !== 'running' || state.seconds < 1 || this.manualLaps.length >= 500 ||
+          state.seconds <= (this.manualLaps.at(-1)?.[0] ?? 0)) return state;
+      this.manualLaps.push([state.seconds, Math.round(this.distanceMeters)]);
+      this.saveTimer(true);
+      return this.emit();
+    }
+
+    finishedRoute(id) {
+      if (!this.nativeRun || this.nativeRun.id !== id || this.nativeRun.phase !== 'finished') return null;
+      try { return RunTracker.route(JSON.parse(this.native.getFinishedRunRoute?.(id) ?? 'null')); }
+      catch { return null; }
     }
 
     pause() {
@@ -292,6 +355,16 @@
       this.goalSeconds = null;
       this.goalMeters = null;
       this.intervalPlan = null;
+      this.goalPaceSeconds = null;
+      this.mode = 'outdoor';
+      this.practice = '';
+      this.courseSlotId = '';
+      this.manualLaps = [];
+      this.sound = false;
+      this.vibration = false;
+      this.nativeStartingTrack = false;
+      this.routeEnabled = false;
+      this.clearPace();
       this.recovered = false;
       this.savedSecond = -1;
       this.distanceMeters = 0;
@@ -319,6 +392,11 @@
         this.goalSeconds = RunTracker.timeGoal(saved.goalSeconds);
         this.goalMeters = RunTracker.distanceGoal(saved.goalMeters);
         this.intervalPlan = RunTracker.intervalPlan(saved.intervalPlan);
+        this.goalPaceSeconds = RunTracker.paceGoal(saved.goalPaceSeconds);
+        this.mode = RUN_MODES.has(saved.mode) ? saved.mode : 'outdoor';
+        this.practice = cleanText(saved.practice, 60);
+        this.courseSlotId = cleanText(saved.courseSlotId, 128);
+        this.manualLaps = RunTracker.laps(saved.manualLaps, Math.floor(this.accumulatedMs / 1000)) ?? [];
       } catch { }
     }
 
@@ -327,10 +405,12 @@
       const elapsed = Math.floor(this.accumulatedMs + this.currentIntervalMs());
       const seconds = Math.floor(elapsed / 1000);
       if (!force && seconds - this.savedSecond < 5) return;
-      const { id, date, activityDay, phase, gps, goalSeconds, goalMeters, intervalPlan } = this;
+      const { id, date, activityDay, phase, gps, goalSeconds, goalMeters, intervalPlan,
+        goalPaceSeconds, mode, practice, courseSlotId, manualLaps } = this;
       try {
         this.storage.setItem(TIMER_CHECKPOINT, JSON.stringify({
           id, date, activityDay, phase, gps, elapsed, goalSeconds, goalMeters, intervalPlan,
+          goalPaceSeconds, mode, practice, courseSlotId, manualLaps,
         }));
         this.savedSecond = seconds;
       } catch { }
@@ -406,6 +486,7 @@
       this.watchStartedAt = null;
       this.lastFix = null;
       this.accuracyMeters = null;
+      this.clearPace();
     }
 
     handleGpsError(error) {
@@ -426,6 +507,8 @@
       if (!fix) {
         this.gps = 'weak';
         this.accuracyMeters = null;
+        this.lastFix = null;
+        this.clearPace();
         this.emit();
         return;
       }
@@ -437,19 +520,63 @@
       const elapsed = previous ? fix.timestamp - previous.timestamp : 0;
       if (!previous || elapsed >= MAX_FIX_GAP_MS) {
         this.lastFix = fix;
+        this.clearPace();
       } else if (elapsed > 0) {
         const distance = distanceBetween(previous, fix);
         const noiseFloor = Math.max(5, (previous.accuracy + fix.accuracy) * 0.55);
         const speed = distance / (elapsed / 1000);
         if (speed > MAX_SPEED_METERS_PER_SECOND) {
           this.gps = 'weak';
+          this.lastFix = null;
+          this.clearPace();
         } else if (distance >= noiseFloor) {
           this.distanceMeters += distance;
           this.addSplitSegment(distance, elapsed / 1000);
+          const stepAtEnd = this.stepAt(this.snapshot().seconds);
+          const stepAtStart = this.stepAt(Math.max(0, Math.floor((this.accumulatedMs + fix.timestamp - this.startedAt - elapsed) / 1000)));
+          this.addPaceSegment(distance, elapsed / 1000, stepAtStart, stepAtEnd);
           this.lastFix = fix;
         }
       }
       this.emit();
+    }
+
+    clearPace() {
+      this.paceLegs = [];
+      this.paceStep = null;
+      this.paceMeters = 0;
+      this.paceTime = 0;
+    }
+
+    stepAt(seconds) {
+      const step = this.intervalPlan ? RunTracker.intervalAt(this.intervalPlan, seconds) : null;
+      return !step || step.complete ? 0 : step.type === 'run' ? step.index : -1;
+    }
+
+    addPaceSegment(meters, seconds, stepAtStart, stepAtEnd) {
+      if (stepAtStart < 0 || stepAtStart !== stepAtEnd) {
+        this.clearPace();
+        return;
+      }
+      if (this.paceStep !== stepAtEnd) {
+        this.clearPace();
+        this.paceStep = stepAtEnd;
+      }
+      this.paceLegs.push([meters, seconds]);
+      this.paceMeters += meters;
+      this.paceTime += seconds;
+      while (this.paceMeters > 300 && this.paceLegs.length) {
+        const oldest = this.paceLegs[0];
+        const discard = Math.min(this.paceMeters - 300, oldest[0]);
+        const elapsed = oldest[1] * discard / oldest[0];
+        this.paceMeters -= discard;
+        this.paceTime -= elapsed;
+        if (discard === oldest[0]) this.paceLegs.shift();
+        else {
+          this.paceLegs[0] = [oldest[0] - discard, oldest[1] - elapsed];
+          break;
+        }
+      }
     }
 
     addSplitSegment(distance, seconds) {
@@ -467,11 +594,87 @@
     }
 
     static timeGoal(seconds) {
-      return seconds === 600 || seconds === 1200 || seconds === 1800 ? seconds : null;
+      return Number.isInteger(seconds) && seconds > 0 && seconds <= 86400 ? seconds : null;
     }
 
   static distanceGoal(meters) {
-    return meters === 3000 || meters === 5000 ? meters : null;
+    return Number.isInteger(meters) && meters > 0 && meters <= 500000 ? meters : null;
+  }
+
+  static paceGoal(seconds) {
+    return Number.isInteger(seconds) && seconds >= 60 && seconds <= 3600 ? seconds : null;
+  }
+
+  static preset(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const mode = RUN_MODES.has(raw.mode) ? raw.mode : 'outdoor';
+    const name = cleanText(raw.name, 60);
+    const id = cleanText(raw.id, 128);
+    const goalSeconds = RunTracker.timeGoal(raw.goalSeconds);
+    return { id, name, mode, goalSeconds, goalMeters: goalSeconds ? null : RunTracker.distanceGoal(raw.goalMeters),
+      goalPaceSeconds: RunTracker.paceGoal(raw.goalPaceSeconds), intervalPlan: RunTracker.intervalPlan(raw.intervalPlan) };
+  }
+
+  static readRunningSettings(raw) {
+    const seen = new Set();
+    const presets = [];
+    for (const value of Array.isArray(raw?.presets) ? raw.presets : []) {
+      const preset = RunTracker.preset(value);
+      if (!preset?.id || !preset.name || seen.has(preset.id)) continue;
+      seen.add(preset.id);
+      presets.push(preset);
+      if (presets.length === MAX_PRESETS) break;
+    }
+    return { presets, last: RunTracker.preset(raw?.last), sound: raw?.sound === true, vibration: raw?.vibration === true };
+  }
+
+  static laps(values, duration = Infinity) {
+    if (!Array.isArray(values) || values.length > 500) return null;
+    let previous = 0;
+    const result = [];
+    for (const pair of values) {
+      if (!Array.isArray(pair) || pair.length !== 2 || !Number.isInteger(pair[0]) || pair[0] <= previous ||
+          pair[0] > duration || !Number.isSafeInteger(pair[1]) || pair[1] < 0) return null;
+      previous = pair[0];
+      result.push([...pair]);
+    }
+    return result;
+  }
+
+  static route(value) {
+    if (!Array.isArray(value) || value.length < 2 || value.length > NATIVE_ROUTE_POINTS) return null;
+    const result = [];
+    for (const [index, point] of value.entries()) {
+      if (!Array.isArray(point) || point.length !== 4 || !Number.isFinite(point[0]) || Math.abs(point[0]) > 90 ||
+          !Number.isFinite(point[1]) || Math.abs(point[1]) > 180 || !Number.isSafeInteger(point[2]) ||
+          point[2] < 1 || point[2] > 8640000000000000 || typeof point[3] !== 'boolean') return null;
+      result.push([point[0], point[1], point[2], index === 0 || point[3]]);
+    }
+    return result;
+  }
+
+  static validRunningRecordExtras(entry) {
+    return (entry.mode == null || RUN_MODES.has(entry.mode)) &&
+      (entry.goalPaceSeconds == null || RunTracker.paceGoal(entry.goalPaceSeconds) !== null) &&
+      (entry.practice == null || typeof entry.practice === 'string' && entry.practice.length <= 60) &&
+      (entry.name == null || typeof entry.name === 'string' && entry.name.length <= 60) &&
+      (entry.courseSlotId == null || typeof entry.courseSlotId === 'string' && entry.courseSlotId.length <= 128) &&
+      (entry.intervalElapsed == null || Number.isSafeInteger(entry.intervalElapsed) && entry.intervalElapsed >= 0) &&
+      (entry.manualLaps == null || RunTracker.laps(entry.manualLaps) !== null) &&
+      (entry.route == null || RunTracker.route(entry.route) !== null) &&
+      (entry.routeTruncated == null || typeof entry.routeTruncated === 'boolean');
+  }
+
+  static gpx(value) {
+    const route = RunTracker.route(value);
+    if (!route) return null;
+    const parts = [];
+    for (const [latitude, longitude, time, beginsSegment] of route) {
+      if (beginsSegment) parts.push([]);
+      parts.at(-1).push(`<trkpt lat="${latitude.toFixed(6)}" lon="${longitude.toFixed(6)}"><time>${new Date(time).toISOString()}</time></trkpt>`);
+    }
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="REP LIFT" xmlns="http://www.topografix.com/GPX/1/1"><trk>' +
+      parts.map(segment => '<trkseg>' + segment.join('') + '</trkseg>').join('') + '</trk></gpx>\n';
   }
 
   static get maxIntervalSteps() { return MAX_INTERVAL_STEPS; }

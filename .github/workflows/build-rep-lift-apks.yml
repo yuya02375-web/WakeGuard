@@ -12,6 +12,7 @@ on:
       - 'tools/verify_rep_lift_camera.py'
       - 'tools/prepare_rep_lift_camera_fixture.sh'
       - 'tools/VerifyPoseRepCounter.java'
+      - 'tools/VerifyGpsRunMetrics.java'
 
 permissions:
   contents: read
@@ -23,10 +24,10 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
-      - name: Check out REP LIFT 1.3.0 for the upgrade test
+      - name: Check out REP LIFT 2.0.0 for the upgrade test
         uses: actions/checkout@v4
         with:
-          ref: 4c8c0fa6243b3c182f6956e62f61e336e96aa403
+          ref: 5540318b2a2e0a1701580f0b89112f83bcdf7f4c
           path: rep-lift-baseline
           sparse-checkout: rep-lift
           persist-credentials: false
@@ -84,6 +85,15 @@ jobs:
             tools/VerifyPoseRepCounter.java
           java -cp "$RUNNER_TEMP/replift-pose-tests" jp.replift.training.VerifyPoseRepCounter
 
+      - name: Verify run metrics without location hardware
+        run: |
+          javac -encoding UTF-8 -Xlint:all -d "$RUNNER_TEMP/replift-run-tests" \
+            rep-lift/replift/src/main/java/jp/replift/training/RunGuidance.java \
+            rep-lift/replift/src/main/java/jp/replift/training/RunIntervals.java \
+            rep-lift/replift/src/main/java/jp/replift/training/GpsRunMetrics.java \
+            tools/VerifyGpsRunMetrics.java
+          java -cp "$RUNNER_TEMP/replift-run-tests" jp.replift.training.VerifyGpsRunMetrics
+
       - name: Restore stable signing key
         env:
           WAKEGUARD_KEYSTORE_B64: ${{ secrets.WAKEGUARD_KEYSTORE_B64 }}
@@ -124,24 +134,25 @@ jobs:
             (cd "$folder" && sha256sum "$2.apk" > "$2.apk.sha256")
           }
           sign WakeGuard/app/build/outputs/apk/release/app-release-unsigned.apk WakeGuard-2.17.54-link jp.wakeguard.alarm 262 2.17.54
-          sign rep-lift/replift/build/outputs/apk/release/replift-release-unsigned.apk REP-LIFT-2.0.0 jp.replift.training 11 2.0.0
-          sign rep-lift-baseline/rep-lift/replift/build/outputs/apk/release/replift-release-unsigned.apk REP-LIFT-1.3.0 jp.replift.training 10 1.3.0 test-apks
-          echo 'dd7be157495a0204f2761e9a94c9f0c4bb095df68a4c012de833a19fd941ed0d  test-apks/REP-LIFT-1.3.0.apk' | sha256sum --check
+          sign rep-lift/replift/build/outputs/apk/release/replift-release-unsigned.apk REP-LIFT-3.0.0 jp.replift.training 12 3.0.0
+          sign rep-lift-baseline/rep-lift/replift/build/outputs/apk/release/replift-release-unsigned.apk REP-LIFT-2.0.0 jp.replift.training 11 2.0.0 test-apks
+          echo '7479b81b1afc7bfd0bc76aaa7f1fc2a61ebb3e5fd8aa1290867087511ab016e9  test-apks/REP-LIFT-2.0.0.apk' | sha256sum --check
           "$AAPT" dump xmltree android-release/WakeGuard-2.17.54-link.apk AndroidManifest.xml > "$RUNNER_TEMP/wakeguard-manifest.txt"
           if grep -Fq 'WorkoutActivity' "$RUNNER_TEMP/wakeguard-manifest.txt"; then exit 1; fi
           if unzip -Z1 android-release/WakeGuard-2.17.54-link.apk | grep '^assets/rep-lift/' > /dev/null; then exit 1; fi
           "$AAPT" dump resources android-release/WakeGuard-2.17.54-link.apk > "$RUNNER_TEMP/wakeguard-resources.txt"
           grep -F 'drawable/ic_ignido_action_flame_foreground' "$RUNNER_TEMP/wakeguard-resources.txt"
           grep -F 'drawable/ic_ignido_action_flame_monochrome' "$RUNNER_TEMP/wakeguard-resources.txt"
-          unzip -Z1 android-release/REP-LIFT-2.0.0.apk > "$RUNNER_TEMP/rep-lift-entries.txt"
+          unzip -Z1 android-release/REP-LIFT-3.0.0.apk > "$RUNNER_TEMP/rep-lift-entries.txt"
           for stage in egg ember flame hatchling adult stellar infinite; do
             grep -Fx "assets/rep-lift/wakeguard-art/ignido_stage_${stage}_motion.webp" "$RUNNER_TEMP/rep-lift-entries.txt"
             grep -Fx "assets/rep-lift/wakeguard-art/ignido_stage_${stage}_still.webp" "$RUNNER_TEMP/rep-lift-entries.txt"
             grep -F "drawable/ignido_stage_${stage}" "$RUNNER_TEMP/wakeguard-resources.txt"
           done
           if grep -Eq 'ignido_burst_|ignido_ignition_art' "$RUNNER_TEMP/rep-lift-entries.txt" "$RUNNER_TEMP/wakeguard-resources.txt"; then exit 1; fi
-          "$AAPT" dump resources android-release/REP-LIFT-2.0.0.apk > "$RUNNER_TEMP/rep-lift-resources.txt"
-          "$AAPT" dump permissions android-release/REP-LIFT-2.0.0.apk > "$RUNNER_TEMP/rep-lift-permissions.txt"
+          "$AAPT" dump resources android-release/REP-LIFT-3.0.0.apk > "$RUNNER_TEMP/rep-lift-resources.txt"
+          "$AAPT" dump permissions android-release/REP-LIFT-3.0.0.apk > "$RUNNER_TEMP/rep-lift-permissions.txt"
+          grep -F 'xml/replift_home_widget' "$RUNNER_TEMP/rep-lift-resources.txt"
           grep -F 'android.permission.CAMERA' "$RUNNER_TEMP/rep-lift-permissions.txt"
           if grep -Fq 'android.permission.INTERNET' "$RUNNER_TEMP/rep-lift-permissions.txt"; then exit 1; fi
           grep -F 'drawable/ignido_replift_foreground' "$RUNNER_TEMP/rep-lift-resources.txt"
@@ -159,7 +170,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: REP-LIFT-Upgrade-Baseline
-          path: test-apks/REP-LIFT-1.3.0.apk
+          path: test-apks/REP-LIFT-2.0.0.apk
           if-no-files-found: error
 
   verify-link:
@@ -169,7 +180,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [link, upgrade, gps, camera-empty, camera-video, camera-knee]
+        scenario: [link, upgrade, gps, compact-ui, camera-empty, camera-video, camera-knee]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -195,7 +206,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg
           bash tools/prepare_rep_lift_camera_fixture.sh "${{ matrix.scenario }}"
       - name: Run Android verification
-        if: matrix.scenario == 'link' || matrix.scenario == 'upgrade' || matrix.scenario == 'gps'
+        if: matrix.scenario == 'link' || matrix.scenario == 'upgrade' || matrix.scenario == 'gps' || matrix.scenario == 'compact-ui'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -203,7 +214,7 @@ jobs:
           arch: x86_64
           profile: pixel_5
           disable-animations: false
-          script: ${{ matrix.scenario == 'gps' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py --gps-only' || matrix.scenario == 'upgrade' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py' || '/usr/bin/python3 tools/verify_rep_lift_link.py' }}
+          script: ${{ matrix.scenario == 'compact-ui' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py --ui-only' || matrix.scenario == 'gps' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py --gps-only' || matrix.scenario == 'upgrade' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py' || '/usr/bin/python3 tools/verify_rep_lift_link.py' }}
       - name: Run Android camera verification
         if: startsWith(matrix.scenario, 'camera-')
         uses: reactivecircus/android-emulator-runner@v2
@@ -217,7 +228,7 @@ jobs:
             -camera-front ${{ (matrix.scenario == 'camera-video' || matrix.scenario == 'camera-knee') && format('videofile:{0}/camera-fixture.mp4', github.workspace) || 'emulated' }}
             -camera-back emulated
           script: >-
-            /usr/bin/python3 tools/verify_rep_lift_camera.py android-release/REP-LIFT-2.0.0.apk
+            /usr/bin/python3 tools/verify_rep_lift_camera.py android-release/REP-LIFT-3.0.0.apk
             ${{ matrix.scenario == 'camera-knee' && '--fixture-knee' || matrix.scenario == 'camera-video' && '--fixture-reps' || '' }}
       - uses: actions/upload-artifact@v4
         if: failure() && startsWith(matrix.scenario, 'camera-')

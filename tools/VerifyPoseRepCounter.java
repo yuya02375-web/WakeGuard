@@ -22,11 +22,20 @@ public final class VerifyPoseRepCounter {
             475, 286, 437, 320, 469, 358, 314, 255, 210, 282, 169, 192);
     private static final PoseRepCounter.Side PLANK = side(
             105, 104, 111, 161, 74, 161, 200, 113, 277, 125, 355, 136);
+    private static final PoseRepCounter.Side BRIDGE_START = side(
+            40, 110, 54, 109, 76, 111, 88, 109, 135, 62, 158, 113);
+    private static final PoseRepCounter.Side BRIDGE_TURN = side(
+            40, 110, 54, 109, 76, 111, 87, 88, 135, 62, 158, 113);
+    private static final PoseRepCounter.Side LUNGE_LEFT_START = side(
+            100, 35, 100, 54, 100, 80, 100, 80, 100, 125, 100, 170);
+    private static final PoseRepCounter.Side LUNGE_RIGHT_START = side(
+            106, 35, 106, 54, 106, 80, 106, 80, 106, 125, 106, 170);
 
     public static void main(String[] args) {
         check(PoseRepCounter.supports("pushup") && PoseRepCounter.supports("squat")
                 && PoseRepCounter.supports("crunch") && PoseRepCounter.supports("kneePushup")
-                && PoseRepCounter.supports("plank") && !PoseRepCounter.supports("unknown"),
+                && PoseRepCounter.supports("plank") && PoseRepCounter.supports("bridge")
+                && PoseRepCounter.supports("reverseLunge") && !PoseRepCounter.supports("unknown"),
                 "catalog exercise IDs");
         verifyExercise("pushup", PUSH_START, PUSH_TURN);
         verifyExercise("squat", SQUAT_START, SQUAT_TURN);
@@ -47,9 +56,69 @@ public final class VerifyPoseRepCounter {
         verifyPushupStartHysteresis("kneePushup", KNEE_PUSH_START, KNEE_PUSH_TURN, 34);
         verifyPlank();
         verifyStillness();
-        System.out.println("Verified push-up, knee push-up, squat and crunch trajectories, start countdown, "
+        verifyBridge();
+        verifyLunge(false);
+        verifyLunge(true);
+        System.out.println("Verified seven exercise trajectories, including two-sided lunges and hip lifts, start countdown, "
                 + "shallow motions, jitter, occlusion, side change, mirrored input, restored counts, "
                 + "push-up countdown hysteresis, plank timing and five seconds of stillness for hands-free recording");
+    }
+
+    private static void verifyBridge() {
+        verifyExercise("bridge", BRIDGE_START, BRIDGE_TURN);
+        verifyExercise("bridge", mirrored(BRIDGE_START), mirrored(BRIDGE_TURN));
+        PoseRepCounter.Side movingShoulders = side(
+                35, 89, 54, 109, 76, 111, 88, 101, 135, 62, 158, 113);
+        Track track = new Track("bridge");
+        track.frames(BRIDGE_START, null, 9);
+        track.frames(movingShoulders, null, 10);
+        track.frames(BRIDGE_START, null, 10);
+        check(track.update.count == 0, "lifting the shoulders cannot register a hip bridge");
+        track.frames(BRIDGE_TURN, null, 12);
+        track.frames(null, null, 12);
+        track.frames(BRIDGE_START, null, 12);
+        check(track.update.count == 0, "an unobserved bridge return cannot count");
+    }
+
+    private static void verifyLunge(boolean mirror) {
+        PoseRepCounter.Side leftStart = LUNGE_LEFT_START;
+        PoseRepCounter.Side rightStart = LUNGE_RIGHT_START;
+        PoseRepCounter.Side leftRear = side(78, 55, 78, 74, 78, 100, 78, 100, 75, 149, 34, 170);
+        PoseRepCounter.Side rightFront = side(84, 55, 84, 74, 84, 100, 84, 100, 108, 116, 106, 170);
+        PoseRepCounter.Side rightRear = side(82, 55, 82, 74, 82, 100, 82, 100, 79, 149, 40, 170);
+        PoseRepCounter.Side leftFront = side(77, 55, 77, 74, 77, 100, 77, 100, 105, 116, 100, 170);
+        if (mirror) {
+            leftStart = mirrored(leftStart);
+            rightStart = mirrored(rightStart);
+            leftRear = mirrored(leftRear);
+            rightFront = mirrored(rightFront);
+            rightRear = mirrored(rightRear);
+            leftFront = mirrored(leftFront);
+        }
+        Track track = new Track("reverseLunge");
+        track.frames(leftRear, rightFront, 10);
+        check(!track.update.ready, "reverse lunge must calibrate when standing");
+        track.frames(leftStart, rightStart, 10);
+        track.frames(leftRear, rightFront, 10);
+        check(track.update.count == 0, "reverse lunge requires return to standing");
+        track.frames(leftStart, rightStart, 10);
+        check(track.update.count == 1 && track.update.leftCount == 1 && track.update.rightCount == 0,
+                "left identifies the anatomical rear leg, including a mirrored view");
+        track.frames(leftFront, rightRear, 10);
+        track.frames(leftStart, rightStart, 12);
+        check(track.update.count == 2 && track.update.leftCount == 1 && track.update.rightCount == 1,
+                "alternate sides and count each complete repetition once");
+        track.frames(leftRear, rightFront, 10);
+        track.frames(leftRear, null, 12);
+        track.frames(leftStart, rightStart, 12);
+        check(track.update.count == 2, "an occluded rear step cannot count upon return");
+        track.frames(mirror ? mirrored(SQUAT_TURN) : SQUAT_TURN,
+                mirror ? mirrored(SQUAT_TURN) : SQUAT_TURN, 12);
+        track.frames(leftStart, rightStart, 12);
+        check(track.update.count == 2, "a squat cannot register as a reverse lunge");
+        PoseRepCounter resumed = new PoseRepCounter("reverseLunge", 0, 0, 7, 4);
+        PoseRepCounter.Update saved = resumed.update(0, leftStart, rightStart);
+        check(saved.count == 11 && saved.leftCount == 7 && saved.rightCount == 4, "resume preserves edited side totals");
     }
 
     private static void verifyPlank() {

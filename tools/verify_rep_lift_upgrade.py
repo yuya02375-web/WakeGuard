@@ -15,8 +15,8 @@ from verify_rep_lift_link import (
     save_run, shell, tap, tap_label, visible_nodes, write_test_preferences,
 )
 
-BASELINE = "test-apks/REP-LIFT-1.3.0.apk"
-RELEASE = "android-release/REP-LIFT-2.0.0.apk"
+BASELINE = "test-apks/REP-LIFT-2.0.0.apk"
+RELEASE = "android-release/REP-LIFT-3.0.0.apk"
 CHECKPOINT = f"/data/user/0/{TRAINING}/shared_prefs/gps_run.xml"
 GOAL_SECONDS = 600
 GOAL_NOTIFICATION_ID = 7331
@@ -47,18 +47,22 @@ def verify_upgrade():
     ElementTree.SubElement(prefs, "boolean", name="enabled", value="true")
     write_test_preferences(TRAINING, "wakeguard_link", prefs)
     launch(TRAINING)
-    read_node("今日のトレーニング")
-    read_node("連携中")
-    tap_label("筋トレを始める", scroll=True)
+    read_node("今日")
+    read_node("連携中", scroll=True)
+    tap_label("プランを作る", scroll=True)
+    tap_label("プランを確認する", scroll=True)
+    tap_label("このプランを始める", scroll=True)
+    tap_label("筋トレ")
+    tap_label("腕立て伏せ", scroll=True)
     read_node("実際の回数", exact=False, scroll=True)
     fill_first_value(7)
     tap_label("実績を記録", scroll=True)
     read_node("1セット目 · 7回", exact=False, scroll=True)
 
     adb("install", "-r", RELEASE)
-    assert "versionName=2.0.0" in shell("dumpsys", "package", TRAINING)
+    assert "versionName=3.0.0" in shell("dumpsys", "package", TRAINING)
     launch(TRAINING)
-    tap_label("再開")
+    tap_label("続きを始める")
     read_node("1セット目 · 7回", exact=False, scroll=True)
     width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
     for _ in range(2):
@@ -66,14 +70,52 @@ def verify_upgrade():
               str(width // 2), str(height * 3 // 4), "400")
     tap_label("終了・保存", scroll=True)
     tap_label("保存する", scroll=True)
-    read_node("今回の結果", exact=False, scroll=True)
+    read_node("運動を記録しました", exact=False, scroll=True)
     read_node("7回", exact=False, scroll=True)
+    tap_label("予定")
+    read_node("4週間", exact=False, scroll=True)
     tap_label("進捗")
+    tap_label("履歴")
     read_node("10:00", exact=False, scroll=True)
     tap_label("設定", scroll=True)
     read_node("連携中", scroll=True)
     assert f"package:{WAKE}" in shell("pm", "list", "packages", WAKE)
     print("Verified signed upgrade, prior run, unfinished workout, and saved link", flush=True)
+
+
+def verify_mobile_actions():
+    adb("install", "-r", RELEASE)
+    shell("wm", "size", "640x1136")
+    shell("wm", "density", "320")
+    shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
+    try:
+        launch(TRAINING)
+        tap_label("運動")
+        tap_label("腕立て伏せ", scroll=True)
+        read_node("セットを記録")
+        read_node("回数を1増やす")
+        field = next((node for node in visible_nodes() if node.get("class") == "android.widget.EditText"), None)
+        assert field is not None, "Missing accessible rep input"
+        tap(field)
+        read_node("セットを記録")
+        shell("input", "keyevent", "KEYCODE_BACK")
+        tap_label("回数を1増やす")
+        tap_label("セットを記録")
+        read_node("取り消す")
+        tap_label("終了・保存")
+        tap_label("保存する", scroll=True)
+        read_node("運動を記録しました", exact=False, scroll=True)
+        shell("settings", "put", "system", "font_scale", "1.5")
+        launch(TRAINING)
+        tap_label("運動")
+        tap_label("プランク", scroll=True)
+        read_node(("運動の経過時間", "00:00"), exact=False, scroll=True)
+        read_node("セットを記録")
+    finally:
+        shell("settings", "put", "system", "font_scale", "1.0")
+        shell("wm", "size", "reset")
+        shell("wm", "density", "reset")
+    print("Verified compact Android screen, keyboard, accessibility labels and large text", flush=True)
 
 
 def checkpoint():
@@ -241,17 +283,19 @@ def verify_background_run():
     shell("cmd", "location", "set-location-enabled", "true")
     fix(0)
     launch(TRAINING)
-    tap_label("ラン")
+    open_run_screen()
     read_node("画面をロックしても距離と時間を計測できます", exact=False, scroll=True)
     tap_label("屋外 GPS", scroll=True)
+    tap_label("今回の経路を端末に保存する", scroll=True)
     tap_label("10分", scroll=True)
-    tap_label("計測を始める", scroll=True)
+    tap_run_start()
     try:
         started = await_checkpoint(lambda value: value["phase"] == "running", "GPS never started")
     except AssertionError:
         report_gps_state()
         raise
     assert started["goalSeconds"] == GOAL_SECONDS and not started["goalNotified"]
+    assert started["saveRoute"] is True
     fix(0)
     time.sleep(3)
 
@@ -267,12 +311,15 @@ def verify_background_run():
             "GPS distance did not advance with the display off",
         )
         assert locked["elapsedMillis"] > started["elapsedMillis"]
+        assert len(locked.get("route", [])) >= 2, locked
         test_location(36.0000, 141.0000)
         time.sleep(6)
         assert checkpoint()["distanceMeters"] - locked["distanceMeters"] < 100
     finally:
         wake_screen()
 
+    tap_label("ラップ")
+    await_checkpoint(lambda value: bool(value.get("manualLaps")), "Manual lap was not recorded")
     notification_action("一時停止")
     paused = await_checkpoint(lambda value: value["phase"] == "paused", "Notification did not pause GPS")
     fix(6)
@@ -286,7 +333,7 @@ def verify_background_run():
 
     accelerated_elapsed = advance_emulator_checkpoint(started["id"])
     launch(TRAINING)
-    tap_label("ラン")
+    open_run_screen()
     read_node("前回の計測を復元しました", exact=False, scroll=True)
     recovery = await_checkpoint(lambda value: value["phase"] == "paused", "GPS checkpoint did not recover")
     assert recovery["id"] == started["id"]
@@ -320,7 +367,7 @@ def verify_background_run():
     # A second recovery removes the active OS notification. Resuming an
     # already-achieved goal may update the ongoing tracker, but must not re-alert.
     launch(TRAINING)
-    tap_label("ラン")
+    open_run_screen()
     read_node("前回の計測を復元しました", exact=False, scroll=True)
     recovered_goal = await_checkpoint(lambda value: value["phase"] == "paused", "Achieved goal did not recover")
     assert recovered_goal["goalSeconds"] == GOAL_SECONDS and recovered_goal["goalNotified"]
@@ -336,9 +383,31 @@ def verify_background_run():
     tap_label("保存する", scroll=True)
     read_node("今回の結果", scroll=True, package=TRAINING)
     read_node("10分の時間目標 · 達成", exact=False, scroll=True, package=TRAINING)
+    read_node("手動ラップ 1件", exact=False, scroll=True, package=TRAINING)
+    tap_label("経路だけ削除", scroll=True)
+    tap_label("削除する")
+    scroll_run_to_top()
+    read_node("10分の時間目標 · 達成", exact=False, scroll=True, package=TRAINING)
     await_checkpoint_clear()
     print("Verified screen-off GPS distance, notification actions, recovery, and saving", flush=True)
     print("Verified restored 10-minute GPS goal notified once while the display was locked and saved as achieved", flush=True)
+    print("Verified an opt-in saved route and a manual lap survived GPS recovery, then removed only the route", flush=True)
+
+
+def open_run_screen():
+    tap_label("運動")
+    tap_label("ラン")
+
+
+def scroll_run_to_top():
+    width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
+    for _ in range(3):
+        shell("input", "swipe", str(width // 2), str(height // 3), str(width // 2), str(height * 3 // 4), "250")
+
+
+def tap_run_start():
+    scroll_run_to_top()
+    tap_label("計測を始める", scroll=True)
 
 
 def verify_location_denial():
@@ -347,27 +416,29 @@ def verify_location_denial():
         shell("pm", "revoke", TRAINING, permission)
         shell("pm", "clear-permission-flags", TRAINING, permission, "user-set", "user-fixed")
     launch(TRAINING)
-    tap_label("ラン")
+    open_run_screen()
     tap_label("10分", scroll=True)
-    tap_label("計測を始める", scroll=True)
+    tap_run_start()
     tap(read_node(("DON'T ALLOW", "DON’T ALLOW", "Don't allow", "Don’t allow", "許可しない")))
     read_node("時間を計測中", exact=False, scroll=True)
     read_node("一時停止", scroll=True)
     read_node("時間目標 10分", exact=False, scroll=True, package=TRAINING)
     read_node("あと", exact=False, scroll=True, package=TRAINING)
-    assert checkpoint() is None
+    denied = await_checkpoint(lambda value: value.get("phase") == "running", "Denied GPS did not start a native timer")
+    assert not denied["trackGps"] and denied["goalSeconds"] == GOAL_SECONDS and not denied["saveRoute"], denied
     tap_label("終了・保存", scroll=True)
     read_node("ランを保存", scroll=True)
     read_node("時間目標 10分", exact=False, scroll=True, package=TRAINING)
     tap_label("保存する", scroll=True)
     read_node("10分の時間目標 ·", exact=False, scroll=True, package=TRAINING)
+    await_checkpoint_clear()
     print("Verified Android permission denial falls back to the run timer", flush=True)
     print("Verified Android permission denial preserves the selected 10-minute time goal", flush=True)
 
 
 def verify_background_intervals():
     launch(TRAINING)
-    tap_label("ラン")
+    open_run_screen()
     tap_label("区間を組む", scroll=True)
     field = read_node("区間 1の秒数", exact=False, scroll=True)
     assert field.get("class") == "android.widget.EditText", field.attrib
@@ -375,7 +446,7 @@ def verify_background_intervals():
     shell("input", "keyevent", "KEYCODE_MOVE_END", "KEYCODE_DEL", "KEYCODE_DEL")
     shell("input", "text", "24")
     shell("input", "keyevent", "KEYCODE_BACK")
-    tap_label("計測を始める", scroll=True)
+    tap_run_start()
     started = await_checkpoint(lambda value: value["phase"] == "running", "Interval GPS never started")
     assert started["intervalPlan"] == {"steps": [{"type": "run", "seconds": 24}, {"type": "walk", "seconds": 60}], "rounds": 4}
     await_interval_notification("走る", "歩く", seconds=10)
@@ -404,9 +475,9 @@ def verify_background_intervals():
 
 def verify_distance_goal():
     launch(TRAINING)
-    tap_label("ラン")
+    open_run_screen()
     tap_label("3 km", scroll=True)
-    tap_label("計測を始める", scroll=True)
+    tap_run_start()
     started = await_checkpoint(lambda value: value["phase"] == "running", "Distance goal GPS never started")
     assert started["goalMeters"] == 3000 and not started["goalNotified"]
 
@@ -416,7 +487,7 @@ def verify_distance_goal():
 
     edit_emulator_checkpoint(started["id"], edit)
     launch(TRAINING)
-    tap_label("ラン")
+    open_run_screen()
     tap_label("計測を再開", scroll=True)
     await_checkpoint(lambda value: value["phase"] == "running", "Distance goal GPS never resumed")
     try:
@@ -447,21 +518,26 @@ def verify_interval_denial():
     for name in ("ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"):
         shell("pm", "clear-permission-flags", TRAINING, f"android.permission.{name}", "user-set", "user-fixed")
     launch(TRAINING)
-    tap_label("ラン")
+    open_run_screen()
     tap_label("ウォーク＆ラン", scroll=True)
-    tap_label("計測を始める", scroll=True)
+    tap_run_start()
     tap(read_node(("DON'T ALLOW", "DON’T ALLOW", "Don't allow", "Don’t allow", "許可しない")))
     read_node("時間を計測中", exact=False, scroll=True)
     read_node("区間 1/16", exact=False, scroll=True, package=TRAINING)
     read_node("次は歩く", scroll=True, package=TRAINING)
-    assert checkpoint() is None
+    denied = await_checkpoint(lambda value: value.get("phase") == "running", "Denied GPS did not start interval timer")
+    assert not denied["trackGps"] and denied["intervalPlan"]["rounds"] == 8, denied
     tap_label("終了・保存", scroll=True)
     tap_label("保存する", scroll=True)
     read_node("/16区間完了", exact=False, scroll=True, package=TRAINING)
+    await_checkpoint_clear()
     print("Verified denying Android location retains the walk/run timer and its saved interval count", flush=True)
 
 
 def main():
+    if "--ui-only" in sys.argv:
+        verify_mobile_actions()
+        return
     if "--gps-only" in sys.argv:
         root_test_emulator()
     if "--gps-only" in sys.argv:

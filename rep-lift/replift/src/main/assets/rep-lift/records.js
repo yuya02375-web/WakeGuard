@@ -21,7 +21,7 @@
         data.entries.push({ ...entry, type });
         if (type === "workout") {
           data.workouts += 1;
-          data.sets += entry.items.reduce((sum, item) => sum + item.sets.length, 0);
+          data.sets += entry.items.reduce((sum, item) => sum + item.sets.filter(set => set.kind !== "warmup").length, 0);
         } else {
           data.runs += 1;
           data.distance += Number(entry.distance) || 0;
@@ -68,17 +68,12 @@
     });
   }
 
-  function exerciseProgress(id, weight, workouts, profile, now = new Date()) {
-    const exercise = training.catalog[id];
+  function exerciseProgress(id, weight, workouts, profile, now = new Date(), side) {
     if (!Object.hasOwn(training.catalog, id)) return null;
     const data = workouts.filter(entry => training.activityDay(entry) && training.activityDay(entry) <= training.localDate(now)).sort(sortedNewest);
-    const valueKey = exercise.unit === "sec" ? "seconds" : "reps";
-    const weightKey = (value) => Math.round((Number(value) || 0) * 1000) / 1000;
     const timeline = data.flatMap((entry) => {
-      const sets = entry.items.filter(item => item.id === id).flatMap(item => item.sets);
-      const values = sets.filter(set => !exercise.load || weightKey(set.weight) === weightKey(weight))
-        .map(set => set[valueKey]).filter(value => Number.isFinite(value) && value > 0);
-      return values.length ? [{ day: training.activityDay(entry), value: Math.max(...values) }] : [];
+      const value = training.performance(id, [entry], weight, side).best;
+      return value > 0 ? [{ day: training.activityDay(entry), value, id: entry.id }] : [];
     });
     if (!timeline.length) return null;
     const [latest, prior] = timeline;
