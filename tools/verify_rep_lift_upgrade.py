@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 
 from verify_rep_lift_link import (
     TRAINING, WAKE, adb, has_screen_bounds, label_matches, launch, read_node, root_test_emulator,
-    save_run, shell, tap, tap_label, visible_nodes, write_test_preferences,
+    save_run, shell, tap, tap_label, tap_settings_control, visible_nodes, write_test_preferences,
 )
 
 BASELINE = "test-apks/REP-LIFT-2.0.0.apk"
@@ -102,7 +102,7 @@ def verify_mobile_actions():
         tap_label("回数を1増やす")
         tap_label("セットを記録")
         read_node("取り消す")
-        tap_label("終了・保存")
+        tap(read_node("終了・保存", scroll=True, package=TRAINING))
         tap_label("保存する", scroll=True)
         read_node("運動を記録しました", exact=False, scroll=True)
         shell("settings", "put", "system", "font_scale", "1.5")
@@ -384,8 +384,10 @@ def verify_background_run():
     read_node("今回の結果", scroll=True, package=TRAINING)
     read_node("10分の時間目標 · 達成", exact=False, scroll=True, package=TRAINING)
     read_node("手動ラップ 1件", exact=False, scroll=True, package=TRAINING)
-    tap_label("経路だけ削除", scroll=True)
-    tap_label("削除する")
+    tap_settings_control("経路だけ削除")
+    read_node("ランの経路を削除しますか？", package=TRAINING)
+    tap(read_node("削除する", package=TRAINING))
+    read_node("経路を削除しました。", package=TRAINING)
     scroll_run_to_top()
     read_node("10分の時間目標 · 達成", exact=False, scroll=True, package=TRAINING)
     await_checkpoint_clear()

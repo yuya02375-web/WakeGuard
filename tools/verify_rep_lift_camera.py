@@ -111,6 +111,7 @@ def print_filtered(title, pattern, *command):
 
 
 def capture_diagnostics():
+    print_filtered("Android crash", r"AndroidRuntime:", "logcat", "-b", "crash", "-d", "-s", "AndroidRuntime:E")
     try:
         image = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=15)
         Path("replift-camera-failure.png").write_bytes(image)
