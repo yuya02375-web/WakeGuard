@@ -44,7 +44,7 @@ function updateSystemSurfaces(snapshot) {
   const slots = (snapshot.program?.slots ?? []).filter(slot => !slot.skipped && slot.day >= today &&
     !C.slotRecord(snapshot.program, slot, snapshot.workouts, snapshot.runs));
   const next = slots.find(slot => slot.day === today);
-  const days = [...new Set(slots.map(slot => slot.day))].sort().slice(0, 14);
+  const days = [...new Set(slots.map(slot => slot.day))].sort();
   const json = JSON.stringify({
     day: today, primary: snapshot.draft ? "続きから再開" : next ? dayTypes[next.kind ?? "strength"] : "今日の運動",
     appearance: snapshot.appearance, reminders: snapshot.reminders, days,
@@ -527,11 +527,13 @@ function goalProgressSummary() {
   const title = goal.exerciseId && T.catalog[goal.exerciseId] ? escape(T.catalog[goal.exerciseId].name) :
     goal.kind === "frequency" ? "今週の運動日数" : "ランの距離";
   const label = raw => `${number(goal.kind === "distance" ? raw / 1000 : raw, 3)}${suffix}`;
+  const remaining = value >= goal.value ? "目標達成" : `あと ${label(Math.max(0, goal.value - value))}`;
+  const action = evidence ? { name: "record", data: `data-type="${type}" data-id="${escape(evidence.id)}"` } :
+    recordDay ? { name: "history-day", data: `data-day="${recordDay}"` } : null;
   return `<section class="goal-summary" aria-label="目標への進み具合"><p>${title} · 目標 ${label(goal.value)}</p>
-    <strong>${value >= goal.value ? "目標達成" : `あと ${label(Math.max(0, goal.value - value))}`}</strong>
-    <p>現在 ${label(value)}</p>
-    ${evidence ? button("実績を見る", "record", { kind: "ghost", extra: `data-type="${type}" data-id="${escape(evidence.id)}"` }) :
-      recordDay ? button("直近の実績を見る", "history-day", { kind: "ghost", extra: `data-day="${recordDay}"` }) : ""}</section>`;
+    ${action ? `<button type="button" class="goal-evidence" data-action="${action.name}" ${action.data} aria-label="${remaining}。参考実績を見る">
+      <strong>${remaining}</strong><span>実績を見る</span></button>` : `<strong>${remaining}</strong>`}
+    <p>現在 ${label(value)}</p></section>`;
 }
 
 function measurementsView() {

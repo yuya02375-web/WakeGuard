@@ -149,7 +149,7 @@ public final class GpsRunService extends Service implements LocationListener {
             if (useGps && (!precise || locationManager == null || !locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER))) {
                 Log.w("RepLiftRun", "GPS provider unavailable or precise permission missing");
                 if (newRun) {
-                    run.reportStartFailure(precise ? "unavailable" : "denied");
+                    run.reportStartFailure(precise ? "unavailable" : "denied", options);
                     leaveForeground();
                     return;
                 }
@@ -163,7 +163,7 @@ public final class GpsRunService extends Service implements LocationListener {
             }
         } catch (IllegalStateException | IllegalArgumentException | SecurityException failure) {
             Log.w("RepLiftRun", "Could not enable GPS tracking", failure);
-            run.reportStartFailure(hasPreciseLocation(this) ? "unavailable" : "denied");
+            run.reportStartFailure(hasPreciseLocation(this) ? "unavailable" : "denied", options);
             leaveForeground();
             return;
         }

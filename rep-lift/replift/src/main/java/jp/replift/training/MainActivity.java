@@ -573,17 +573,19 @@ public final class MainActivity extends Activity {
             startQueuedRun();
         }
         else {
+            String deniedOptions = queuedRunOptions;
             queuedRunAction = null;
             queuedRunId = null;
             queuedRunOptions = null;
-            gpsRun.reportStartFailure("denied");
+            gpsRun.reportStartFailure("denied", deniedOptions);
         }
     }
 
     private void startQueuedRun() {
         if (!running || requestingLocationPermission || queuedRunAction == null) return;
+        String options = queuedRunOptions;
         Intent command = GpsRunService.START.equals(queuedRunAction)
-                ? GpsRunService.startCommand(this, queuedRunOptions)
+                ? GpsRunService.startCommand(this, options)
                 : GpsRunService.command(this, queuedRunAction, queuedRunId);
         queuedRunAction = null;
         queuedRunId = null;
@@ -593,7 +595,7 @@ public final class MainActivity extends Activity {
             else startForegroundService(command);
         } catch (IllegalStateException | SecurityException failure) {
             Log.w("RepLiftRun", "Could not launch the GPS foreground service", failure);
-            gpsRun.reportStartFailure("unavailable");
+            gpsRun.reportStartFailure("unavailable", options);
         }
     }
 
