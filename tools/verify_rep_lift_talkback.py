@@ -175,6 +175,7 @@ import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 public final class Check extends Instrumentation {
@@ -203,18 +204,19 @@ public final class Check extends Instrumentation {
             if (talkBackUid == null || !talkBackUid.matches("\\d+")) {
                 throw new AssertionError("Missing installed TalkBack package UID");
             }
-            activate("運動");
-            activate("腕立て伏せ");
-            activate("回数を1増やす");
-            activate("セットを記録");
+            activate("運動", "腕立て伏せ");
+            activate("腕立て伏せ", "回数を1増やす");
+            await(() -> hasRepValue("0") ? Boolean.TRUE : null, "New exercise did not start at zero");
+            activate("回数を1増やす", () -> hasRepValue("1"), "actual count 1");
+            activate("セットを記録", "取り消す");
             announce("取り消す");
-            activate("終了・保存");
-            activate("保存する");
+            activate("終了・保存", "保存する");
+            activate("保存する", "運動を記録しました");
             announce("運動を記録しました");
             result.putString("stream", "Verified TalkBack focus, Android TTS requests, record, and save.\n");
             finish(Activity.RESULT_OK, result);
         } catch (Exception | AssertionError error) {
-            result.putString("stream", error.toString() + "\n" + speech());
+            result.putString("stream", error.toString() + "\n" + speech() + visibleControls());
             finish(Activity.RESULT_CANCELED, result);
         }
     }
@@ -246,51 +248,119 @@ public final class Check extends Instrumentation {
         }
     }
 
-    private void activate(String label) {
-        AccessibilityNodeInfo button = announce(label);
-        while (button != null && !button.isClickable()) {
-            button = button.getParent();
+    private void activate(String label, String nextLabel) {
+        activate(label, () -> matching(nextLabel, false) != null, nextLabel);
+    }
+
+    private void activate(String label, BooleanSupplier completed, String expectedState) {
+        if (completed.getAsBoolean()) {
+            throw new AssertionError("Next state was already present before " + label + ": " + expectedState);
         }
-        if (button == null || !button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            throw new AssertionError("Could not activate the focused control: " + label);
+        AccessibilityNodeInfo focus = announce(label, true);
+        if (completed.getAsBoolean()) return;
+
+        AccessibilityNodeInfo button = actionTarget(focus);
+        if (button != null) {
+            button.refresh();
+            // WebView may already have completed the action even if the old node returns false.
+            button.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            if (waitForTransition(completed)) return;
         }
-        SystemClock.sleep(450);
+
+        // TalkBack's enhanced and classic hardware keyboard maps use these activation shortcuts.
+        for (String shortcut : new String[] {"KEYCODE_META_LEFT KEYCODE_SPACE",
+                                            "KEYCODE_ALT_LEFT KEYCODE_ENTER"}) {
+            if (matching(label, true) == null || completed.getAsBoolean()) break;
+            command("input keycombination " + shortcut);
+            if (waitForTransition(completed)) return;
+        }
+        if (completed.getAsBoolean()) return;
+
+        AccessibilityNodeInfo current = matching(label, false, true);
+        if (current != null) {
+            Rect location = bounds(current);
+            String tap = "input touchscreen tap " + location.centerX() + " " + location.centerY();
+            command(tap);
+            if (waitForTransition(completed)) return;
+            if (matching(label, true) != null) {
+                command(tap + "; sleep 0.09; " + tap);
+                if (waitForTransition(completed)) return;
+            }
+        }
+        throw new AssertionError("No next state after activating " + label + ": " + expectedState);
+    }
+
+    private boolean waitForTransition(BooleanSupplier completed) {
+        for (int attempt = 0; attempt < 12; attempt++) {
+            if (completed.getAsBoolean()) return true;
+            SystemClock.sleep(200);
+        }
+        return completed.getAsBoolean();
+    }
+
+    private AccessibilityNodeInfo actionTarget(AccessibilityNodeInfo node) {
+        for (AccessibilityNodeInfo item = node; item != null; item = item.getParent()) {
+            if (item.isEnabled() && (item.isClickable() || item.getActionList().contains(
+                    AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK))) return item;
+        }
+        return null;
+    }
+
+    private boolean hasRepValue(String expected) {
+        AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+        return root != null && hasRepValue(root, expected);
+    }
+
+    private boolean hasRepValue(AccessibilityNodeInfo node, String expected) {
+        if (node.isVisibleToUser() && node.isEditable()
+                && "android.widget.EditText".contentEquals(value(node.getClassName()))
+                && expected.contentEquals(value(node.getText()))) return true;
+        for (int index = 0; index < node.getChildCount(); index++) {
+            AccessibilityNodeInfo child = node.getChild(index);
+            if (child != null && hasRepValue(child, expected)) return true;
+        }
+        return false;
     }
 
     private AccessibilityNodeInfo announce(String label) {
-        AccessibilityNodeInfo node = await(() -> matching(label, false), "Missing visible UI: " + label);
+        return announce(label, false);
+    }
+
+    private AccessibilityNodeInfo announce(String label, boolean actionable) {
+        AccessibilityNodeInfo node = await(() -> matching(label, false, actionable), "Missing visible UI: " + label);
         String previous = speech();
-        AccessibilityNodeInfo focused = matching(label, true);
+        AccessibilityNodeInfo focused = matching(label, true, actionable);
         if (focused != null && previous.contains(label)) {
             System.out.println("TalkBack already focused and requested speech for: " + label);
             return focused;
         }
         if (focused == null) {
+            node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+        }
+        if (focused == null && !waitForFocus(label, actionable)) {
             Rect position = bounds(node);
             int x = position.centerX();
             int y = position.centerY();
             // The shell has the input-injection permission that the test app does not inherit.
             String shellOutput = command("input touchscreen swipe " + x + " " + y
                     + " " + (x + 3) + " " + y + " 350");
-            for (int attempt = 0; attempt < 4 && matching(label, true) == null; attempt++) {
-                SystemClock.sleep(200);
-            }
-            if (matching(label, true) == null) {
-                node = await(() -> matching(label, false), "The control left the visible view: " + label);
-                if (!node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)) {
+            if (!waitForFocus(label, actionable)) {
+                node = await(() -> matching(label, false, actionable), "The control left the visible view: " + label);
+                node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+                if (!waitForFocus(label, actionable)) {
                     throw new AssertionError("Android rejected accessibility focus for: " + label
                             + ", gesture result: " + shellOutput + ", actions: " + node.getActionList());
                 }
             }
         }
-        await(() -> matching(label, true), "Android did not move accessibility focus to: " + label);
+        await(() -> matching(label, true, actionable), "Android did not move accessibility focus to: " + label);
         await(() -> {
             String current = speech();
             String recent = current.startsWith(previous) ? current.substring(previous.length()) : current;
             return recent.contains(label) ? recent : null;
         }, "TalkBack did not produce an utterance for: " + label);
         System.out.println("TalkBack focused and requested speech for: " + label);
-        return await(() -> matching(label, true), "Lost accessibility focus on: " + label);
+        return await(() -> matching(label, true, actionable), "Lost accessibility focus on: " + label);
     }
 
     private AccessibilityNodeInfo focused() {
@@ -298,23 +368,36 @@ public final class Check extends Instrumentation {
         return root == null ? null : root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);
     }
 
+    private boolean waitForFocus(String label, boolean actionable) {
+        for (int attempt = 0; attempt < 4; attempt++) {
+            if (matching(label, true, actionable) != null) return true;
+            SystemClock.sleep(200);
+        }
+        return matching(label, true, actionable) != null;
+    }
+
     private AccessibilityNodeInfo matching(String label, boolean requireFocus) {
+        return matching(label, requireFocus, false);
+    }
+
+    private AccessibilityNodeInfo matching(String label, boolean requireFocus, boolean actionable) {
         if (requireFocus) {
             AccessibilityNodeInfo focus = focused();
-            if (focus != null && exact(focus, label)) return focus;
+            if (focus != null && exact(focus, label) && (!actionable || actionTarget(focus) != null)) return focus;
             return null;
         }
         AccessibilityNodeInfo root = automation.getRootInActiveWindow();
         if (root == null) return null;
-        return findVisible(root, label);
+        return findVisible(root, label, actionable);
     }
 
-    private AccessibilityNodeInfo findVisible(AccessibilityNodeInfo node, String label) {
-        if (node.isVisibleToUser() && !bounds(node).isEmpty() && exact(node, label)) return node;
+    private AccessibilityNodeInfo findVisible(AccessibilityNodeInfo node, String label, boolean actionable) {
+        if (node.isVisibleToUser() && !bounds(node).isEmpty() && exact(node, label)
+                && (!actionable || actionTarget(node) != null)) return node;
         for (int child = 0; child < node.getChildCount(); child++) {
             AccessibilityNodeInfo next = node.getChild(child);
             if (next != null) {
-                AccessibilityNodeInfo matched = findVisible(next, label);
+                AccessibilityNodeInfo matched = findVisible(next, label, actionable);
                 if (matched != null) return matched;
             }
         }
@@ -331,6 +414,26 @@ public final class Check extends Instrumentation {
         Rect rectangle = new Rect();
         node.getBoundsInScreen(rectangle);
         return rectangle;
+    }
+
+    private String visibleControls() {
+        if (automation == null) return "";
+        AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+        StringBuilder output = new StringBuilder();
+        if (root != null) collectVisible(root, output);
+        return output.toString();
+    }
+
+    private void collectVisible(AccessibilityNodeInfo node, StringBuilder output) {
+        if (output.length() > 2400) return;
+        String text = value(node.getText()) + " " + value(node.getContentDescription());
+        if (node.isVisibleToUser() && !text.trim().isEmpty()) {
+            output.append(node.getClassName()).append(": ").append(text.trim()).append('\n');
+        }
+        for (int index = 0; index < node.getChildCount(); index++) {
+            AccessibilityNodeInfo child = node.getChild(index);
+            if (child != null) collectVisible(child, output);
+        }
     }
 
     private <T> T await(Supplier<T> get, String error) {
