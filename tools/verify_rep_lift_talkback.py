@@ -256,10 +256,20 @@ public final class Check extends Instrumentation {
         if (completed.getAsBoolean()) {
             throw new AssertionError("Next state was already present before " + label + ": " + expectedState);
         }
-        AccessibilityNodeInfo focus = announce(label, true);
+        announce(label, true);
         if (completed.getAsBoolean()) return;
 
-        AccessibilityNodeInfo button = actionTarget(focus);
+        AccessibilityNodeInfo node = await(() -> matching(label, false, true),
+                "The actionable control disappeared before activation: " + label);
+        if (matching(label, true, true) == null) {
+            // The live workout redraw can replace the focused WebView node as TalkBack speaks.
+            // Focus and speech were verified above, so reacquire the current node for activation.
+            node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+            AccessibilityNodeInfo active = matching(label, true, true);
+            if (active != null) node = active;
+        }
+        if (completed.getAsBoolean()) return;
+        AccessibilityNodeInfo button = actionTarget(node);
         if (button != null) {
             button.refresh();
             // WebView may already have completed the action even if the old node returns false.
@@ -270,7 +280,13 @@ public final class Check extends Instrumentation {
         // TalkBack's enhanced and classic hardware keyboard maps use these activation shortcuts.
         for (String shortcut : new String[] {"KEYCODE_META_LEFT KEYCODE_SPACE",
                                             "KEYCODE_ALT_LEFT KEYCODE_ENTER"}) {
-            if (matching(label, true) == null || completed.getAsBoolean()) break;
+            if (completed.getAsBoolean()) return;
+            if (matching(label, true, true) == null) {
+                AccessibilityNodeInfo current = matching(label, false, true);
+                if (current == null) break;
+                current.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+                if (!waitForFocus(label, true)) break;
+            }
             command("input keycombination " + shortcut);
             if (waitForTransition(completed)) return;
         }
@@ -323,17 +339,17 @@ public final class Check extends Instrumentation {
         return false;
     }
 
-    private AccessibilityNodeInfo announce(String label) {
-        return announce(label, false);
+    private void announce(String label) {
+        announce(label, false);
     }
 
-    private AccessibilityNodeInfo announce(String label, boolean actionable) {
+    private void announce(String label, boolean actionable) {
         AccessibilityNodeInfo node = await(() -> matching(label, false, actionable), "Missing visible UI: " + label);
         String previous = speech();
         AccessibilityNodeInfo focused = matching(label, true, actionable);
         if (focused != null && previous.contains(label)) {
             System.out.println("TalkBack already focused and requested speech for: " + label);
-            return focused;
+            return;
         }
         if (focused == null) {
             node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
@@ -361,7 +377,6 @@ public final class Check extends Instrumentation {
             return recent.contains(label) ? recent : null;
         }, "TalkBack did not produce an utterance for: " + label);
         System.out.println("TalkBack focused and requested speech for: " + label);
-        return await(() -> matching(label, true, actionable), "Lost accessibility focus on: " + label);
     }
 
     private AccessibilityNodeInfo focused() {

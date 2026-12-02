@@ -1,0 +1,64 @@
+name: Verify TalkBack on the signed REP LIFT 3.0.0 candidate
+
+on:
+  push:
+    branches: [codex/rep-lift-wakeguard-2.17.38]
+    paths:
+      - 'tools/verify_rep_lift_talkback.py'
+      - '.github/workflows/verify-rep-lift-talkback.yml'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  talkback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Confirm this revision still contains the tested app
+        run: test "$(git rev-parse HEAD:rep-lift)" = "96f51057277cb1d3416133c2d0a2f5fa33f53f7e"
+      - uses: actions/download-artifact@v4
+        with:
+          name: REP-LIFT-Android-APKs
+          path: android-release
+          run-id: 46904467229
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check the exact signed test APK
+        working-directory: android-release
+        run: |
+          echo 'a2cad8cfa592909aa082a34fc44fa6b034163d418ff8b8e3a4adf7c11db7a24b  REP-LIFT-3.0.0.apk' | sha256sum --check
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Enable KVM access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build the pinned Google TalkBack test APK
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -type f -name sdkmanager -print -quit)"
+          fi
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-36" "build-tools;36.0.0" "ndk;21.4.7075529"
+          /usr/bin/python3 tools/verify_rep_lift_talkback.py --build-talkback
+      - name: Check TalkBack reading, workout logging and saving on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: false
+          script: /usr/bin/python3 tools/verify_rep_lift_talkback.py
