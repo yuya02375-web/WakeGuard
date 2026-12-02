@@ -21,6 +21,7 @@ TALKBACK_PACKAGE = "com.android.talkback"
 TALKBACK_SERVICE = TALKBACK_PACKAGE + "/com.google.android.marvin.talkback.TalkBackService"
 FIXTURE_PACKAGE = "jp.replift.talkbackcheck"
 FIXTURE_RUNNER = FIXTURE_PACKAGE + "/.Check"
+RECORDER_PACKAGE = FIXTURE_PACKAGE + ".speech"
 REP_LIFT_ACTIVITY = "jp.replift.training/.MainActivity"
 SDK = Path(os.environ["ANDROID_HOME"])
 BUILD_TOOLS = SDK / "build-tools" / "36.0.0"
@@ -67,7 +68,7 @@ def build_talkback(output):
         manifest = options.read_text(encoding="utf-8")
         query = "  <queries>\n"
         assert manifest.count(query) == 1
-        options.write_text(manifest.replace(query, query + f'    <package android:name="{FIXTURE_PACKAGE}" />\n'),
+        options.write_text(manifest.replace(query, query + f'    <package android:name="{RECORDER_PACKAGE}" />\n'),
                            encoding="utf-8")
         speech = source / "utils" / "src" / "main" / "java" / "com" / "google" / "android" / "accessibility" / "utils" / "output" / "SpeechControllerImpl.java"
         controller = speech.read_text(encoding="utf-8")
@@ -87,14 +88,22 @@ MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/res/androi
   <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34" />
   <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>
   <application android:label="REP LIFT TalkBack CI fixture">
-    <service android:name=".SpeechRecorder" android:exported="true" android:process=":speech">
+  </application>
+  <instrumentation android:name=".Check" android:targetPackage="jp.replift.talkbackcheck" />
+</manifest>"""
+
+
+RECORDER_MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="jp.replift.talkbackcheck.speech">
+  <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34" />
+  <application android:label="REP LIFT CI speech recorder">
+    <service android:name="jp.replift.talkbackcheck.SpeechRecorder" android:exported="true">
       <intent-filter><action android:name="android.intent.action.TTS_SERVICE" />
         <category android:name="android.intent.category.DEFAULT" />
       </intent-filter>
       <meta-data android:name="android.speech.tts" android:resource="@xml/tts" />
     </service>
   </application>
-  <instrumentation android:name=".Check" android:targetPackage="jp.replift.talkbackcheck" />
 </manifest>"""
 
 
@@ -213,7 +222,7 @@ public final class Check extends Instrumentation {
     private void probeRecorder() throws Exception {
         CountDownLatch initialized = new CountDownLatch(1);
         AtomicInteger status = new AtomicInteger(TextToSpeech.ERROR);
-        String fixture = getTargetContext().getPackageName();
+        String fixture = "jp.replift.talkbackcheck.speech";
         TextToSpeech client = new TextToSpeech(getTargetContext(), initializedStatus -> {
             status.set(initializedStatus);
             initialized.countDown();
@@ -365,29 +374,33 @@ public final class Check extends Instrumentation {
 }"""
 
 
-def build_fixture(output):
+def build_fixture(output, recorder=False):
     with tempfile.TemporaryDirectory(prefix="replift-speech-") as temp:
         fixture = Path(temp)
         source = fixture / "src"
         source.mkdir()
         classes = fixture / "classes"
         classes.mkdir()
-        resource = fixture / "res" / "xml"
-        resource.mkdir(parents=True)
-        (resource / "tts.xml").write_text("<tts-engine />\n", encoding="utf-8")
-        (fixture / "AndroidManifest.xml").write_text(MANIFEST, encoding="utf-8")
-        (source / "SpeechRecorder.java").write_text(SPEECH_RECORDER, encoding="utf-8")
-        (source / "Check.java").write_text(CHECK, encoding="utf-8")
+        manifest, filename, java = ((RECORDER_MANIFEST, "SpeechRecorder.java", SPEECH_RECORDER) if recorder
+                                    else (MANIFEST, "Check.java", CHECK))
+        (fixture / "AndroidManifest.xml").write_text(manifest, encoding="utf-8")
+        java_file = source / filename
+        java_file.write_text(java, encoding="utf-8")
         run("javac", "-encoding", "UTF-8", "--release", "8", "-classpath", ANDROID_JAR,
-            "-d", classes, source / "SpeechRecorder.java", source / "Check.java")
+            "-d", classes, java_file)
         compiled_classes = sorted(classes.rglob("*.class"))
         run(build_tool("d8"), "--min-api", "34", "--lib", ANDROID_JAR,
             "--output", fixture, *compiled_classes)
-        compiled_resources = fixture / "resources.zip"
-        run(build_tool("aapt2"), "compile", "--dir", "res", "-o", compiled_resources.name, cwd=fixture)
+        resources = []
+        if recorder:
+            resource = fixture / "res" / "xml"
+            resource.mkdir(parents=True)
+            (resource / "tts.xml").write_text("<tts-engine />\n", encoding="utf-8")
+            run(build_tool("aapt2"), "compile", "--dir", "res", "-o", "resources.zip", cwd=fixture)
+            resources.append("resources.zip")
         unsigned = fixture / "unsigned.apk"
         run(build_tool("aapt2"), "link", "--manifest", "AndroidManifest.xml",
-            "-I", ANDROID_JAR, "-o", unsigned.name, compiled_resources.name, cwd=fixture)
+            "-I", ANDROID_JAR, "-o", unsigned.name, *resources, cwd=fixture)
         with zipfile.ZipFile(unsigned, "a") as archive:
             archive.write(fixture / "classes.dex", "classes.dex")
         aligned = fixture / "aligned.apk"
@@ -405,9 +418,9 @@ def verify_recorder():
     adb("wait-for-device")
     engines = adb("shell", "cmd", "package", "query-services", "--brief",
                   "-a", "android.intent.action.TTS_SERVICE")
-    assert FIXTURE_PACKAGE in engines, engines
-    adb("shell", "settings", "put", "secure", "tts_default_synth", FIXTURE_PACKAGE)
-    assert adb("shell", "settings", "get", "secure", "tts_default_synth") == FIXTURE_PACKAGE
+    assert RECORDER_PACKAGE in engines, engines
+    adb("shell", "settings", "put", "secure", "tts_default_synth", RECORDER_PACKAGE)
+    assert adb("shell", "settings", "get", "secure", "tts_default_synth") == RECORDER_PACKAGE
     probe = adb("shell", "am", "instrument", "-w", "-r", "-e", "probe", "true", FIXTURE_RUNNER)
     print(probe)
     assert re.search(r"INSTRUMENTATION_CODE: -1\s*$", probe), probe
@@ -443,8 +456,10 @@ def verify(apk, talkback_apk):
         raise RuntimeError("TalkBack verification requires a disposable Android emulator")
     with tempfile.TemporaryDirectory(prefix="replift-talkback-run-") as temp:
         fixture_apk = Path(temp) / "fixture.apk"
+        recorder_apk = Path(temp) / "recorder.apk"
         build_fixture(fixture_apk)
-        for candidate in (apk, talkback_apk, fixture_apk):
+        build_fixture(recorder_apk, recorder=True)
+        for candidate in (apk, talkback_apk, recorder_apk, fixture_apk):
             adb("install", "-r", candidate)
         adb("shell", "wm", "size", "1080x2196")
         adb("shell", "wm", "density", "320")
@@ -464,7 +479,7 @@ def verify(apk, talkback_apk):
             tags = ("RepliftSpeech", "RepliftTalkBack", "SpeechControllerImpl", "FailoverTextToSpeech",
                     "TalkBackService", "TextToSpeech", "AndroidRuntime", "InputDispatcher")
             print("\n".join([line for line in diagnostics.splitlines() if any(tag in line for tag in tags)][-130:]))
-            print(adb("shell", "dumpsys", "activity", "services", FIXTURE_PACKAGE))
+            print(adb("shell", "dumpsys", "activity", "services", RECORDER_PACKAGE))
             raise AssertionError(result)
         utterances = adb("logcat", "-d", "-v", "brief", "-s", "RepliftSpeech:I", "RepliftTalkBack:I")
         recorder_count = 0
