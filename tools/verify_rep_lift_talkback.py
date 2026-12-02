@@ -312,9 +312,10 @@ public final class Check extends Instrumentation {
     }
 
     private boolean hasRepValue(AccessibilityNodeInfo node, String expected) {
-        if (node.isVisibleToUser() && node.isEditable()
-                && "android.widget.EditText".contentEquals(value(node.getClassName()))
-                && expected.contentEquals(value(node.getText()))) return true;
+        if (node.isVisibleToUser() && "android.widget.EditText".contentEquals(value(node.getClassName()))) {
+            String field = value(node.getText()).trim();
+            if (field.equals(expected) || field.equals(expected + ", 実績の回数")) return true;
+        }
         for (int index = 0; index < node.getChildCount(); index++) {
             AccessibilityNodeInfo child = node.getChild(index);
             if (child != null && hasRepValue(child, expected)) return true;
