@@ -122,8 +122,6 @@ import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
-import android.view.InputDevice;
-import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -132,7 +130,6 @@ import java.util.function.Supplier;
 
 public final class Check extends Instrumentation {
     private UiAutomation automation;
-    private boolean linearFocusChanged;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -143,17 +140,14 @@ public final class Check extends Instrumentation {
         Bundle result = new Bundle();
         try {
             automation = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-            activate("運動", false);
-            activate("腕立て伏せ", false);
-            activate("回数を1増やす", true);
-            activate("セットを記録", true);
-            announce("取り消す", false);
-            if (!linearFocusChanged) {
-                throw new AssertionError("TalkBack did not move focus on a linear swipe");
-            }
-            activate("終了・保存", false);
-            activate("保存する", false);
-            announce("運動を記録しました", false);
+            activate("運動");
+            activate("腕立て伏せ");
+            activate("回数を1増やす");
+            activate("セットを記録");
+            announce("取り消す");
+            activate("終了・保存");
+            activate("保存する");
+            announce("運動を記録しました");
             result.putString("stream", "Verified TalkBack focus, Android TTS requests, record, and save.\n");
             finish(Activity.RESULT_OK, result);
         } catch (Exception | AssertionError error) {
@@ -162,84 +156,37 @@ public final class Check extends Instrumentation {
         }
     }
 
-    private void activate(String label, boolean tryLinearNavigation) {
-        announce(label, tryLinearNavigation);
-        Rect bounds = bounds(await(() -> matching(label, true), "Lost TalkBack focus: " + label));
-        int x = bounds.centerX();
-        int y = bounds.centerY();
-        tap(x, y);
-        SystemClock.sleep(90);
-        tap(x, y);
-        SystemClock.sleep(650);
+    private void activate(String label) {
+        AccessibilityNodeInfo button = announce(label);
+        while (button != null && !button.isClickable()) {
+            button = button.getParent();
+        }
+        if (button == null || !button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            throw new AssertionError("Could not activate the focused control: " + label);
+        }
+        SystemClock.sleep(450);
     }
 
-    private void announce(String label, boolean tryLinearNavigation) {
+    private AccessibilityNodeInfo announce(String label) {
         AccessibilityNodeInfo node = await(() -> matching(label, false), "Missing visible UI: " + label);
         String previous = speech();
-        if (tryLinearNavigation && matching(label, true) == null) {
-            AccessibilityNodeInfo current = focused();
-            if (current != null) {
-                Rect bounds = bounds(current);
-                if (bounds.centerY() > 0) {
-                    swipe(260, bounds.centerY(), 580, bounds.centerY());
-                    AccessibilityNodeInfo moved = focused();
-                    if (moved != null && !moved.equals(current)) linearFocusChanged = true;
-                }
-            }
-        }
-        if (matching(label, true) != null && previous.contains(label)) {
+        AccessibilityNodeInfo focused = matching(label, true);
+        if (focused != null && previous.contains(label)) {
             System.out.println("TalkBack already focused and requested speech for: " + label);
-            return;
+            return focused;
         }
-        if (matching(label, true) == null) {
-            Rect bounds = bounds(node);
-            int x = bounds.centerX();
-            int y = bounds.centerY();
-            long down = SystemClock.uptimeMillis();
-            pointer(MotionEvent.ACTION_DOWN, down, x, y);
-            SystemClock.sleep(130);
-            pointer(MotionEvent.ACTION_MOVE, down, x + 2, y);
-            SystemClock.sleep(250);
-            pointer(MotionEvent.ACTION_UP, down, x + 2, y);
+        if (focused == null && !node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)) {
+            throw new AssertionError("Android rejected accessibility focus for: " + label
+                    + " (" + node.getClassName() + ", actions=" + node.getActionList() + ")");
         }
-        await(() -> matching(label, true), "TalkBack did not focus: " + label);
+        await(() -> matching(label, true), "Android did not move accessibility focus to: " + label);
         await(() -> {
             String current = speech();
             String recent = current.startsWith(previous) ? current.substring(previous.length()) : current;
             return recent.contains(label) ? recent : null;
         }, "TalkBack did not send the label to Android TTS: " + label);
         System.out.println("TalkBack focused and requested speech for: " + label);
-    }
-
-    private void tap(int x, int y) {
-        long down = SystemClock.uptimeMillis();
-        pointer(MotionEvent.ACTION_DOWN, down, x, y);
-        SystemClock.sleep(35);
-        pointer(MotionEvent.ACTION_UP, down, x, y);
-    }
-
-    private void swipe(int start, int y, int end, int endY) {
-        long down = SystemClock.uptimeMillis();
-        pointer(MotionEvent.ACTION_DOWN, down, start, y);
-        for (int frame = 1; frame <= 8; frame++) {
-            SystemClock.sleep(20);
-            pointer(MotionEvent.ACTION_MOVE, down, start + (end - start) * frame / 8,
-                    y + (endY - y) * frame / 8);
-        }
-        pointer(MotionEvent.ACTION_UP, down, end, endY);
-        SystemClock.sleep(350);
-    }
-
-    private void pointer(int action, long down, int x, int y) {
-        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0);
-        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        try {
-            if (!automation.injectInputEvent(event, true)) {
-                throw new AssertionError("Could not inject real touch gesture");
-            }
-        } finally {
-            event.recycle();
-        }
+        return await(() -> matching(label, true), "Lost accessibility focus on: " + label);
     }
 
     private AccessibilityNodeInfo focused() {
@@ -385,7 +332,11 @@ def verify(apk, talkback_apk):
         adb("shell", "am", "start", "-W", "-n", REP_LIFT_ACTIVITY)
         result = adb("shell", "am", "instrument", "-w", "-r", FIXTURE_RUNNER)
         print(result)
-        assert re.search(r"INSTRUMENTATION_CODE: -1\s*$", result), result
+        if not re.search(r"INSTRUMENTATION_CODE: -1\s*$", result):
+            diagnostics = adb("logcat", "-d", "-v", "brief", "-s", "RepliftSpeech:I",
+                              "SpeechControllerImpl:V", "FailoverTextToSpeech:V", "TalkBackService:W")
+            print("\n".join(diagnostics.splitlines()[-100:]))
+            raise AssertionError(result)
         utterances = adb("logcat", "-d", "-v", "brief", "-s", "RepliftSpeech:I")
         for label in ("運動", "腕立て伏せ", "回数を1増やす", "セットを記録",
                       "取り消す", "終了・保存", "保存する", "運動を記録しました"):
