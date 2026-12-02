@@ -10,6 +10,8 @@ on:
       - 'tools/verify_rep_lift_link.py'
       - 'tools/verify_rep_lift_upgrade.py'
       - 'tools/verify_rep_lift_camera.py'
+      - 'tools/verify_rep_lift_surfaces.py'
+      - 'tools/verify_rep_lift_talkback.py'
       - 'tools/prepare_rep_lift_camera_fixture.sh'
       - 'tools/VerifyPoseRepCounter.java'
       - 'tools/VerifyGpsRunMetrics.java'
@@ -84,6 +86,9 @@ jobs:
             rep-lift/replift/src/main/java/jp/replift/training/CameraStillness.java \
             tools/VerifyPoseRepCounter.java
           java -cp "$RUNNER_TEMP/replift-pose-tests" jp.replift.training.VerifyPoseRepCounter
+          jar --create --file "$RUNNER_TEMP/replift-pose-classes.jar" -C "$RUNNER_TEMP/replift-pose-tests" .
+          "$ANDROID_HOME/build-tools/36.0.0/d8" --min-api 29 --lib "$ANDROID_HOME/platforms/android-36/android.jar" \
+            --output "$RUNNER_TEMP/replift-pose-art.jar" "$RUNNER_TEMP/replift-pose-classes.jar"
 
       - name: Verify run metrics without location hardware
         run: |
@@ -173,14 +178,20 @@ jobs:
           path: test-apks/REP-LIFT-2.0.0.apk
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: REP-LIFT-Pose-Android-Fixture
+          path: ${{ runner.temp }}/replift-pose-art.jar
+          if-no-files-found: error
+
   verify-link:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        scenario: [link, upgrade, gps, compact-ui, camera-empty, camera-video, camera-knee]
+        scenario: [link, upgrade, gps, compact-ui, surfaces, talkback, camera-empty, camera-video, camera-knee]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -192,6 +203,11 @@ jobs:
         with:
           name: REP-LIFT-Upgrade-Baseline
           path: test-apks
+      - uses: actions/download-artifact@v4
+        if: matrix.scenario == 'camera-empty'
+        with:
+          name: REP-LIFT-Pose-Android-Fixture
+          path: test-apks
       - name: Enable KVM access
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -199,6 +215,27 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Install the image decoder for the motion check
         run: sudo apt-get install -y --no-install-recommends python3-pil
+      - uses: actions/setup-java@v5
+        if: matrix.scenario == 'talkback'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        if: matrix.scenario == 'talkback'
+        with:
+          gradle-version: '8.13'
+      - name: Build the pinned Google TalkBack test APK
+        if: matrix.scenario == 'talkback'
+        shell: bash
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -type f -name sdkmanager -print -quit)"
+          fi
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-36" "build-tools;36.0.0" "ndk;21.4.7075529"
+          /usr/bin/python3 tools/verify_rep_lift_talkback.py --build-talkback
       - name: Prepare the public-domain push-up camera fixture
         if: matrix.scenario == 'camera-video' || matrix.scenario == 'camera-knee'
         run: |
@@ -206,7 +243,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg
           bash tools/prepare_rep_lift_camera_fixture.sh "${{ matrix.scenario }}"
       - name: Run Android verification
-        if: matrix.scenario == 'link' || matrix.scenario == 'upgrade' || matrix.scenario == 'gps' || matrix.scenario == 'compact-ui'
+        if: ${{ !startsWith(matrix.scenario, 'camera-') }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -214,7 +251,13 @@ jobs:
           arch: x86_64
           profile: pixel_5
           disable-animations: false
-          script: ${{ matrix.scenario == 'compact-ui' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py --ui-only' || matrix.scenario == 'gps' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py --gps-only' || matrix.scenario == 'upgrade' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py' || '/usr/bin/python3 tools/verify_rep_lift_link.py' }}
+          script: >-
+            ${{ matrix.scenario == 'talkback' && '/usr/bin/python3 tools/verify_rep_lift_talkback.py'
+            || matrix.scenario == 'surfaces' && '/usr/bin/python3 tools/verify_rep_lift_surfaces.py android-release/REP-LIFT-3.0.0.apk'
+            || matrix.scenario == 'compact-ui' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py --ui-only'
+            || matrix.scenario == 'gps' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py --gps-only'
+            || matrix.scenario == 'upgrade' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py'
+            || '/usr/bin/python3 tools/verify_rep_lift_link.py' }}
       - name: Run Android camera verification
         if: startsWith(matrix.scenario, 'camera-')
         uses: reactivecircus/android-emulator-runner@v2
@@ -227,9 +270,9 @@ jobs:
             -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
             -camera-front ${{ (matrix.scenario == 'camera-video' || matrix.scenario == 'camera-knee') && format('videofile:{0}/camera-fixture.mp4', github.workspace) || 'emulated' }}
             -camera-back emulated
-          script: >-
-            /usr/bin/python3 tools/verify_rep_lift_camera.py android-release/REP-LIFT-3.0.0.apk
-            ${{ matrix.scenario == 'camera-knee' && '--fixture-knee' || matrix.scenario == 'camera-video' && '--fixture-reps' || '' }}
+          script: |
+            if [ "${{ matrix.scenario }}" = camera-empty ]; then adb push test-apks/replift-pose-art.jar /data/local/tmp/replift-pose-art.jar && adb shell 'chmod 0444 /data/local/tmp/replift-pose-art.jar && CLASSPATH=/data/local/tmp/replift-pose-art.jar app_process /system/bin jp.replift.training.VerifyPoseRepCounter'; fi
+            /usr/bin/python3 tools/verify_rep_lift_camera.py android-release/REP-LIFT-3.0.0.apk ${{ matrix.scenario == 'camera-knee' && '--fixture-knee' || matrix.scenario == 'camera-video' && '--fixture-reps' || '' }}
       - uses: actions/upload-artifact@v4
         if: failure() && startsWith(matrix.scenario, 'camera-')
         with:

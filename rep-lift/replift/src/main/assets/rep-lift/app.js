@@ -351,11 +351,12 @@ function trainView() {
     <div class="action-row train-start">${activeDraft() ? button("再開", "resume-session", { kind: "primary", glyph: "play" }) : button("部位を選んで始める", "focus-setup", { kind: "primary", glyph: "play" })}</div>
     <div class="direct-exercises">${["pushup", "squat", "crunch", "plank"].map(id => button(T.catalog[id].name, "single", { kind: "ghost", extra: `data-id="${id}"` })).join("")}</div></section>
     ${routinesCard()}
+    ${data.favorites.length ? `<section class="plan-day">${section("お気に入り")}
+      <div class="shelf-list">${data.favorites.slice(0, 6).map(id => `<button type="button" class="exercise-row"
+        data-action="detail" data-id="${escape(id)}"><span><strong>${escape(T.catalog[id].name)}</strong><small>${escape(C.equipmentLabel(id))}</small></span><span>開く</span></button>`).join("")}</div>
+    </section>` : ""}
     ${templatesShelf()}
-    <section class="plan-day">${section("種目図鑑", "", linkButton("図鑑を開く", "library", "search"))}
-      ${data.favorites.length ? `<div class="shelf-list">${data.favorites.slice(0, 6).map(id => `<button type="button" class="exercise-row"
-        data-action="detail" data-id="${escape(id)}"><span><strong>${escape(T.catalog[id].name)}</strong><small>${escape(C.equipmentLabel(id))}</small></span><span>開く</span></button>`).join("")}</div>` : ""}
-    </section>
+    <section class="plan-day">${section("種目図鑑", "", linkButton("図鑑を開く", "library", "search"))}</section>
   </div>`;
 }
 
@@ -607,7 +608,7 @@ function sessionView() {
               numberInput("count-input", ex.unit === "sec" ? "実績の秒数" : "実績の回数", actual)}
             ${ex.load ? `<label class="field count-field"><span>使用重量（kg）</span><input id="weight-input" type="number" inputmode="decimal" min="0" max="500" step="0.1" value="${escape(draft.weight)}"></label>` : ""}
           </div>
-          ${ex.unit === "sec" ? `<div class="action-row set-timer"><output id="rep-count" aria-label="運動の経過時間">${formatSetTime(actual)}</output>
+          ${ex.unit === "sec" ? `<div class="action-row set-timer"><output id="rep-count" aria-label="運動の経過時間" aria-live="off">${formatSetTime(actual)}</output>
             ${button(draft.elapsedStart ? "タイマーを停止" : "タイマー開始", "set-timer", { glyph: "clock" })}</div>` : ""}
           <div class="set-commit"><span id="set-delta" class="chip active" hidden></span></div>
           ${canUseCamera ? `<div class="camera-actions">
@@ -737,7 +738,12 @@ async function logSet({ key }) {
     weight: index === draft.index ? weight : draft.items[index].weight || 0,
     reviewing: ended,
     restUntil,
-  })) lastSetCommit = performance.now();
+  })) {
+    lastSetCommit = performance.now();
+    const announcement = $("#workout-announcement");
+    announcement.textContent = "";
+    setTimeout(() => { announcement.textContent = `${ex.name}、${setValue(ex, set)}を記録しました。`; }, 60);
+  }
 }
 
 function skipExercise() {
@@ -2418,6 +2424,15 @@ function paint() {
   const views = { today: todayView, plans: weekPlanView, train: trainView, run: runView, session: sessionView, history: historyView,
     result: resultView, settings: settingsView, library: exerciseLibraryView, "plan-setup": coachSetupView, "plan-preview": coachPreviewView, focus: focusView };
   root.innerHTML = views[view]();
+  if (view === "plans") {
+    const strip = root.querySelector(".schedule-strip");
+    const selected = strip?.querySelector('[aria-pressed="true"]');
+    if (selected) {
+      const bounds = strip.getBoundingClientRect();
+      const day = selected.getBoundingClientRect();
+      strip.scrollLeft += Math.max(0, day.right - bounds.right);
+    }
+  }
   if (view === "run") updateRun();
   if (view === "session") updateSetBest();
 }

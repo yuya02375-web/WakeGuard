@@ -84,6 +84,7 @@
       this.native = typeof native?.getGpsRun === 'function' ? native : null;
       this.nativeRun = null;
       this.nativeStarting = false;
+      this.nativeStartId = null;
       this.finishRequest = null;
       this.phase = 'idle';
       this.gps = 'off';
@@ -176,15 +177,18 @@
       if (!state || typeof state.phase !== 'string') return;
       if (state.id) {
         this.nativeStarting = false;
+        this.nativeStartId = null;
         this.goalSeconds = null;
         this.goalMeters = null;
         this.intervalPlan = null;
         this.nativeRun = state;
         this.emit();
         if (state.phase === 'finished' && this.finishRequest?.id === state.id) this.settleFinish(state);
-      } else if (this.nativeStarting && ['denied', 'unavailable', 'error'].includes(state.gps)) {
+      } else if (this.nativeStarting && ['denied', 'unavailable', 'error'].includes(state.gps) &&
+        (this.nativeStartId === null || state.failedStartId === this.nativeStartId)) {
         const tryNativeTimer = this.nativeStartingTrack;
         this.nativeStarting = false;
+        this.nativeStartId = null;
         this.start({ gps: false, fallback: state.gps, goalSeconds: this.goalSeconds,
           goalMeters: this.goalMeters, intervalPlan: this.intervalPlan, goalPaceSeconds: this.goalPaceSeconds,
           mode: this.mode, practice: this.practice, courseSlotId: this.courseSlotId, sound: this.sound,
@@ -225,10 +229,12 @@
       if (gps && this.native || !gps && canStartNativeTimer) {
         this.nativeStarting = true;
         this.nativeStartingTrack = gps;
+        if (configuredBridge && typeof this.native.startTimerRun === 'function') this.nativeStartId = newId();
         this.emit();
         const options = JSON.stringify({ goalSeconds: goal, goalMeters: distanceGoal, intervalPlan: plan,
           goalPaceSeconds: this.goalPaceSeconds, mode: this.mode, practice: this.practice, courseSlotId: this.courseSlotId,
-          sound: this.sound, vibration: this.vibration, saveRoute: this.routeEnabled, trackGps: gps, fallback });
+          sound: this.sound, vibration: this.vibration, saveRoute: this.routeEnabled, trackGps: gps, fallback,
+          startRequestId: this.nativeStartId });
         if (!gps) this.native.startTimerRun(options);
         else if (configuredBridge) this.native.startConfiguredGpsRun(options);
         else this.native.startGpsRun(goal ?? 0);

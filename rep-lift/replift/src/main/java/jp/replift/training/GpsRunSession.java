@@ -36,6 +36,7 @@ final class GpsRunSession {
     private String activityDay;
     private String phase = "idle";
     private String gps = "off";
+    private String failedStartId = "";
     private long accumulatedMillis;
     private long startedAt = -1L;
     private long lastGoodFixAt = -1L;
@@ -153,6 +154,7 @@ final class GpsRunSession {
     private void beginTracking() {
         phase = "running";
         gps = trackGps ? "searching" : fallback;
+        failedStartId = "";
         recovered = false;
         startedAt = SystemClock.elapsedRealtime();
         lastGoodFixAt = -1L;
@@ -201,6 +203,7 @@ final class GpsRunSession {
         activityDay = null;
         phase = "idle";
         gps = "off";
+        failedStartId = "";
         accumulatedMillis = 0L;
         startedAt = -1L;
         lastGoodFixAt = -1L;
@@ -227,9 +230,10 @@ final class GpsRunSession {
         metrics = new GpsRunMetrics();
     }
 
-    void reportStartFailure(String reason) {
+    void reportStartFailure(String reason, String options) {
         if (isIdle() || isPaused()) {
             gps = reason;
+            failedStartId = boundedString(decodeSetup(options).optString("startRequestId"), 96);
             publish();
         }
     }
@@ -514,6 +518,7 @@ final class GpsRunSession {
         double distance = distanceKm();
         put(state, "source", id != null && (trackGps || metrics.distanceMeters() > 0) ? "gps" : "manual");
         put(state, "gps", gps);
+        if (!failedStartId.isEmpty()) put(state, "failedStartId", failedStartId);
         put(state, "seconds", seconds);
         put(state, "distanceKm", distance);
         put(state, "distanceMeters", (long) Math.floor(metrics.distanceMeters()));
