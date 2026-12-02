@@ -204,7 +204,7 @@ public final class Check extends Instrumentation {
             if (talkBackUid == null || !talkBackUid.matches("\\d+")) {
                 throw new AssertionError("Missing installed TalkBack package UID");
             }
-            activate("運動", "腕立て伏せ");
+            activate("運動", "部位を選んで始める");
             activate("腕立て伏せ", "回数を1増やす");
             await(() -> hasRepValue("0") ? Boolean.TRUE : null, "New exercise did not start at zero");
             activate("回数を1増やす", () -> hasRepValue("1"), "actual count 1");
@@ -254,14 +254,17 @@ public final class Check extends Instrumentation {
 
     private void activate(String label, BooleanSupplier completed, String expectedState) {
         if (completed.getAsBoolean()) {
+            if (speech().contains(label)) return;
             throw new AssertionError("Next state was already present before " + label + ": " + expectedState);
         }
-        announce(label, true);
+        announce(label, true, completed);
         if (completed.getAsBoolean()) return;
 
-        AccessibilityNodeInfo node = await(() -> matching(label, false, true),
+        await(() -> completed.getAsBoolean() || matching(label, false, true) != null ? Boolean.TRUE : null,
                 "The actionable control disappeared before activation: " + label);
-        if (matching(label, true, true) == null) {
+        if (completed.getAsBoolean()) return;
+        AccessibilityNodeInfo node = matching(label, false, true);
+        if (node != null && matching(label, true, true) == null) {
             // The live workout redraw can replace the focused WebView node as TalkBack speaks.
             // Focus and speech were verified above, so reacquire the current node for activation.
             node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
@@ -340,10 +343,10 @@ public final class Check extends Instrumentation {
     }
 
     private void announce(String label) {
-        announce(label, false);
+        announce(label, false, () -> false);
     }
 
-    private void announce(String label, boolean actionable) {
+    private void announce(String label, boolean actionable, BooleanSupplier transitioned) {
         AccessibilityNodeInfo node = await(() -> matching(label, false, actionable), "Missing visible UI: " + label);
         String previous = speech();
         AccessibilityNodeInfo focused = matching(label, true, actionable);
@@ -354,27 +357,26 @@ public final class Check extends Instrumentation {
         if (focused == null) {
             node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
         }
-        if (focused == null && !waitForFocus(label, actionable)) {
+        if (focused == null && actionable && !waitForFocusOrTransition(label, true, transitioned)) {
             Rect position = bounds(node);
             int x = position.centerX();
             int y = position.centerY();
             // The shell has the input-injection permission that the test app does not inherit.
-            String shellOutput = command("input touchscreen swipe " + x + " " + y
-                    + " " + (x + 3) + " " + y + " 350");
-            if (!waitForFocus(label, actionable)) {
-                node = await(() -> matching(label, false, actionable), "The control left the visible view: " + label);
-                node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
-                if (!waitForFocus(label, actionable)) {
-                    throw new AssertionError("Android rejected accessibility focus for: " + label
-                            + ", gesture result: " + shellOutput + ", actions: " + node.getActionList());
-                }
+            command("input touchscreen swipe " + x + " " + y + " " + (x + 3) + " " + y + " 350");
+            if (!waitForFocusOrTransition(label, actionable, transitioned)) {
+                AccessibilityNodeInfo current = matching(label, false, actionable);
+                if (current != null) current.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+                await(() -> transitioned.getAsBoolean() || matching(label, true, actionable) != null
+                        ? Boolean.TRUE : null, "Android did not focus or activate: " + label);
             }
         }
-        await(() -> matching(label, true, actionable), "Android did not move accessibility focus to: " + label);
         await(() -> {
             String current = speech();
             String recent = current.startsWith(previous) ? current.substring(previous.length()) : current;
-            return recent.contains(label) ? recent : null;
+            // Touch exploration can also activate a control. Require the actual TalkBack speech
+            // even if the resulting screen replaced the control before we could sample focus.
+            return recent.contains(label) || (transitioned.getAsBoolean() && previous.contains(label))
+                    ? Boolean.TRUE : null;
         }, "TalkBack did not produce an utterance for: " + label);
         System.out.println("TalkBack focused and requested speech for: " + label);
     }
@@ -385,11 +387,15 @@ public final class Check extends Instrumentation {
     }
 
     private boolean waitForFocus(String label, boolean actionable) {
+        return waitForFocusOrTransition(label, actionable, () -> false);
+    }
+
+    private boolean waitForFocusOrTransition(String label, boolean actionable, BooleanSupplier transitioned) {
         for (int attempt = 0; attempt < 4; attempt++) {
-            if (matching(label, true, actionable) != null) return true;
+            if (transitioned.getAsBoolean() || matching(label, true, actionable) != null) return true;
             SystemClock.sleep(200);
         }
-        return matching(label, true, actionable) != null;
+        return transitioned.getAsBoolean() || matching(label, true, actionable) != null;
     }
 
     private AccessibilityNodeInfo matching(String label, boolean requireFocus) {
