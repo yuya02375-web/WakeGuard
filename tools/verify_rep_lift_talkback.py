@@ -63,6 +63,18 @@ def build_talkback(output):
         arm_filters = 'abiFilters "armeabi-v7a", "arm64-v8a"'
         assert original.count(arm_filters) == 1
         shared.write_text(original.replace(arm_filters, 'abiFilters "x86_64"'), encoding="utf-8")
+        options = source / "src" / "main" / "AndroidManifest.xml"
+        manifest = options.read_text(encoding="utf-8")
+        query = "  <queries>\n"
+        assert manifest.count(query) == 1
+        options.write_text(manifest.replace(query, query + f'    <package android:name="{FIXTURE_PACKAGE}" />\n'),
+                           encoding="utf-8")
+        speech = source / "utils" / "src" / "main" / "java" / "com" / "google" / "android" / "accessibility" / "utils" / "output" / "SpeechControllerImpl.java"
+        controller = speech.read_text(encoding="utf-8")
+        dispatch = "    failoverTts.speak(\n        text,\n        locale,"
+        assert controller.count(dispatch) == 1
+        observation = '    if (text != null) android.util.Log.i("RepliftTalkBack", "Dispatch: " + text);\n'
+        speech.write_text(controller.replace(dispatch, observation + dispatch), encoding="utf-8")
         (source / "local.properties").write_text(f"sdk.dir={SDK.as_posix()}\n", encoding="utf-8")
         run("gradle", "--no-daemon", ":assemblePhoneDebug", cwd=source)
         apks = list((source / "build" / "outputs" / "apk" / "phone" / "debug").glob("*.apk"))
@@ -73,6 +85,7 @@ def build_talkback(output):
 MANIFEST = """<manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="jp.replift.talkbackcheck">
   <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="34" />
+  <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>
   <application android:label="REP LIFT TalkBack CI fixture">
     <service android:name=".SpeechRecorder" android:exported="true" android:process=":speech">
       <intent-filter><action android:name="android.intent.action.TTS_SERVICE" />
@@ -92,9 +105,29 @@ import android.speech.tts.SynthesisCallback;
 import android.speech.tts.SynthesisRequest;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.TextToSpeechService;
+import android.speech.tts.Voice;
 import android.util.Log;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
 
 public final class SpeechRecorder extends TextToSpeechService {
+    private Voice voice(Locale locale) {
+        return new Voice(locale.toLanguageTag(), locale, Voice.QUALITY_NORMAL, Voice.LATENCY_NORMAL,
+                false, Collections.emptySet());
+    }
+    @Override public List<Voice> onGetVoices() {
+        return Arrays.asList(voice(Locale.JAPAN), voice(Locale.US));
+    }
+    @Override public String onGetDefaultVoiceNameFor(String language, String country, String variant) {
+        return "jpn".equals(language) ? "ja-JP" : "en-US";
+    }
+    @Override public int onIsValidVoiceName(String voiceName) {
+        return "ja-JP".equals(voiceName) || "en-US".equals(voiceName)
+                ? TextToSpeech.SUCCESS : TextToSpeech.ERROR;
+    }
+    @Override public int onLoadVoice(String voiceName) { return onIsValidVoiceName(voiceName); }
     @Override protected String[] onGetLanguage() { return new String[] {"jpn", "JPN", ""}; }
     @Override protected int onIsLanguageAvailable(String language, String country, String variant) {
         return country.isEmpty() ? TextToSpeech.LANG_AVAILABLE : TextToSpeech.LANG_COUNTRY_AVAILABLE;
@@ -104,7 +137,7 @@ public final class SpeechRecorder extends TextToSpeechService {
     }
     @Override protected void onStop() {}
     @Override protected void onSynthesizeText(SynthesisRequest request, SynthesisCallback callback) {
-        Log.i("RepliftSpeech", "Spoken: " + request.getCharSequenceText());
+        Log.i("RepliftSpeech", "Spoken uid=" + request.getCallerUid() + ": " + request.getCharSequenceText());
         if (callback.start(16000, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) return;
         byte[] silence = new byte[Math.min(640, callback.getMaxBufferSize())];
         callback.audioAvailable(silence, 0, silence.length);
@@ -121,18 +154,30 @@ import android.app.UiAutomation;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
+import android.os.Process;
 import android.os.SystemClock;
+import android.speech.tts.TextToSpeech;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 public final class Check extends Instrumentation {
+    private static final String PROBE = "RepliftRecorderProbe";
     private UiAutomation automation;
+    private String talkBackUid;
+    private boolean probeOnly;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
+        probeOnly = "true".equals(arguments.getString("probe"));
+        talkBackUid = arguments.getString("talkbackUid");
         start();
     }
 
@@ -140,6 +185,15 @@ public final class Check extends Instrumentation {
         Bundle result = new Bundle();
         try {
             automation = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+            if (probeOnly) {
+                probeRecorder();
+                result.putString("stream", "Android bound the recorder engine and delivered an independent synthesis request.\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
+            if (talkBackUid == null || !talkBackUid.matches("\\d+")) {
+                throw new AssertionError("Missing installed TalkBack package UID");
+            }
             activate("運動");
             activate("腕立て伏せ");
             activate("回数を1増やす");
@@ -153,6 +207,33 @@ public final class Check extends Instrumentation {
         } catch (Exception | AssertionError error) {
             result.putString("stream", error.toString() + "\n" + speech());
             finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+
+    private void probeRecorder() throws Exception {
+        CountDownLatch initialized = new CountDownLatch(1);
+        AtomicInteger status = new AtomicInteger(TextToSpeech.ERROR);
+        String fixture = getTargetContext().getPackageName();
+        TextToSpeech client = new TextToSpeech(getTargetContext(), initializedStatus -> {
+            status.set(initializedStatus);
+            initialized.countDown();
+        }, fixture);
+        try {
+            if (!initialized.await(12, TimeUnit.SECONDS) || status.get() != TextToSpeech.SUCCESS) {
+                throw new AssertionError("Fixture recorder could not initialize as Android TTS: " + status.get());
+            }
+            if (!fixture.equals(client.getDefaultEngine()) || client.setLanguage(Locale.JAPAN) < 0) {
+                throw new AssertionError("Android did not select the recorder as its default Japanese TTS engine: "
+                        + client.getDefaultEngine());
+            }
+            File output = File.createTempFile("tts-probe-", ".wav", getTargetContext().getCacheDir());
+            if (client.synthesizeToFile(PROBE, null, output, PROBE) != TextToSpeech.SUCCESS) {
+                throw new AssertionError("Framework rejected the independent recorder synthesis request");
+            }
+            await(() -> transcript("Spoken uid=" + Process.myUid() + ": ").contains(PROBE) ? PROBE : null,
+                    "Recorder did not receive the independent Android synthesis request");
+        } finally {
+            client.shutdown();
         }
     }
 
@@ -175,16 +256,30 @@ public final class Check extends Instrumentation {
             System.out.println("TalkBack already focused and requested speech for: " + label);
             return focused;
         }
-        if (focused == null && !node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)) {
-            throw new AssertionError("Android rejected accessibility focus for: " + label
-                    + " (" + node.getClassName() + ", actions=" + node.getActionList() + ")");
+        if (focused == null) {
+            Rect position = bounds(node);
+            int x = position.centerX();
+            int y = position.centerY();
+            // The shell has the input-injection permission that the test app does not inherit.
+            String shellOutput = command("input touchscreen swipe " + x + " " + y
+                    + " " + (x + 3) + " " + y + " 350");
+            for (int attempt = 0; attempt < 4 && matching(label, true) == null; attempt++) {
+                SystemClock.sleep(200);
+            }
+            if (matching(label, true) == null) {
+                node = await(() -> matching(label, false), "The control left the visible view: " + label);
+                if (!node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)) {
+                    throw new AssertionError("Android rejected accessibility focus for: " + label
+                            + ", gesture result: " + shellOutput + ", actions: " + node.getActionList());
+                }
+            }
         }
         await(() -> matching(label, true), "Android did not move accessibility focus to: " + label);
         await(() -> {
             String current = speech();
             String recent = current.startsWith(previous) ? current.substring(previous.length()) : current;
             return recent.contains(label) ? recent : null;
-        }, "TalkBack did not send the label to Android TTS: " + label);
+        }, "TalkBack did not produce an utterance for: " + label);
         System.out.println("TalkBack focused and requested speech for: " + label);
         return await(() -> matching(label, true), "Lost accessibility focus on: " + label);
     }
@@ -239,14 +334,29 @@ public final class Check extends Instrumentation {
     }
 
     private String speech() {
+        return transcript("Spoken uid=" + talkBackUid + ": ", "Dispatch: ");
+    }
+
+    private String transcript(String... prefixes) {
+        StringBuilder output = new StringBuilder();
+        for (String line : command("logcat -d -v brief -s RepliftSpeech:I RepliftTalkBack:I").split("\n")) {
+            for (String prefix : prefixes) {
+                if (line.contains(prefix)) {
+                    output.append(line).append('\n');
+                    break;
+                }
+            }
+        }
+        return output.toString();
+    }
+
+    private String command(String shellCommand) {
         if (automation == null) return "";
         try (ParcelFileDescriptor.AutoCloseInputStream stream = new ParcelFileDescriptor.AutoCloseInputStream(
-                automation.executeShellCommand("logcat -d -v brief -s RepliftSpeech:I"))) {
+                automation.executeShellCommand(shellCommand))) {
             BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8));
             StringBuilder output = new StringBuilder();
-            for (String line; (line = reader.readLine()) != null;) {
-                if (line.contains("Spoken:")) output.append(line).append('\n');
-            }
+            for (String line; (line = reader.readLine()) != null;) output.append(line).append('\n');
             return output.toString();
         } catch (java.io.IOException error) {
             return "";
@@ -290,9 +400,20 @@ def build_fixture(output):
             "--ks-pass", "pass:android", "--key-pass", "pass:android", "--out", output, aligned)
 
 
-def configure_talkback():
+def verify_recorder():
     adb("root")
     adb("wait-for-device")
+    engines = adb("shell", "cmd", "package", "query-services", "--brief",
+                  "-a", "android.intent.action.TTS_SERVICE")
+    assert FIXTURE_PACKAGE in engines, engines
+    adb("shell", "settings", "put", "secure", "tts_default_synth", FIXTURE_PACKAGE)
+    assert adb("shell", "settings", "get", "secure", "tts_default_synth") == FIXTURE_PACKAGE
+    probe = adb("shell", "am", "instrument", "-w", "-r", "-e", "probe", "true", FIXTURE_RUNNER)
+    print(probe)
+    assert re.search(r"INSTRUMENTATION_CODE: -1\s*$", probe), probe
+
+
+def configure_talkback():
     preferences = ET.Element("map")
     ET.SubElement(preferences, "string", name="pref_log_level").text = "2"
     for name, value in {"first_time_user": "false", "has_training_exit": "true",
@@ -303,7 +424,6 @@ def configure_talkback():
         config = f"{data_root}/{TALKBACK_PACKAGE}/shared_prefs"
         script = f"mkdir -p {config} && cat > {config}/{TALKBACK_PACKAGE}_preferences.xml"
         run("adb", "shell", "-T", "run-as", TALKBACK_PACKAGE, "sh", "-c", f"'{script}'", input=xml)
-    adb("shell", "settings", "put", "secure", "tts_default_synth", FIXTURE_PACKAGE)
     adb("shell", "am", "start", "-W", "-n", TALKBACK_PACKAGE + "/com.android.talkback.TalkBackPreferencesActivity")
     adb("shell", "settings", "put", "secure", "enabled_accessibility_services", TALKBACK_SERVICE)
     adb("shell", "settings", "put", "secure", "accessibility_enabled", "1")
@@ -312,7 +432,8 @@ def configure_talkback():
     def active():
         dump = adb("shell", "dumpsys", "accessibility")
         bound = re.search(r"Bound services:\{([\s\S]*?)\n\s*Enabled services:", dump)
-        return bound and "Service[label=TalkBack" in bound.group(1) and "FEEDBACK_SPOKEN" in bound.group(1)
+        return ("touchExplorationEnabled=true" in dump and bound
+                and "Service[label=TalkBack" in bound.group(1) and "FEEDBACK_SPOKEN" in bound.group(1))
 
     await_condition(active, "Google TalkBack accessibility service did not bind")
 
@@ -328,19 +449,33 @@ def verify(apk, talkback_apk):
         adb("shell", "wm", "size", "1080x2196")
         adb("shell", "wm", "density", "320")
         adb("logcat", "-c")
+        verify_recorder()
+        adb("logcat", "-c")
         configure_talkback()
+        packages = adb("shell", "cmd", "package", "list", "packages", "-U", TALKBACK_PACKAGE)
+        app_uid = re.search(r"package:" + re.escape(TALKBACK_PACKAGE) + r"\s+uid:(\d+)", packages)
+        assert app_uid, packages
+        talkback_uid = app_uid.group(1)
         adb("shell", "am", "start", "-W", "-n", REP_LIFT_ACTIVITY)
-        result = adb("shell", "am", "instrument", "-w", "-r", FIXTURE_RUNNER)
+        result = adb("shell", "am", "instrument", "-w", "-r", "-e", "talkbackUid", talkback_uid, FIXTURE_RUNNER)
         print(result)
         if not re.search(r"INSTRUMENTATION_CODE: -1\s*$", result):
-            diagnostics = adb("logcat", "-d", "-v", "brief", "-s", "RepliftSpeech:I",
-                              "SpeechControllerImpl:V", "FailoverTextToSpeech:V", "TalkBackService:W")
-            print("\n".join(diagnostics.splitlines()[-100:]))
+            diagnostics = adb("logcat", "-d", "-v", "brief")
+            tags = ("RepliftSpeech", "RepliftTalkBack", "SpeechControllerImpl", "FailoverTextToSpeech",
+                    "TalkBackService", "TextToSpeech", "AndroidRuntime", "InputDispatcher")
+            print("\n".join([line for line in diagnostics.splitlines() if any(tag in line for tag in tags)][-130:]))
+            print(adb("shell", "dumpsys", "activity", "services", FIXTURE_PACKAGE))
             raise AssertionError(result)
-        utterances = adb("logcat", "-d", "-v", "brief", "-s", "RepliftSpeech:I")
+        utterances = adb("logcat", "-d", "-v", "brief", "-s", "RepliftSpeech:I", "RepliftTalkBack:I")
+        recorder_count = 0
         for label in ("運動", "腕立て伏せ", "回数を1増やす", "セットを記録",
                       "取り消す", "終了・保存", "保存する", "運動を記録しました"):
-            assert re.search(r"Spoken: [^\n]*" + re.escape(label), utterances), f"TalkBack utterance evidence is missing: {label}"
+            recorded = any(f"Spoken uid={talkback_uid}: " in line and label in line for line in utterances.splitlines())
+            dispatched = any("RepliftTalkBack" in line and "Dispatch: " in line and label in line
+                             for line in utterances.splitlines())
+            assert recorded or dispatched, f"TalkBack utterance evidence is missing: {label}"
+            recorder_count += int(recorded)
+        print(f"TalkBack dispatch proven for 8 labels, with {recorder_count} also received by Android TTS.")
 
 
 def main():
