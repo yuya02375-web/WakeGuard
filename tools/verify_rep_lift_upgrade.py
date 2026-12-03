@@ -103,7 +103,7 @@ def verify_mobile_actions():
         tap_label("保存する", scroll=True)
         read_node("運動を記録しました", exact=False, scroll=True)
         tap_label("今日")
-        tap_label("内容を変える")
+        tap_settings_control("内容を変える")
         tap_label("胸", scroll=True)
         tap_label("ダンベル", scroll=True)
         tap_label("この条件で種目を選ぶ", scroll=True)

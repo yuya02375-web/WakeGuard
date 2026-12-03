@@ -345,13 +345,13 @@ function todayView() {
   const menu = plan?.items.map(item => {
     const exercise = T.catalog[item.id];
     return `<li><strong>${escape(exercise.name)}</strong><span>${usesSides(exercise) ? "片側 " : ""}${item.target}${unit(exercise)} × ${item.sets}${item.weight ? ` · ${number(item.weight)} kg` : ""}</span></li>`;
-  }).join("");
+  }) ?? [];
   return `<header class="today-heading"><h1>今日</h1><time datetime="${day}">${formatDate(Date.now())}</time></header>
     <div class="dashboard-grid">
       <article class="daily-summary">
         <h2>${escape(heading)}</h2>
         ${draft ? `<p class="first-set">${loggedSets(draft)}セット記録済み <strong>${escape(T.catalog[currentItem(draft).id].name)}</strong></p>`
-        : menu ? `<ul class="today-menu">${menu}</ul>`
+        : menu.length ? `<ul class="today-menu">${menu.slice(0, 3).join("")}</ul>`
         : next ? `<p class="first-set">次は${displayDay(next.day)} <strong>${next.kind === "run" ? "ラン" : "筋トレ"}</strong></p>`
         : scheduledRun ? `<p class="first-set">${describeCourseRun(slot.run)}</p>`
         : plan ? '<p class="first-set">今の条件に合う種目がありません。部位か器具を変更できます。</p>' : ""}
@@ -362,6 +362,7 @@ function todayView() {
           ${!scheduledRun ? button(selectedPlace() ? escape(selectedPlace().name) : "場所を変える", "today-place", { kind: "ghost", glyph: "pin" }) : ""}
           ${!scheduledRun ? linkButton("ラン", "run", "run") : ""}
         </div>` : ""}
+        ${menu.length > 3 ? `<details class="today-menu-more"><summary>残りの種目 ${menu.length - 3}種目</summary><ul class="today-menu">${menu.slice(3).join("")}</ul></details>` : ""}
       </article>
       ${weeklyCard()}
       ${coachCard()}
