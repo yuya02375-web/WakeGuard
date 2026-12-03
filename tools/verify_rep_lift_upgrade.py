@@ -151,11 +151,21 @@ def verify_mobile_actions():
 
 def verify_compact_week():
     read_node("次の週")
-    week_label = re.compile(r"^\d+月\d+日[（(][月火水木金土日][)）](?: |$)")
-    days = [node for node in visible_nodes() if node.get("class") == "android.widget.Button"
-            and week_label.match(node.get("content-desc") or node.get("text") or "") and has_screen_bounds(node)]
-    assert len(days) == 7, [(node.get("text"), node.get("content-desc")) for node in days]
-    assert len({node.get("bounds") for node in days}) == 7
+    width = int(re.findall(r"(\d+)x\d+", shell("wm", "size"))[-1])
+    day_label = re.compile(r"^\d+月\d+日[（(][月火水木金土日][)）]\s+(筋トレ|ラン|休み)(?:\s|$)")
+    for _ in range(5):
+        nodes = [node for node in visible_nodes() if has_screen_bounds(node)]
+        rows = {}
+        for node in nodes:
+            if not any(day_label.match(value) for value in (node.get("text", ""), node.get("content-desc", ""))):
+                continue
+            left, top, right, bottom = map(int, re.findall(r"-?\d+", node.get("bounds")))
+            if 0 <= left < right <= width and right - left >= 80:
+                rows.setdefault((top, bottom), set()).add((left, right))
+        if any(len(row) == 7 for row in rows.values()):
+            return
+        time.sleep(0.5)
+    raise AssertionError(f"Expected seven visible date controls: {[(node.get('class'), node.get('text'), node.get('content-desc'), node.get('bounds')) for node in nodes]}")
 
 
 def checkpoint():

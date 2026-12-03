@@ -113,7 +113,7 @@ def is_reminder_posted():
 
 def verify_reminders():
     invoke_surface("OPEN_TODAY")
-    read_node("今日のメニューを開始", scroll=True, package=TRAINING)
+    read_node("始める", scroll=True, package=TRAINING)
     tap_label("設定")
     tap_settings_control("予定がある日に知らせる")
     tap_settings_control("通知設定を保存")

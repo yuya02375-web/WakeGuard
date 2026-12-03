@@ -1553,11 +1553,16 @@ function workoutComparisonMarkup(comparison) {
       `${number(value, 3)}${item.unit === "km" || item.unit === "kg" ? " " : ""}${item.unit}`;
     const gain = item.delta > 0 ? item.fixedDistance ? `自己ベストを${number(item.delta)}秒短縮` :
       `自己ベスト＋${number(item.delta, 3)}${item.unit}` : item.delta === null ? "初記録" : item.delta === 0 ? "自己ベストと同じ" : "";
+    const difference = item.previous == null ? null : Math.round((item.value - item.previous) * 1000) / 1000;
+    const previousChange = difference == null ? "" : difference === 0 ? "前回と同じ" : item.fixedDistance ?
+      `前回より${number(Math.abs(difference))}秒${difference < 0 ? "短縮" : "長い"}` :
+      `前回比 ${difference > 0 ? "＋" : "−"}${number(Math.abs(difference), 3)}${item.unit}`;
     return `<article class="progress-row">
       <div class="progress-row-title"><strong>${escape(item.label)}</strong>${gain ? chip(gain, item.delta > 0 ? "trophy" : "") : ""}</div>
       <dl class="progress-numbers"><div><dt>前回</dt><dd>${label(item.previous)}</dd></div>
         <div><dt>自己ベスト</dt><dd>${label(item.best)}</dd></div>
         <div><dt>今回</dt><dd>${label(item.value)}</dd></div></dl>
+      ${previousChange ? `<p class="form-note">${previousChange}</p>` : ""}
       </article>`;
   }).join("")}</div>`;
 }

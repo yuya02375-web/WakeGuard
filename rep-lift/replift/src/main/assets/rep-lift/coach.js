@@ -824,16 +824,6 @@
     const pastLimit = offset(today, -7);
     const changes = [];
     let updated = program;
-    if (program.slots.some(slot => slot.runNeedsUpgrade && automaticRunSlot(slot) && slot.day >= today &&
-        ["today", "planned"].includes(slotStatus(program, slot, workouts, today, draft, runs)))) {
-      const newRun = initialRunPlan(program, runs, today);
-      updated = { ...program, slots: program.slots.map(slot => {
-        if (!slot.runNeedsUpgrade || !automaticRunSlot(slot) || slot.day < today ||
-            !["today", "planned"].includes(slotStatus(program, slot, workouts, today, draft, runs))) return slot;
-        const { runNeedsUpgrade, ...saved } = slot;
-        return { ...saved, run: newRun };
-      }) };
-    }
     const known = new Set((program.autoChanges ?? []).map(change => change.key));
     const add = change => {
       const entry = { ...change, at: today, reason: changeReason(change) };
@@ -854,18 +844,20 @@
         const moved = alterSlot(updated, missed.id, workouts, draft, today, day, runs);
         if (!moved) continue;
         updated = moved;
-        if (missed.runNeedsUpgrade) {
-          const run = initialRunPlan(program, runs, today);
-          updated = { ...updated, slots: updated.slots.map(slot => {
-            if (slot.id !== missed.id) return slot;
-            const { runNeedsUpgrade, ...saved } = slot;
-            return { ...saved, run };
-          }) };
-        }
         add({ kind: "move", slotId: missed.id, day, activity: missed.kind ?? "strength", before: missed.day, after: day,
           key: JSON.stringify(["move", missed.id]) });
         break;
       }
+    }
+    const upgrades = new Set(updated.slots.filter(slot => slot.runNeedsUpgrade && automaticRunSlot(slot) && slot.day >= today &&
+      ["today", "planned"].includes(slotStatus(updated, slot, workouts, today, draft, runs))).map(slot => slot.id));
+    if (upgrades.size) {
+      const run = initialRunPlan(updated, runs, today);
+      updated = { ...updated, slots: updated.slots.map(slot => {
+        if (!upgrades.has(slot.id)) return slot;
+        const { runNeedsUpgrade, ...saved } = slot;
+        return { ...saved, run };
+      }) };
     }
     const eligible = updated.slots.filter(slot => slot.kind !== "run" && !slot.locked && !slot.items && slot.rest == null &&
       slot.day >= today && slot.day <= endDay &&
