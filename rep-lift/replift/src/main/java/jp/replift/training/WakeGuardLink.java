@@ -13,6 +13,7 @@ import org.json.JSONObject;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Set;
@@ -30,6 +31,7 @@ final class WakeGuardLink {
     private static final String PENDING_TODAY = "pending_today";
     private static final String QUEUED_DAYS = "queued_training_days";
     private static final int RESTORE_BATCH = 512;
+    private static final int MAX_DETAIL_DAYS = 31;
     private static final int MAX_DATE_JSON_LENGTH = 2_000_000;
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
 
@@ -45,6 +47,50 @@ final class WakeGuardLink {
 
     void refresh() {
         WORKER.execute(this::publish);
+    }
+
+    void readStreakDays(int request, String start, String end, Consumer<JSONObject> onDetail) {
+        WORKER.execute(() -> {
+            JSONObject result = new JSONObject();
+            JSONArray days = null;
+            if (isEnabled() && "connected".equals(availability())) {
+                try {
+                    days = fetchStreakDays(start, end);
+                } catch (RuntimeException | JSONException ignored) {
+                    // A provider update or a changed streak can invalidate the requested page.
+                }
+            }
+            try {
+                result.put("request", request);
+                result.put("status", days == null ? "unavailable" : "ready");
+                if (days != null) result.put("days", days);
+            } catch (JSONException failure) {
+                throw new IllegalStateException(failure);
+            }
+            onDetail.accept(result);
+        });
+    }
+
+    private JSONArray fetchStreakDays(String start, String end) throws JSONException {
+        if (start == null || end == null || start.length() != 10 || end.length() != 10) return null;
+        LocalDate first = LocalDate.parse(start);
+        LocalDate last = LocalDate.parse(end);
+        long length = ChronoUnit.DAYS.between(first, last) + 1;
+        if (length < 1 || length > MAX_DETAIL_DAYS) return null;
+        Bundle range = new Bundle();
+        range.putString("start", start);
+        range.putString("end", end);
+        Bundle result = app.getContentResolver().call(ENDPOINT, "streakDays", null, range);
+        if (result == null) return null;
+        ArrayList<String> dates = result.getStringArrayList("days");
+        int[] sources = result.getIntArray("sources");
+        if (dates == null || dates.size() != length || sources == null || sources.length != length) return null;
+        JSONArray rows = new JSONArray();
+        for (int index = 0; index < sources.length; index++) {
+            if (!first.plusDays(index).toString().equals(dates.get(index)) || sources[index] < 1 || sources[index] > 3) return null;
+            rows.put(new JSONObject().put("day", dates.get(index)).put("sources", sources[index]));
+        }
+        return rows;
     }
 
     void change(boolean enabled, String datesJson) {
@@ -259,6 +305,7 @@ final class WakeGuardLink {
             state.put("form", progress == null ? "" : progress.getString("form", ""));
             state.put("remaining", progress == null ? 0 : progress.getLong("remaining"));
             state.put("stage", progress == null ? 0 : progress.getInt("stage"));
+            state.put("detailVersion", progress == null ? 0 : progress.getInt("detailVersion"));
             state.put("updatedAt", progress == null ? JSONObject.NULL : System.currentTimeMillis());
         } catch (JSONException e) {
             throw new IllegalStateException(e);

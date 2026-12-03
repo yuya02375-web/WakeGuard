@@ -82,7 +82,69 @@
     return { latest: latest.value, previous: prior?.value ?? null, best, next, timeline };
   }
 
-  const records = Object.freeze({ activityIndex, exerciseProgress, monthCalendar, monthDate, weeklyTrends });
+  function planWorkoutItems(items) {
+    if (!Array.isArray(items) || !items.length) return [];
+    const plan = [];
+    for (const item of items) {
+      const sets = item?.plannedSets ?? item?.sets;
+      if (typeof item?.id !== "string" || !Number.isSafeInteger(sets) || sets < 1) return [];
+      plan.push({ id: item.id, sets });
+    }
+    return plan;
+  }
+
+  function plannedWorkoutState(entry, fallbackItems) {
+    if (!entry || !Array.isArray(entry.items)) return "unknown";
+    const planned = planWorkoutItems(entry.plannedWork);
+    const actual = new Map();
+    for (const item of entry.items) {
+      const count = item.sets.filter(training.workingSet).length;
+      actual.set(item.id, (actual.get(item.id) ?? 0) + count);
+    }
+    if (!actual.size || ![...actual.values()].some(Boolean)) return "partial";
+
+    if (!planned.length) {
+      const historical = planWorkoutItems(entry.items.map(item => ({ id: item.id, sets: item.planned?.sets })));
+      const expected = entry.plannedSetCount;
+      if (Number.isSafeInteger(expected) && expected > 0) {
+        if ([...actual.values()].reduce((sum, count) => sum + count, 0) < expected) return "partial";
+        if (historical.length === entry.items.length && historical.reduce((sum, item) => sum + item.sets, 0) === expected) {
+          planned.push(...historical);
+        }
+      }
+      if (!planned.length) planned.push(...planWorkoutItems(fallbackItems));
+      if (!planned.length) return "unknown";
+    }
+    const required = new Map();
+    for (const { id, sets } of planned) required.set(id, (required.get(id) ?? 0) + sets);
+    return [...required].every(([id, count]) => (actual.get(id) ?? 0) >= count) ? "complete" : "partial";
+  }
+
+  function intervalMatches(left, right) {
+    return Boolean(left?.rounds === right?.rounds && Array.isArray(left?.steps) && Array.isArray(right?.steps) &&
+      left.steps.length === right.steps.length && left.steps.every((step, index) =>
+        step.type === right.steps[index].type && step.seconds === right.steps[index].seconds));
+  }
+
+  function plannedRunState(entry, fallback) {
+    if (!entry || !(entry.duration > 0)) return "unknown";
+    const prescription = entry.prescribedRun ?? fallback ?? entry;
+    const { goalSeconds, goalMeters, intervalPlan } = prescription;
+    const meters = Math.round(entry.distance * 1000);
+    if ((goalSeconds && entry.duration < goalSeconds) || (goalMeters && (!Number.isFinite(meters) || meters < goalMeters))) return "partial";
+    if (intervalPlan) {
+      if (!Array.isArray(intervalPlan.steps) || !Number.isSafeInteger(intervalPlan.rounds) || intervalPlan.rounds < 1) return "unknown";
+      const duration = intervalPlan.steps.reduce((total, step) => total + step.seconds, 0) * intervalPlan.rounds;
+      if (!(entry.duration >= duration)) return "partial";
+      if (entry.confirmedIntervals === true) return "complete";
+      const startedPlan = intervalMatches(entry.intervalPlan, intervalPlan);
+      return startedPlan && entry.completedIntervals === intervalPlan.steps.length * intervalPlan.rounds ? "complete" : "partial";
+    }
+    return "complete";
+  }
+
+  const records = Object.freeze({ activityIndex, exerciseProgress, monthCalendar, monthDate, weeklyTrends,
+    planWorkoutItems, plannedWorkoutState, plannedRunState });
   if (typeof module !== "undefined" && module.exports) module.exports = records;
   else global.RepLiftRecords = records;
 })(globalThis);

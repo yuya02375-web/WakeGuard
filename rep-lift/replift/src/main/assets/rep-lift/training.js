@@ -807,8 +807,26 @@
     return exercises;
   }
 
+  const runBestDistances = Object.freeze([1, 3, 5, 10]);
+
+  function runDistanceTimes(run) {
+    if (run?.source !== "gps" || run.edited || !Array.isArray(run.lapSeconds) ||
+        !Number.isFinite(run.distance) || !Number.isFinite(run.duration)) return {};
+    const result = {};
+    let elapsed = 0;
+    for (const [index, seconds] of run.lapSeconds.slice(0, runBestDistances.at(-1)).entries()) {
+      const distance = index + 1;
+      if (distance > run.distance || !Number.isSafeInteger(seconds) || seconds < 1) break;
+      elapsed += seconds;
+      // Native lap durations round each split to seconds and the overall active time rounds down.
+      if (elapsed > run.duration + Math.ceil(distance / 2)) break;
+      if (runBestDistances.includes(distance)) result[distance] = elapsed;
+    }
+    return result;
+  }
+
   function runningBests(runs) {
-    const result = { distance: 0, duration: 0, pace: 0 };
+    const result = { distance: 0, duration: 0, pace: 0, times: {} };
     for (const run of runs) {
       const distance = round(positiveNumber(run.distance), 3);
       const duration = positiveNumber(run.duration);
@@ -817,6 +835,9 @@
       if (distance >= 1 && duration > 0) {
         const pace = Math.round(duration / distance);
         if (pace > 0 && (!result.pace || pace < result.pace)) result.pace = pace;
+      }
+      for (const [fixedDistance, seconds] of Object.entries(runDistanceTimes(run))) {
+        if (!result.times[fixedDistance] || seconds < result.times[fixedDistance]) result.times[fixedDistance] = seconds;
       }
     }
     return result;
@@ -870,17 +891,25 @@
   }
 
   function compareRun(run, priorRuns = []) {
-    const previous = runningBests(priorRuns);
+    const history = latestFirst(priorRuns.filter(entry => entry !== run && (!run.id || entry.id !== run.id)));
+    const previous = runningBests(history);
     const value = runningBests([run]);
+    const latest = history[0];
+    const latestTimes = {};
+    for (const recent of history) {
+      for (const [distance, seconds] of Object.entries(runDistanceTimes(recent))) latestTimes[distance] ??= seconds;
+      if (runBestDistances.every(distance => latestTimes[distance] || !value.times[distance])) break;
+    }
     return [
-      ...difference("最長距離", previous.distance, value.distance, "km"),
-      ...difference("最長時間", previous.duration, value.duration, "秒"),
-      ...difference("最速ペース", previous.pace, value.pace, "秒/km", true),
+      ...difference("移動距離", previous.distance, value.distance, "km").map(item => ({ ...item, latest: latest?.distance || null })),
+      ...difference("運動時間", previous.duration, value.duration, "秒").map(item => ({ ...item, latest: latest?.duration || null })),
+      ...runBestDistances.flatMap(distance => difference(`${distance} km`, previous.times[distance], value.times[distance], "秒", true)
+        .map(item => ({ ...item, latest: latestTimes[distance] ?? null, fixedDistance: distance }))),
     ];
   }
 
   const training = Object.freeze({
-    activityDay, alternatives, available, bests, catalog, compareRun, compareWorkout, defaults,
+    activityDay, alternatives, available, bests, catalog, compareRun, compareWorkout, defaults, runDistanceTimes, runBestDistances,
     estimatedSeconds, exerciseTarget, labels, localDate, performance, plan, profile, shortenToFit, week, weeklyTarget,
     regionNames, deviceNames, readCustomExercises, setCustomExercises, setValue, workingSet, movementDiagram,
   });
