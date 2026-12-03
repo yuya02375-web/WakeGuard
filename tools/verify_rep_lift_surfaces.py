@@ -81,7 +81,7 @@ def verify_home():
     assert summary["day"] == phone_time().date().isoformat() and summary["day"] in summary["days"]
     assert summary["primary"] == "筋トレ" and summary["reminders"]["enabled"] is False, summary
     invoke_surface("OPEN_TODAY")
-    read_node("今日のメニューを開始", scroll=True, package=TRAINING)
+    read_node("始める", scroll=True, package=TRAINING)
     save_run(13)
     invoke_surface("OPEN_LAST_RUN")
     read_node("記録を修正", scroll=True, package=TRAINING)
