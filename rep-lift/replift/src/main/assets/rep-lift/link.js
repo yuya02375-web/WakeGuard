@@ -22,6 +22,12 @@
   let message = "";
   let lastSync = null;
   const expanded = { today: false, settings: false };
+  const details = { today: null, settings: null };
+  const detailLimit = 31;
+  const dayMs = 86_400_000;
+  const metricLabels = { current: "共有の現在", best: "共有の最長" };
+  const sourceLabels = ["", "起床成功", "REP LIFTから共有された運動", "両方"];
+  let detailSequence = 0;
 
   const asCount = (value, fallback = 0) => Number.isSafeInteger(value) && value >= 0 ? value : fallback;
   const escapeText = (value) => String(value).replace(/[&<>"']/g, (char) =>
@@ -63,9 +69,96 @@
     </div>`;
   }
 
+  function sharedRange(metric) {
+    const first = isoDate(snapshot[metric + "Start"]);
+    const last = isoDate(snapshot[metric + "End"]);
+    return first && last && first <= last ? { first, last } : null;
+  }
+
+  function shiftDate(day, amount) {
+    return new Date(Date.parse(day) + amount * dayMs).toISOString().slice(0, 10);
+  }
+
+  function sharedMetric(metric, days, placement) {
+    const marker = `data-wakeguard-${metric}`;
+    const range = dateRange(days, snapshot[metric + "Start"], snapshot[metric + "End"]);
+    if (!days) return `<div class="link-metric"><span class="link-metric-label">${metricLabels[metric]}</span>
+      <span class="link-count"><strong ${marker}>0</strong>日</span><small class="link-range">${range}</small></div>`;
+    return `<button type="button" class="link-metric link-metric-button" data-wakeguard-action="streak-${metric}"
+      aria-expanded="${details[placement]?.metric === metric}" aria-controls="wakeguard-streak-days-${placement}">
+      <span class="link-metric-label">${metricLabels[metric]}</span>
+      <span class="link-count"><strong ${marker}>${days}</strong>日</span><small class="link-range">${range}</small>
+      <span class="link-metric-cta">日別内訳</span></button>`;
+  }
+
+  function detailMarkup(placement) {
+    const detail = details[placement];
+    const id = `wakeguard-streak-days-${placement}`;
+    if (!detail) return `<section id="${id}" hidden></section>`;
+    const ready = detail.status === "ready";
+    const message = {
+      loading: "日別の記録を取得しています。",
+      refreshing: "共有ストリークを更新しています。",
+      unavailable: "日別の記録を取得できませんでした。",
+      legacy: "日別内訳を見るには WakeGuard を 2.17.55 以降に更新してください。",
+      missing: "この期間の日付を確認できませんでした。",
+    }[detail.status];
+    const older = ready && detail.first > detail.range.first;
+    const newer = ready && detail.last < detail.range.last;
+    return `<section class="link-detail" id="${id}" aria-labelledby="${id}-title">
+      <div class="link-detail-head"><h4 id="${id}-title" tabindex="-1">${metricLabels[detail.metric]}の日別内訳</h4>
+        ${action("streak-close", "閉じる", "ghost")}</div>
+      ${message ? `<p class="link-note" role="status">${message}</p>` : ""}
+      ${detail.status === "unavailable" ? action("streak-retry", "もう一度取得", "ghost") : ""}
+      ${ready ? `<p class="link-detail-range">${dateRange(1, detail.first, detail.last)}</p>
+        ${older || newer ? `<div class="link-detail-pages">${newer ? action("streak-newer", "新しい日", "ghost") : ""}
+          ${older ? action("streak-older", "古い日", "ghost") : ""}</div>` : ""}
+        <ol class="link-detail-list">${detail.days.slice().reverse().map((row) => `<li>
+          ${dateRange(1, row.day, row.day)}<span>${sourceLabels[row.sources]}</span></li>`).join("")}</ol>` : ""}
+    </section>`;
+  }
+
+  function finishDetail(value) {
+    const detail = Object.values(details).find(item => item?.request === value?.request);
+    if (!detail || detail.status !== "loading") return;
+    clearTimeout(detail.timer);
+    const count = (Date.parse(detail.last) - Date.parse(detail.first)) / dayMs + 1;
+    const ready = value.status === "ready" && Array.isArray(value.days) && value.days.length === count &&
+      value.days.every((row, index) =>
+        row?.day === shiftDate(detail.first, index) && Number.isInteger(row.sources) && Boolean(sourceLabels[row.sources]));
+    detail.status = ready ? "ready" : "unavailable";
+    if (ready) detail.days = value.days;
+    paint();
+  }
+
+  function setDetail(placement, metric, through) {
+    clearTimeout(details[placement]?.timer);
+    if (!metric) {
+      details[placement] = null;
+      return;
+    }
+    const range = sharedRange(metric);
+    const bridge = globalThis.RepLiftNative;
+    const supported = snapshot.detailVersion >= 1 && typeof bridge?.readWakeGuardStreakDays === "function";
+    const detail = { metric, range, status: supported ? "missing" : "legacy" };
+    details[placement] = detail;
+    if (!supported || !range) return;
+    detail.last = through && through >= range.first && through <= range.last ? through : range.last;
+    const first = shiftDate(detail.last, 1 - detailLimit);
+    detail.first = first < range.first ? range.first : first;
+    detail.request = ++detailSequence;
+    detail.status = "loading";
+    const failure = () => finishDetail({ request: detail.request, status: "unavailable" });
+    detail.timer = setTimeout(failure, 6000);
+    try {
+      bridge.readWakeGuardStreakDays(detail.request, detail.first, detail.last);
+    } catch {
+      failure();
+    }
+  }
+
   function exerciseStreak() {
     const now = new Date();
-    const dayMs = 86_400_000;
     const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / dayMs;
     const uniqueDays = new Set();
     for (const raw of globalThis.repLiftActivityDays?.() ?? []) {
@@ -100,6 +193,7 @@
   }
 
   function linkedContent(settings) {
+    const placement = settings ? "settings" : "today";
     const form = forms[asCount(snapshot.stage)] ?? forms[0];
     const level = Math.max(1, asCount(snapshot.level, 1));
     const streak = asCount(snapshot.current);
@@ -116,10 +210,11 @@
         <details class="link-shared" data-link-accordion ${expanded[settings ? "settings" : "today"] ? "open" : ""}>
           <summary>WakeGuardとの共有ストリーク</summary>
           <div class="link-shared-content">
-          <dl class="link-metrics">
-            ${streakMetric("共有の現在", streak, snapshot.currentStart, snapshot.currentEnd, "data-wakeguard-current")}
-            ${streakMetric("共有の最長", best, snapshot.bestStart, snapshot.bestEnd, "data-wakeguard-best")}
-          </dl>
+          <div class="link-metrics">
+            ${sharedMetric("current", streak, placement)}
+            ${sharedMetric("best", best, placement)}
+          </div>
+          ${detailMarkup(placement)}
           <p class="link-note">WakeGuardの起床成功日と、連携で共有された運動日を集計します。同じ日は1日と数えます。</p>
           </div>
         </details>
@@ -156,7 +251,10 @@
       template.innerHTML = card(item.dataset.repliftWakeguard);
       const next = template.content.firstElementChild;
       item.replaceWith(next);
-      if (focusedAction && !pending) next.querySelector(`[data-wakeguard-action="${focusedAction}"]`)?.focus({ preventScroll: true });
+      if (focusedAction && !pending) {
+        const action = next.querySelector(`[data-wakeguard-action="${focusedAction}"]`);
+        (action ?? next.querySelector(".link-detail h4"))?.focus({ preventScroll: true });
+      }
       if (focusedSummary) next.querySelector("summary")?.focus({ preventScroll: true });
     }
   }
@@ -167,7 +265,20 @@
     pending = "";
     message = "";
     snapshot = value;
-    if (snapshot.enabled && snapshot.status === "connected") lastSync = new Date();
+    const linked = snapshot.enabled && snapshot.status === "connected";
+    if (linked) lastSync = new Date();
+    for (const [placement, detail] of Object.entries(details)) {
+      if (!detail) continue;
+      if (!linked || !snapshot[detail.metric]) {
+        setDetail(placement, null);
+      } else {
+        const range = sharedRange(detail.metric);
+        const samePeriod = range?.first === detail.range?.first && range?.last === detail.range?.last;
+        if (!samePeriod || detail.status !== "loading") {
+          setDetail(placement, detail.metric, samePeriod ? detail.last : null);
+        }
+      }
+    }
     paint();
   }
 
@@ -190,6 +301,41 @@
     const bridge = globalThis.RepLiftNative;
     if (!target || !bridge || pending) return;
     const name = target.dataset.wakeguardAction;
+    const card = target.closest("[data-replift-wakeguard]");
+    const placement = card?.dataset.repliftWakeguard;
+    if (placement && name.startsWith("streak-")) {
+      const detail = details[placement];
+      expanded[placement] = true;
+      if (name === "streak-current" || name === "streak-best") {
+        const metric = name.slice("streak-".length);
+        setDetail(placement, detail?.metric === metric ? null : metric);
+      } else if (name === "streak-close" && detail) {
+        setDetail(placement, null);
+        paint();
+        document.querySelector(`[data-replift-wakeguard="${placement}"] [data-wakeguard-action="streak-${detail.metric}"]`)?.focus({ preventScroll: true });
+        return;
+      } else if (name === "streak-older" && detail?.first > detail?.range?.first) {
+        setDetail(placement, detail.metric, shiftDate(detail.first, -1));
+      } else if (name === "streak-newer" && detail?.last < detail?.range?.last) {
+        const last = shiftDate(detail.last, detailLimit);
+        setDetail(placement, detail.metric, last > detail.range.last ? detail.range.last : last);
+      } else if (name === "streak-retry" && detail) {
+        detail.status = "refreshing";
+        const failure = () => {
+          if (details[placement] !== detail || detail.status !== "refreshing") return;
+          detail.status = "unavailable";
+          paint();
+        };
+        detail.timer = setTimeout(failure, 6000);
+        try {
+          bridge.refreshWakeGuard();
+        } catch {
+          failure();
+        }
+      }
+      paint();
+      return;
+    }
     if (!["connect", "disconnect", "refresh"].includes(name)) return;
     message = "";
     pending = name;
@@ -198,7 +344,11 @@
       pendingTimer = setTimeout(reportUnreachable, 6000);
       if (name === "refresh") bridge.refreshWakeGuard();
       else {
-        if (name === "disconnect") expanded.today = expanded.settings = false;
+        if (name === "disconnect") {
+          expanded.today = expanded.settings = false;
+          setDetail("today", null);
+          setDetail("settings", null);
+        }
         const days = name === "connect" ? globalThis.repLiftActivityDays?.() ?? [] : [];
         bridge.setWakeGuardLinked(name === "connect", JSON.stringify(days));
       }
@@ -210,4 +360,5 @@
 
   globalThis.RepLiftLink = Object.freeze({ card });
   globalThis.__repliftWakeGuardState = applyState;
+  globalThis.__repliftWakeGuardStreakDays = finishDetail;
 }());

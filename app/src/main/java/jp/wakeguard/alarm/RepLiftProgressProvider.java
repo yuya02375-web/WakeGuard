@@ -11,8 +11,11 @@ import android.os.Bundle;
 import android.os.Process;
 
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Set;
 
 /** Shares only calendar-day completion and a summary with the signed REP LIFT app. */
@@ -20,6 +23,7 @@ public final class RepLiftProgressProvider extends ContentProvider {
     private static final String CLIENT_PACKAGE = "jp.replift.training";
     private static final String LINK_PERMISSION = "jp.wakeguard.alarm.permission.REP_LIFT_LINK";
     private static final int MAX_RESTORE_DAYS = 10_000;
+    private static final int MAX_DETAIL_DAYS = 31;
 
     @Override public boolean onCreate() {
         return true;
@@ -51,6 +55,9 @@ public final class RepLiftProgressProvider extends ContentProvider {
                 break;
             case "unlink":
                 break;
+            case "streakDays":
+                if (!SharedStreak.isLinked(context)) throw new IllegalStateException("REP LIFT is not linked");
+                return streakDays(context, today, extras);
             default:
                 throw new IllegalArgumentException("Unknown REP LIFT method");
         }
@@ -69,7 +76,38 @@ public final class RepLiftProgressProvider extends ContentProvider {
         result.putString("form", StreakGrowth.growthDescriptor(context, level));
         result.putLong("remaining", StreakGrowth.remainingToNext(level));
         result.putInt("stage", StreakGrowth.artStage(level));
+        result.putInt("detailVersion", 1);
         return result;
+    }
+
+    private static Bundle streakDays(Context context, LocalDate today, Bundle extras) {
+        LocalDate start = SharedStreak.parseDay(extras == null ? null : extras.getString("start"));
+        LocalDate end = SharedStreak.parseDay(extras == null ? null : extras.getString("end"));
+        if (start == null || end == null || end.isBefore(start) || end.isAfter(today)
+                || ChronoUnit.DAYS.between(start, end) >= MAX_DETAIL_DAYS) {
+            throw new IllegalArgumentException("A range of at most 31 linked calendar days is required");
+        }
+        NavigableMap<LocalDate, Integer> days = SharedStreak.daySources(context, today);
+        SharedStreak.Summary summary = SharedStreak.summarize(days, today);
+        if (!within(start, end, summary.currentStart, summary.currentEnd)
+                && !within(start, end, summary.bestStart, summary.bestEnd)) {
+            throw new IllegalArgumentException("The shared streak period changed");
+        }
+        Map<LocalDate, Integer> page = days.subMap(start, true, end, true);
+        ArrayList<String> dates = new ArrayList<>(page.size());
+        int[] sources = new int[page.size()];
+        for (Map.Entry<LocalDate, Integer> entry : page.entrySet()) {
+            sources[dates.size()] = entry.getValue();
+            dates.add(entry.getKey().toString());
+        }
+        Bundle result = new Bundle();
+        result.putStringArrayList("days", dates);
+        result.putIntArray("sources", sources);
+        return result;
+    }
+
+    private static boolean within(LocalDate start, LocalDate end, LocalDate first, LocalDate last) {
+        return first != null && last != null && !start.isBefore(first) && !end.isAfter(last);
     }
 
     private static String isoDate(LocalDate date) {

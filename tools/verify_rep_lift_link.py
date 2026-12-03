@@ -12,6 +12,10 @@ from PIL import Image, ImageChops
 
 TRAINING = "jp.replift.training"
 WAKE = "jp.wakeguard.alarm"
+REP_LIFT_APK = "android-release/REP-LIFT-3.1.0.apk"
+WAKEGUARD_APK = "android-release/WakeGuard-2.17.55-link.apk"
+LEGACY_WAKEGUARD_APK = "test-apks/WakeGuard-2.17.54-link.apk"
+SCATTERED_WAKE_DAYS = [*range(1, 9), *range(44, 65), *range(70, 112, 2)]
 
 
 def adb(*args):
@@ -115,7 +119,7 @@ def tap_label(label, *, scroll=False):
     tap(read_node(label, scroll=scroll))
 
 
-def tap_settings_control(label):
+def tap_settings_control(label, *, exact=True):
     """Only tap settings content inside the actual WebView scrollport."""
     width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
     nodes = []
@@ -129,7 +133,7 @@ def tap_settings_control(label):
                     label_matches(node, "メイン", True) and has_screen_bounds(node)), None)
         safe_bottom = min(height * 4 // 5, int(re.findall(r"-?\d+", nav.get("bounds"))[1]) - 6) if nav is not None else height * 4 // 5
         matches = [node for node in nodes if node.get("package") == TRAINING and
-                   label_matches(node, label, True) and has_screen_bounds(node)]
+                   label_matches(node, label, exact) and has_screen_bounds(node)]
         direction = -1
         if matches:
             x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", matches[0].get("bounds")))
@@ -145,7 +149,7 @@ def tap_settings_control(label):
         shell("input", "swipe", str(width // 2), str(height // 2), str(width // 2),
               str(height // 2 + direction * height // 8), "440")
         time.sleep(0.25)
-    matching_bounds = [node.get("bounds") for node in nodes if label_matches(node, label, True)]
+    matching_bounds = [node.get("bounds") for node in nodes if label_matches(node, label, exact)]
     labels = [node.get("text") for node in nodes if has_screen_bounds(node) and node.get("text")]
     raise AssertionError(f"No tappable settings control found for {label!r}; bounds={matching_bounds}, visible={labels}")
 
@@ -160,8 +164,7 @@ def scroll_to_settings_bottom():
 
 
 def save_run(minutes):
-    if "versionName=3.0.0" in shell("dumpsys", "package", TRAINING):
-        tap_label("運動")
+    tap_label("運動")
     tap_label("ラン")
     read_node("手入力で記録")
     tap_label("手入力で記録")
@@ -178,12 +181,11 @@ def save_run(minutes):
     read_node(f"{minutes}:00", exact=False)
 
 
-def seed_wake_history():
-    # Synthetic wakeups on the private CI emulator. No REP LIFT workouts exist yet.
+def seed_wake_history(offsets):
+    # Synthetic wakeups on the private CI emulator.
     root_test_emulator()
     assert "uid=0" in shell("id")
     today = date.fromisoformat(shell("date", "+%Y-%m-%d"))
-    offsets = [*range(1, 9), *range(44, 65), *range(70, 112, 2)]
     prefs = ElementTree.Element("map")
     dates = ElementTree.SubElement(prefs, "set", name="success_days")
     for offset in offsets:
@@ -214,29 +216,87 @@ def write_test_preferences(package, name, prefs):
         file.unlink(missing_ok=True)
 
 
+def launch_link_settings():
+    launch(TRAINING)
+    tap_label("設定")
+    read_node("トレーニングの条件")
+
+
+def date_in_japanese(day):
+    return f"{day.month}月{day.day}日"
+
+
+def read_shared_count(label, count):
+    node = read_node(label, exact=False, scroll=True)
+    text = " ".join(node.get(key) or "" for key in ("text", "content-desc"))
+    if not re.search(rf"(?<!\d){count}\s*日", text):
+        read_node((str(count), f"{count}日", f"{count} 日"), scroll=True)
+
+
+def verify_wakeguard_update():
+    today = seed_wake_history(range(1, 51))
+    launch_link_settings()
+    tap_settings_control("WakeGuard と連携")
+    read_node("連携中", scroll=True)
+    read_node("保存した筋トレ・ランはまだありません。", exact=False)
+    tap_settings_control("WakeGuardとの共有ストリーク")
+    read_shared_count("共有の現在", 50)
+    tap_settings_control("共有の現在", exact=False)
+    read_node("日別内訳を見るには WakeGuard を 2.17.55 以降に更新してください。", exact=False, scroll=True)
+    print("Verified new REP LIFT handles legacy WakeGuard with 50 shared wake days", flush=True)
+
+    adb("install", "-r", WAKEGUARD_APK)
+    launch_link_settings()
+    read_node("連携中", scroll=True)
+    read_node("保存した筋トレ・ランはまだありません。", exact=False)
+    tap_settings_control("WakeGuardとの共有ストリーク")
+    read_shared_count("共有の現在", 50)
+    tap_settings_control("共有の現在", exact=False)
+    read_node("共有の現在の日別内訳", scroll=True)
+    read_node("起床成功", exact=True, scroll=True)
+    read_node(date_in_japanese(today - timedelta(days=31)), exact=False, scroll=True)
+    tap_settings_control("古い日")
+    read_node(date_in_japanese(today - timedelta(days=50)), exact=False, scroll=True)
+    read_node("新しい日", scroll=True)
+    with Path("rep-lift-streak-breakdown.png").open("wb") as screenshot:
+        subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True, timeout=15)
+    print("Verified update preserves consent and paginates the actual provider's 50 wake days", flush=True)
+
+    prior_year_end = date(today.year - 1, 1, 2)
+    boundary_offsets = [(today - prior_year_end).days + offset for offset in range(52)]
+    seed_wake_history([*range(1, 51), *boundary_offsets])
+    launch_link_settings()
+    read_node("連携中", scroll=True)
+    tap_settings_control("WakeGuardとの共有ストリーク")
+    read_shared_count("共有の最長", 52)
+    tap_settings_control("共有の最長", exact=False)
+    read_node("共有の最長の日別内訳", scroll=True)
+    read_node(f"{prior_year_end.year - 1}年12月31日", exact=False, scroll=True)
+    read_node(f"{prior_year_end.year}年1月1日", exact=False, scroll=True)
+    print("Verified the longest period's day sources survive New Year", flush=True)
+
+
 def main():
     shell("wm", "density", "320")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
     for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
         shell("settings", "put", "global", key, "1")
-    adb("install", "-r", "android-release/REP-LIFT-3.0.0.apk")
+    adb("install", "-r", REP_LIFT_APK)
     launch(TRAINING)
     tap_label("運動")
     tap_label("ラン")
     read_node("手入力で記録")
 
-    adb("install", "-r", "android-release/WakeGuard-2.17.54-link.apk")
+    adb("install", "-r", LEGACY_WAKEGUARD_APK)
     # Installing WakeGuard after REP LIFT covers connecting a previously standalone installation.
     for permission in ("POST_NOTIFICATIONS", "ACTIVITY_RECOGNITION"):
         shell("pm", "grant", WAKE, f"android.permission.{permission}")
     assert f"package:{WAKE}" in shell("pm", "list", "packages", WAKE)
     assert f"package:{TRAINING}" in shell("pm", "list", "packages", TRAINING)
-    seed_wake_history()
+    verify_wakeguard_update()
 
-    launch(TRAINING)
-    tap_label("設定")
-    read_node("トレーニングの条件")
-    tap_settings_control("WakeGuard と連携")
+    seed_wake_history(SCATTERED_WAKE_DAYS)
+    launch_link_settings()
     read_node("連携中", scroll=True)
     read_node("REP LIFTの運動ストリーク", exact=False)
     read_node("保存した筋トレ・ランはまだありません。", exact=False)
@@ -251,10 +311,8 @@ def main():
         subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True, timeout=15)
     print("Verified exercise 0 with a closed shared summary and a Lv. 51 dragon", flush=True)
     tap_settings_control("WakeGuardとの共有ストリーク")
-    read_node("共有の現在", exact=False, scroll=True)
-    read_node(("8", "8日", "8 日"))
-    read_node("共有の最長", exact=False)
-    read_node(("21", "21日", "21 日"))
+    read_shared_count("共有の現在", 8)
+    read_shared_count("共有の最長", 21)
 
     # The shared summary must also be visible in WakeGuard before the first workout.
     launch(WAKE)
@@ -266,12 +324,25 @@ def main():
     save_run(10)
     save_run(11)
     saved_day = date.fromisoformat(shell("date", "+%Y-%m-%d"))
-    day_ja = f"{saved_day.month}月{saved_day.day}日"
+    day_ja = date_in_japanese(saved_day)
     day_en = f"{saved_day.strftime('%b')} {saved_day.day}"
     tap_label("設定")
     read_node("この端末で運動した日", exact=False, scroll=True)
     read_node(("1", "1日", "1 日"))
     read_node("Lv. 52", exact=False, scroll=True)
+    tap_settings_control("WakeGuardとの共有ストリーク")
+    tap_settings_control("共有の現在", exact=False)
+    read_node("REP LIFTから共有された運動", exact=True, scroll=True)
+
+    # The already shared workout and a wake on the same date must keep the count at 9.
+    seed_wake_history([0, *SCATTERED_WAKE_DAYS])
+    launch_link_settings()
+    read_node("連携中", scroll=True)
+    tap_settings_control("WakeGuardとの共有ストリーク")
+    read_shared_count("共有の現在", 9)
+    tap_settings_control("共有の現在", exact=False)
+    read_node("両方", exact=True, scroll=True)
+    print("Verified wake + exercise on the same date counts once and displays both sources", flush=True)
 
     launch(WAKE)
     read_node(("現在の連続 9日", "Current 9 days"), exact=False, scroll=True)

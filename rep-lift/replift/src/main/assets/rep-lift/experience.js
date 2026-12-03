@@ -3,7 +3,7 @@
 const appearanceLabels = { system: "端末の設定に合わせる", light: "明るい", dark: "暗い" };
 const courseModes = { strength: "筋トレ中心", run: "ラン中心", hybrid: "筋トレとラン" };
 const dayTypes = { strength: "筋トレ", run: "ラン", rest: "休み" };
-const goalTypes = { "": "目的から提案", reps: "回数", weight: "重量", distance: "ランの距離", frequency: "週の運動日数" };
+const goalTypes = { "": "目的から提案", reps: "回数", seconds: "キープ時間", weight: "重量", distance: "ランの距離", frequency: "週の運動日数" };
 const clockPattern = /^([01]\d|2[0-3]):[0-5]\d$/;
 let selectedPlanDay = null;
 let libraryFilter = { region: "", device: "", level: "", favorite: false, available: false };
@@ -146,9 +146,10 @@ function planDayDetails(program, { day, slot, kind, locked, status, changes = []
   const plan = slot && !isRun ? C.programSession(program, slot, {}, data.workouts, new Date(`${day}T12:00:00`)) : null;
   const editable = day >= today && !["recorded", "draft"].includes(status);
   const isToday = day === today;
-  const record = slot ? (isRun ? data.runs.find(entry => entry.courseSlotId === slot.id) : C.slotRecord(program, slot, data.workouts)) : null;
+  const record = slot ? C.slotRecord(program, slot, data.workouts, data.runs) : null;
+  const stateLabel = record ? plannedRecordLabel(plannedRecordState(slot, record)) : programStates[status] ?? (isToday ? "今日" : "");
   return `<section class="plan-day">
-    <header class="section-head"><div><h2>${displayDay(day)} · ${title}</h2><p>${locked ? "日付を固定" : programStates[status] ?? (isToday ? "今日" : "")}</p></div>
+    <header class="section-head"><div><h2>${displayDay(day)} · ${title}</h2><p>${[locked ? "日付を固定" : "", stateLabel].filter(Boolean).join(" · ")}</p></div>
       ${editable ? button("編集する", "edit-plan-day", { extra: `data-day="${day}"`, glyph: "edit" }) : ""}</header>
     ${plan?.items.length ? `<p class="form-note">セット間の休憩 ${compactSeconds(plan.rest)}</p><div class="exercise-list">${workoutList(plan.items)}</div>` : ""}
     ${isRun ? `<p class="form-note">${describeCourseRun(slot?.run)}</p>` : ""}
@@ -424,21 +425,46 @@ async function saveCustomExercise(form) {
   notify("種目を登録しました。");
 }
 
+function goalEditorFields(goal, input = {}) {
+  const kind = input["target-kind"] ?? goal?.kind ?? "";
+  const exercises = Object.fromEntries(exercisesForGoal(kind).map(ex => [ex.id, escape(ex.name)]));
+  const exercise = input["target-exercise"] ?? goal?.exerciseId ?? "pushup";
+  const value = goal?.kind === "distance" ? goal.value / 1000 : goal?.value;
+  return `<div class="form-grid" data-goal-fields>
+    ${select("target-kind", "目標の種類", goalTypes, kind)}
+    <div data-goal-field="exercise" ${usesGoalExercise(kind) ? "" : "hidden"}>${select("target-exercise", "目標の種目", exercises, exercise)}</div>
+    <div data-goal-field="value" ${kind ? "" : "hidden"}><label class="field"><span data-goal-value-label>${goalValueLabel(kind)}</span><input name="target-value" type="number" min="0.1" step="any" value="${escape(input["target-value"] ?? value ?? "")}"></label></div>
+    <div data-goal-field="weight" ${kind === "reps" && T.catalog[exercise]?.load ? "" : "hidden"}><label class="field"><span>回数を比べる重量 kg（任意）</span><input name="target-weight" type="number" min="0" max="500" step="0.1" value="${escape(input["target-weight"] ?? goal?.weight ?? "")}"></label></div>
+  </div><p class="field-error" data-field-error="goal" role="alert" hidden></p>`;
+}
+
+const usesGoalExercise = kind => ["reps", "seconds", "weight"].includes(kind);
+const goalValueLabel = kind => ({ reps: "目標回数", seconds: "目標時間（秒）", weight: "目標重量（kg）",
+  distance: "目標距離（km）", frequency: "週に運動する日数" })[kind] ?? "目標値";
+const exercisesForGoal = kind => Object.values(T.catalog).filter(exercise =>
+  kind === "seconds" ? exercise.unit === "sec" : kind === "reps" ? exercise.unit === "reps" : kind !== "weight" || exercise.load);
+
+function updateGoalFields(editor, change) {
+  const kind = editor.querySelector('[name="target-kind"]').value;
+  const exercise = editor.querySelector('[name="target-exercise"]');
+  if (change.name === "target-kind") {
+    const selected = exercise.value;
+    exercise.replaceChildren(...exercisesForGoal(kind).map(ex => new Option(ex.name, ex.id, false, ex.id === selected)));
+    editor.querySelector('[name="target-value"]').value = "";
+    editor.querySelector('[name="target-weight"]').value = "";
+  }
+  editor.querySelector('[data-goal-field="exercise"]').hidden = !usesGoalExercise(kind);
+  editor.querySelector('[data-goal-field="value"]').hidden = !kind;
+  editor.querySelector('[data-goal-field="weight"]').hidden = kind !== "reps" || !T.catalog[exercise.value]?.load;
+  editor.querySelector("[data-goal-value-label]").textContent = goalValueLabel(kind);
+}
+
 function courseFormFields(values) {
-  const goal = values.goalTarget;
-  const input = values.targetInput ?? {};
-  const exercises = Object.fromEntries(Object.values(T.catalog).map(ex => [ex.id, escape(ex.name)]));
   return `<div class="form-grid">
     ${select("weeks", "プランの長さ", { 4: "4週間", 8: "8週間", 12: "12週間" }, values.weeks ?? 8)}
     ${select("mode", "組み合わせ", courseModes, values.mode ?? "strength")}</div>
-    <details class="target-editor" ${goal || input["target-kind"] ? "open" : ""}><summary>具体的な目標（任意）</summary>
-      <div class="form-grid">
-        ${select("target-kind", "目標の種類", goalTypes, input["target-kind"] ?? goal?.kind ?? "")}
-        ${select("target-exercise", "目標の種目", exercises, input["target-exercise"] ?? goal?.exerciseId ?? "pushup")}
-        <label class="field"><span>目標値（回・kg・km・日）</span><input name="target-value" type="number" min="0.1" step="any" value="${escape(input["target-value"] ?? (goal?.kind === "distance" ? goal.value / 1000 : goal?.value ?? ""))}"></label>
-        <label class="field"><span>回数を比較する重量 kg</span><input name="target-weight" type="number" min="0" max="500" step="any" value="${escape(input["target-weight"] ?? goal?.weight ?? "")}" placeholder="任意"></label>
-      </div>
-      <p class="field-error" data-field-error="goal" role="alert" hidden></p>
+    <details class="target-editor" ${values.goalTarget || values.targetInput?.["target-kind"] ? "open" : ""}><summary>具体的な目標（任意）</summary>
+      ${goalEditorFields(values.goalTarget, values.targetInput)}
     </details>`;
 }
 
@@ -448,15 +474,8 @@ function readCourseTarget(fields) {
   const value = Number(fields.get("target-value"));
   const exerciseId = fields.get("target-exercise");
   const weight = fields.get("target-weight");
-  const ex = T.catalog[exerciseId];
-  const positive = Number.isFinite(value) && value > 0;
-  if (!positive || (kind === "frequency" && (!Number.isInteger(value) || value > 7))) return null;
-  if (kind === "reps" && (!ex || ex.unit !== "reps" || !Number.isInteger(value) || value > 9999)) return null;
-  if (kind === "reps" && weight !== "" && (!Number.isFinite(Number(weight)) || Number(weight) < 0 || Number(weight) > 500)) return null;
-  if (kind === "weight" && (!ex?.load || value > 500)) return null;
-  if (kind === "distance" && value > 200) return null;
-  return { kind, value: kind === "distance" ? Math.round(value * 1000) : value, ...(["reps", "weight"].includes(kind) ? { exerciseId } : {}),
-    ...(kind === "reps" && ex.load && weight !== "" ? { weight: Number(weight) } : {}) };
+  return C.readGoalTarget({ kind, value: kind === "distance" ? Math.round(value * 1000) : value, exerciseId,
+    ...(kind === "reps" && weight !== "" && weight != null ? { weight: Number(weight) } : {}) });
 }
 
 function templatesShelf() {
@@ -493,47 +512,75 @@ function startCourseRun(slot) {
   go("run");
 }
 
+function goalLabel(goal) {
+  if (goal.kind === "frequency") return "週の運動日数";
+  if (goal.kind === "distance") return "ランの距離";
+  const exercise = T.catalog[goal.exerciseId];
+  const weight = goal.weight != null ? `（${number(goal.weight)} kg）` : "";
+  return `${exercise?.name ?? goalTypes[goal.kind]}${weight}`;
+}
+
+function goalQuantity(goal, value) {
+  if (value == null) return "—";
+  const suffix = { reps: "回", seconds: "秒", weight: " kg", distance: " km", frequency: "日" };
+  return `${number(goal.kind === "distance" ? value / 1000 : value, 3)}${suffix[goal.kind]}`;
+}
+
+function courseGoalPreview(program) {
+  const progress = C.goalProgress(program, data.workouts, data.runs);
+  if (!progress) return "";
+  const { goal } = progress;
+  return `<p class="form-note">${program.goalTarget ? "設定した目標" : "自動目標"} · ${escape(goalLabel(goal))}${goal.value == null
+    ? "（初回の記録から設定）" : ` ${goalQuantity(goal, goal.value)}`}</p>`;
+}
+
 function goalProgressSummary() {
   const program = currentProgram();
-  const goal = program?.goalTarget ?? { kind: "frequency", value: program?.weekdays.length ||
-    T.weeklyTarget(data.profile, data.workouts, data.runs) };
-  let value = 0;
-  let suffix = "";
-  let type = "workout";
-  let evidence = null;
-  let recordDay = null;
-  const workoutRows = data.workouts.flatMap(entry => entry.items.filter(item => item.id === goal.exerciseId)
-    .flatMap(item => item.sets.filter(set => set.kind !== "warmup").map(set => ({ set, entry }))));
-  if (goal.kind === "distance") {
-    type = "run";
-    const runs = data.runs.filter(entry => Number.isFinite(entry.distance));
-    evidence = runs.reduce((best, run) => !best || run.distance > best.distance ? run : best, null);
-    value = Math.round((evidence?.distance ?? 0) * 1000);
-    suffix = " km";
-  } else if (goal.kind === "frequency") {
+  const progress = C.goalProgress(program, data.workouts, data.runs);
+  if (!progress) {
+    const target = T.weeklyTarget(data.profile, data.workouts, data.runs);
     const week = T.week(data.workouts, data.runs);
-    value = week.count;
-    recordDay = week.sessions.findLast(day => day.count)?.date ?? null;
-    suffix = "日";
-  } else if (goal.kind === "weight" || goal.kind === "reps") {
-    const candidates = workoutRows.filter(({ set }) => goal.kind === "weight" || goal.weight == null || (set.weight ?? 0) === goal.weight);
-    for (const { set, entry } of candidates) {
-      const actual = goal.kind === "weight" ? set.weight ?? 0 :
-        Number.isInteger(set.left) && Number.isInteger(set.right) ? Math.min(set.left, set.right) : set.reps ?? 0;
-      if (actual >= value) { value = actual; evidence = entry; }
-    }
-    suffix = goal.kind === "weight" ? " kg" : "回";
+    const recordDay = week.sessions.findLast(day => day.count)?.date;
+    const state = week.count >= target ? "目標達成" : `あと ${target - week.count}日`;
+    return `<section class="goal-summary" aria-label="目標への進み具合"><p>今週の運動日数 · 目標 ${target}日</p>
+      ${recordDay ? `<button type="button" class="goal-evidence" data-action="history-day" data-day="${recordDay}" aria-label="${state}。参考実績を見る"><strong>${state}</strong><span>実績を見る</span></button>` : `<strong>${state}</strong>`}
+      <p>現在 ${week.count}日</p>${button("目的に合う目標を作る", "coach-setup", { kind: "ghost" })}</section>`;
   }
-  const title = goal.exerciseId && T.catalog[goal.exerciseId] ? escape(T.catalog[goal.exerciseId].name) :
-    goal.kind === "frequency" ? "今週の運動日数" : "ランの距離";
-  const label = raw => `${number(goal.kind === "distance" ? raw / 1000 : raw, 3)}${suffix}`;
-  const remaining = value >= goal.value ? "目標達成" : `あと ${label(Math.max(0, goal.value - value))}`;
-  const action = evidence ? { name: "record", data: `data-type="${type}" data-id="${escape(evidence.id)}"` } :
-    recordDay ? { name: "history-day", data: `data-day="${recordDay}"` } : null;
-  return `<section class="goal-summary" aria-label="目標への進み具合"><p>${title} · 目標 ${label(goal.value)}</p>
-    ${action ? `<button type="button" class="goal-evidence" data-action="${action.name}" ${action.data} aria-label="${remaining}。参考実績を見る">
-      <strong>${remaining}</strong><span>実績を見る</span></button>` : `<strong>${remaining}</strong>`}
-    <p>現在 ${label(value)}</p></section>`;
+  const { goal, baseline, current, next, achieved, startDay } = progress;
+  const state = achieved ? "目標達成" : goal.value == null ? "初回の記録から設定" : `目標 ${goalQuantity(goal, goal.value)}`;
+  const evidence = current?.entry;
+  const details = evidence ? button("実績を見る", "record", { kind: "ghost", extra: `aria-label="参考実績を見る" data-type="${goal.kind === "distance" ? "run" : "workout"}" data-id="${escape(evidence.id)}"` }) :
+    current?.day ? button("実績を見る", "history-day", { kind: "ghost", extra: `aria-label="参考実績を見る" data-day="${current.day}"` }) : "";
+  return `<section class="goal-summary" aria-label="目標への進み具合"><p>${escape(goalLabel(goal))} · ${program.goalTarget ? "自分の目標" : "自動目標"}</p>
+    <strong>${state}</strong><p>${displayDay(startDay)}からの記録${goal.kind === "frequency" ? "（週ごと）" : ""}</p>
+    <dl class="progress-numbers"><div><dt>開始時の実績</dt><dd>${goalQuantity(goal, baseline?.value)}</dd></div>
+      <div><dt>このプランでの実績</dt><dd>${goalQuantity(goal, current?.value)}</dd></div>
+      <div><dt>次の目安</dt><dd>${goalQuantity(goal, next)}</dd></div></dl>
+    <div class="action-row">${details}${button("目標を編集", "edit-course-goal", { kind: "ghost", glyph: "edit" })}</div></section>`;
+}
+
+function editCourseGoal() {
+  const program = currentProgram();
+  if (!program) return;
+  openDialog("プランの目標を編集", `<form data-form="course-goal-editor" data-id="${escape(program.id)}" novalidate>
+    ${goalEditorFields(program.goalTarget)}
+    <p class="form-note">編集後の運動から目標への進み具合を集計します。</p>
+    <div class="dialog-actions"><button class="button primary" type="submit">保存する</button>${button("閉じる", "close")}</div></form>`);
+}
+
+async function saveCourseGoal(form) {
+  const program = currentProgram();
+  if (!program || program.id !== form.dataset.id) return;
+  const fields = new FormData(form);
+  const target = readCourseTarget(fields);
+  if (fields.get("target-kind") && !target) return showFieldError(form, "goal", "目標に合う種目と数値を入力してください。");
+  if (JSON.stringify(target) === JSON.stringify(program.goalTarget ?? null)) return closeDialog();
+  const updated = C.updateGoal(C.setGoal(program, target), data.workouts, data.runs);
+  if (await saveData({ ...data, program: updated })) {
+    closeDialog();
+    paint();
+    notify("プランの目標を更新しました。");
+  }
 }
 
 function measurementsView() {
@@ -593,6 +640,7 @@ async function saveReminders(form) {
 }
 
 const experienceActions = {
+  "edit-course-goal": editCourseGoal,
   "resume-existing-run": () => go("run"),
   "previous-course-run": () => {
     if (data.running?.last && typeof startPlannedRun === "function") startPlannedRun(data.running.last, { start: true });
@@ -660,6 +708,7 @@ const experienceActions = {
 };
 
 const experienceForms = {
+  "course-goal-editor": saveCourseGoal,
   "plan-day-editor": saveDayPlan,
   "course-run-move": form => persistCourseDay(form.dataset.day, { nextDay: new FormData(form).get("date") }, form),
   "place-editor": savePlace,
@@ -670,6 +719,10 @@ const experienceForms = {
 };
 
 function experienceChange(target) {
+  if (["target-kind", "target-exercise"].includes(target.name)) {
+    const editor = target.closest("[data-goal-fields]");
+    if (editor) updateGoalFields(editor, target);
+  }
   if (target.name === "appearance" && Object.hasOwn(appearanceLabels, target.value)) {
     const appearance = target.value;
     if (appearance !== data.appearance) {

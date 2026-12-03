@@ -15,8 +15,8 @@ from verify_rep_lift_link import (
     save_run, shell, tap, tap_label, tap_settings_control, visible_nodes, write_test_preferences,
 )
 
-BASELINE = "test-apks/REP-LIFT-2.0.0.apk"
-RELEASE = "android-release/REP-LIFT-3.0.0.apk"
+BASELINE = "test-apks/REP-LIFT-3.0.0.apk"
+RELEASE = "android-release/REP-LIFT-3.1.0.apk"
 CHECKPOINT = f"/data/user/0/{TRAINING}/shared_prefs/gps_run.xml"
 GOAL_SECONDS = 600
 GOAL_NOTIFICATION_ID = 7331
@@ -39,7 +39,7 @@ def verify_upgrade():
     root_test_emulator()
     shell("wm", "density", "320")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
-    adb("install", "-r", "android-release/WakeGuard-2.17.54-link.apk")
+    adb("install", "-r", "android-release/WakeGuard-2.17.55-link.apk")
     adb("install", BASELINE)
     launch(TRAINING)
     save_run(10)
@@ -49,20 +49,21 @@ def verify_upgrade():
     launch(TRAINING)
     read_node("今日")
     read_node("連携中", scroll=True)
+    tap_label("予定")
     tap_label("プランを作る", scroll=True)
     tap_label("プランを確認する", scroll=True)
     tap_label("このプランを始める", scroll=True)
-    tap_label("筋トレ")
+    tap_label("運動")
     tap_label("腕立て伏せ", scroll=True)
-    read_node("実際の回数", exact=False, scroll=True)
+    read_node("実績の回数", exact=False, scroll=True)
     fill_first_value(7)
-    tap_label("実績を記録", scroll=True)
+    tap_label("セットを記録", scroll=True)
     read_node("1セット目 · 7回", exact=False, scroll=True)
 
     adb("install", "-r", RELEASE)
-    assert "versionName=3.0.0" in shell("dumpsys", "package", TRAINING)
+    assert "versionName=3.1.0" in shell("dumpsys", "package", TRAINING)
     launch(TRAINING)
-    tap_label("続きを始める")
+    tap_label("筋トレを再開")
     read_node("1セット目 · 7回", exact=False, scroll=True)
     width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
     for _ in range(2):
@@ -73,7 +74,7 @@ def verify_upgrade():
     read_node("運動を記録しました", exact=False, scroll=True)
     read_node("7回", exact=False, scroll=True)
     tap_label("予定")
-    read_node("4週間", exact=False, scroll=True)
+    read_node("8週間", exact=False, scroll=True)
     tap_label("進捗")
     tap_label("履歴")
     read_node("10:00", exact=False, scroll=True)
@@ -89,7 +90,25 @@ def verify_mobile_actions():
     shell("wm", "density", "320")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
     try:
+        shell("cmd", "uimode", "night", "no")
         launch(TRAINING)
+        for label in ("器具なしの全身メニュー", "スクワット", "膝つき腕立て伏せ", "ヒップリフト", "内容を変える"):
+            assert has_screen_bounds(read_node(label))
+        tap_label("始める")
+        read_node("実績の回数")
+        read_node("セットを記録")
+        tap_label("回数を1増やす")
+        tap_label("セットを記録")
+        tap_label("終了・保存", scroll=True)
+        tap_label("保存する", scroll=True)
+        read_node("運動を記録しました", exact=False, scroll=True)
+        tap_label("今日")
+        tap_label("内容を変える")
+        tap_label("胸", scroll=True)
+        tap_label("ダンベル", scroll=True)
+        tap_label("この条件で種目を選ぶ", scroll=True)
+        tap_label("今日のメニューに反映", scroll=True)
+        read_node("内容を変える", scroll=True)
         tap_label("運動")
         tap_settings_control("腕立て伏せ")
         assert has_screen_bounds(read_node("セットを記録"))
@@ -105,6 +124,17 @@ def verify_mobile_actions():
         tap(read_node("終了・保存", scroll=True, package=TRAINING))
         tap_label("保存する", scroll=True)
         read_node("運動を記録しました", exact=False, scroll=True)
+        tap_label("予定")
+        tap_label("プランを作る", scroll=True)
+        tap_label("プランを確認する", scroll=True)
+        tap_label("このプランを始める", scroll=True)
+        tap_label("次の週")
+        verify_compact_week()
+        shell("cmd", "uimode", "night", "yes")
+        launch(TRAINING)
+        tap_label("予定")
+        tap_label("次の週")
+        verify_compact_week()
         shell("settings", "put", "system", "font_scale", "1.5")
         launch(TRAINING)
         tap_label("運動")
@@ -112,10 +142,20 @@ def verify_mobile_actions():
         read_node(("運動の経過時間", "00:00"), exact=False, scroll=True)
         assert has_screen_bounds(read_node("セットを記録"))
     finally:
+        shell("cmd", "uimode", "night", "auto")
         shell("settings", "put", "system", "font_scale", "1.0")
         shell("wm", "size", "reset")
         shell("wm", "density", "reset")
     print("Verified compact Android screen, keyboard, accessibility labels and large text", flush=True)
+
+
+def verify_compact_week():
+    read_node("次の週")
+    week_label = re.compile(r"^\d+月\d+日[（(][月火水木金土日][)）](?: |$)")
+    days = [node for node in visible_nodes() if node.get("class") == "android.widget.Button"
+            and week_label.match(node.get("content-desc") or node.get("text") or "") and has_screen_bounds(node)]
+    assert len(days) == 7, [(node.get("text"), node.get("content-desc")) for node in days]
+    assert len({node.get("bounds") for node in days}) == 7
 
 
 def checkpoint():

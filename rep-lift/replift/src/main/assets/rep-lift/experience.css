@@ -78,8 +78,16 @@
 .editorial-empty h2 { margin-bottom: 8px; }
 .editorial-empty p { color: var(--muted); margin-bottom: 14px; }
 .editorial-list > * { border-bottom: 1px solid var(--border); }
-.daily-summary { padding-block: 14px; }
+.today-heading { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; margin: 6px 0 16px; }
+.today-heading h1 { margin: 0; font-size: clamp(1.8rem, 7vw, 3.1rem); line-height: 1.15; }
+.today-heading time { color: var(--muted); font-size: .82rem; }
+.daily-summary { padding-block: 12px; border-top-color: var(--accent); }
 .daily-summary h2 { font-size: clamp(1.4rem, 5.8vw, 2.35rem); }
+.today-menu { list-style: none; margin: 8px 0 16px; padding: 0; }
+.today-menu li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.today-menu span { color: var(--muted); font-size: .82rem; font-variant-numeric: tabular-nums; }
+.today-menu-edit { margin-top: 18px; }
+.today-menu-edit .choice-field { display: grid; gap: 8px; }
 .daily-summary .first-set { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; padding-block: 12px; color: var(--muted); }
 .first-set strong { color: var(--text); }
 .daily-summary .primary { min-height: 56px; width: 100%; }
@@ -114,11 +122,12 @@
 .week-toolbar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px; text-align: center; margin-bottom: 6px; }
 .week-toolbar .button { padding-inline: 5px; }
 .week-toolbar strong { font-size: .72rem; line-height: 1.25; }
-.schedule-strip { display: grid; grid-template-columns: repeat(7,minmax(48px,1fr)); padding-bottom: 15px; gap: 0; overflow-x: auto; }
-.schedule-strip button { display: grid; place-items: center; min-height: 68px; gap: 3px; padding: 5px 1px; border: 0; border-bottom: 3px solid var(--border); background: transparent; color: var(--text); }
+.schedule-strip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); padding-bottom: 15px; }
+.schedule-strip button { display: grid; place-items: center; min-width: 0; min-height: 68px; gap: 3px; padding: 5px 1px; border: 0; border-bottom: 3px solid var(--border); background: transparent; color: var(--text); }
 .schedule-strip button[aria-pressed="true"] { border-color: var(--accent); background: var(--pressed); }
 .schedule-strip button strong { font-size: 1.2rem; font-variant-numeric: tabular-nums; line-height: 1; }
 .schedule-strip button small, .schedule-strip button span { font-size: .64rem; line-height: 1.2; overflow-wrap: anywhere; }
+@media (max-width: 360px) { .schedule-strip { margin-inline: -10px; } }
 .plan-day .section-head { align-items: start; }
 .plan-day .section-head h2 { overflow-wrap: anywhere; }
 .plan-item-editor { border: 0; border-bottom: 1px solid var(--border); padding: 12px 0; min-width: 0; }

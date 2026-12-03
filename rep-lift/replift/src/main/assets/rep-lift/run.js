@@ -660,11 +660,19 @@
   }
 
   static validRunningRecordExtras(entry) {
+    const prescription = entry.prescribedRun;
     return (entry.mode == null || RUN_MODES.has(entry.mode)) &&
       (entry.goalPaceSeconds == null || RunTracker.paceGoal(entry.goalPaceSeconds) !== null) &&
       (entry.practice == null || typeof entry.practice === 'string' && entry.practice.length <= 60) &&
       (entry.name == null || typeof entry.name === 'string' && entry.name.length <= 60) &&
       (entry.courseSlotId == null || typeof entry.courseSlotId === 'string' && entry.courseSlotId.length <= 128) &&
+      (entry.effort == null || ['easy', 'normal', 'hard'].includes(entry.effort)) &&
+      (entry.confirmedIntervals == null || typeof entry.confirmedIntervals === 'boolean') &&
+      (prescription == null || typeof prescription === 'object' && !Array.isArray(prescription) &&
+        (prescription.goalSeconds == null || RunTracker.timeGoal(prescription.goalSeconds) !== null) &&
+        (prescription.goalMeters == null || RunTracker.distanceGoal(prescription.goalMeters) !== null) &&
+        (prescription.goalPaceSeconds == null || RunTracker.paceGoal(prescription.goalPaceSeconds) !== null) &&
+        (prescription.intervalPlan == null || RunTracker.intervalPlan(prescription.intervalPlan) !== null)) &&
       (entry.intervalElapsed == null || Number.isSafeInteger(entry.intervalElapsed) && entry.intervalElapsed >= 0) &&
       (entry.manualLaps == null || RunTracker.laps(entry.manualLaps) !== null) &&
       (entry.route == null || RunTracker.route(entry.route) !== null) &&

@@ -6,15 +6,17 @@ import android.content.SharedPreferences;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
-import java.util.HashSet;
 import java.util.Locale;
+import java.util.NavigableMap;
 import java.util.Set;
-import java.util.TreeSet;
+import java.util.TreeMap;
 
 /** A calendar day counts once when either app has a successful activity. */
 final class SharedStreak {
     private static final String LINK_FILE = "wakeguard_rep_lift_link_v1";
     private static final String LINKED = "linked";
+    private static final int WAKE_SUCCESS = 1;
+    private static final int REP_LIFT_ACTIVITY = 2;
 
     private SharedStreak() {}
 
@@ -32,14 +34,29 @@ final class SharedStreak {
     }
 
     static Summary summarize(Context context, LocalDate today) {
-        Set<String> values = new HashSet<>(Prefs.successDays(context));
-        values.addAll(StreakGrowth.linkedTrainingDays(context));
-        TreeSet<LocalDate> days = new TreeSet<>();
+        return summarize(daySources(context, today), today);
+    }
+
+    static NavigableMap<LocalDate, Integer> daySources(Context context, LocalDate today) {
+        return daySources(Prefs.successDays(context), StreakGrowth.linkedTrainingDays(context), today);
+    }
+
+    static NavigableMap<LocalDate, Integer> daySources(Set<String> wakeDays, Set<String> trainingDays, LocalDate today) {
+        NavigableMap<LocalDate, Integer> days = new TreeMap<>();
+        addDays(days, wakeDays, today, WAKE_SUCCESS);
+        addDays(days, trainingDays, today, REP_LIFT_ACTIVITY);
+        return days;
+    }
+
+    private static void addDays(NavigableMap<LocalDate, Integer> days, Set<String> values, LocalDate today, int source) {
         for (String value : values) {
             LocalDate day = parseDay(value);
-            if (day != null && !day.isAfter(today)) days.add(day);
+            if (day != null && !day.isAfter(today)) days.merge(day, source, (first, second) -> first | second);
         }
+    }
 
+    static Summary summarize(NavigableMap<LocalDate, Integer> sources, LocalDate today) {
+        Set<LocalDate> days = sources.navigableKeySet();
         LocalDate currentEnd = days.contains(today) ? today : today.minusDays(1);
         LocalDate cursor = currentEnd;
         int current = 0;

@@ -281,6 +281,10 @@ public final class MainActivity extends Activity {
 
     private final class NativeBridge {
         @JavascriptInterface public void refreshWakeGuard() { link.refresh(); }
+        @JavascriptInterface public void readWakeGuardStreakDays(int request, String start, String end) {
+            link.readStreakDays(request, start, end, detail -> runOnUiThread(() ->
+                    evaluate("window.__repliftWakeGuardStreakDays?.(" + detail + ");")));
+        }
         @JavascriptInterface public void setWakeGuardLinked(boolean enabled, String dates) { link.change(enabled, dates); }
         @JavascriptInterface public void recordActivity(String date) { link.record(date); }
         @JavascriptInterface public void restoreActivityDays(String dates) { link.restore(dates); }
