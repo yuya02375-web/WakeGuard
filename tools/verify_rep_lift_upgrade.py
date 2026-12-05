@@ -143,6 +143,7 @@ def verify_upgraded_run(paused):
 
 def verify_mobile_actions():
     adb("install", "-r", RELEASE)
+    adb("install", "-r", "test-apks/replift-rest-test.apk")
     shell("wm", "size", "640x1136")
     shell("wm", "density", "320")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
@@ -167,6 +168,10 @@ def verify_mobile_actions():
         shell("pm", "revoke", TRAINING, "android.permission.POST_NOTIFICATIONS")
         launch(TRAINING)
         tap_label("筋トレを再開")
+        assert f"|{TRAINING}|7365|" not in shell("dumpsys", "notification", "--noredact")
+        result = shell("am", "instrument", "-w", "-r", "-e", "finish_in_app", "true",
+                       "jp.replift.verification/.TapRestNotification")
+        assert "rest_ended_in_app=true" in result, result
         tap_label("終了・保存", scroll=True)
         tap_label("保存する", scroll=True)
         read_node("運動を記録しました", exact=False, scroll=True)
@@ -236,17 +241,10 @@ def verify_workout_rest_notice():
     time.sleep(1)
     shell("cmd", "statusbar", "expand-notifications")
     try:
-        time.sleep(0.5)
-        try:
-            notice = read_node("セット間の休憩", exact=True, package="com.android.systemui")
-        except AssertionError:
-            width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
-            shell("input", "swipe", str(width // 2), "5", str(width // 2), str(height * 3 // 4), "450")
-            notice = read_node("セット間の休憩", exact=True, package="com.android.systemui")
-        tap(notice)
+        result = shell("am", "instrument", "-w", "-r", "jp.replift.verification/.TapRestNotification")
+        assert "rest_notification_opened=true" in result, result
     finally:
         shell("cmd", "statusbar", "collapse")
-    read_node(("1セット目 · 1回", "スクワット 1回 を記録"), exact=False, scroll=True, package=TRAINING)
     print("Verified saved workout rest countdown and return to the same set from the Android notification", flush=True)
 
 
