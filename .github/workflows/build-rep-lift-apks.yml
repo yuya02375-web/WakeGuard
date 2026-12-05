@@ -165,7 +165,7 @@ jobs:
             "$SIGNER" verify --verbose --print-certs "$output" > "$RUNNER_TEMP/apk-signature.txt"
             test "$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-signature.txt" | tr '[:lower:]' '[:upper:]')" = "$EXPECTED"
             "$AAPT" dump badging "$output" | grep -F "package: name='$pkg' versionCode='$code' versionName='$version'"
-            (cd "$folder" && sha256sum "$2.apk" > "$2.apk.sha256")
+            (cd "$folder" && sha256sum "$2.apk" | tee "$2.apk.sha256")
           }
           sign WakeGuard/app/build/outputs/apk/release/app-release-unsigned.apk WakeGuard-2.17.56-link jp.wakeguard.alarm 264 2.17.56
           sign rep-lift/replift/build/outputs/apk/release/replift-release-unsigned.apk REP-LIFT-3.2.0 jp.replift.training 14 3.2.0
@@ -312,6 +312,12 @@ jobs:
         with:
           name: REP-LIFT-${{ matrix.scenario }}-failure
           path: replift-camera-failure.png
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: failure() && matrix.scenario == 'compact-ui'
+        with:
+          name: REP-LIFT-Rest-Notification-Failure
+          path: replift-rest-notification-failure.png
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: matrix.scenario == 'link'

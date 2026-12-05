@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import sys
 import time
+from pathlib import Path
 from xml.etree import ElementTree
 
 from verify_rep_lift_link import (
@@ -147,6 +148,7 @@ def verify_mobile_actions():
     shell("wm", "size", "640x1136")
     shell("wm", "density", "320")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
+    shell("settings", "put", "secure", "lock_screen_show_notifications", "1")
     shell("pm", "grant", TRAINING, "android.permission.POST_NOTIFICATIONS")
     try:
         shell("cmd", "uimode", "night", "no")
@@ -242,7 +244,15 @@ def verify_workout_rest_notice():
     shell("cmd", "statusbar", "expand-notifications")
     try:
         result = shell("am", "instrument", "-w", "-r", "jp.replift.verification/.TapRestNotification")
-        assert "rest_notification_opened=true" in result, result
+        if "rest_notification_opened=true" not in result:
+            focus = shell("dumpsys", "window", "windows")
+            print("Window during rest notification check:",
+                  [line.strip() for line in focus.splitlines() if "mCurrentFocus" in line or "mFocusedApp" in line],
+                  flush=True)
+            print("Rest notification still active:", marker in shell("dumpsys", "notification", "--noredact"), flush=True)
+            with Path("replift-rest-notification-failure.png").open("wb") as screenshot:
+                subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True, timeout=15)
+            raise AssertionError(result)
     finally:
         shell("cmd", "statusbar", "collapse")
     print("Verified saved workout rest countdown and return to the same set from the Android notification", flush=True)
