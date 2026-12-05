@@ -15,6 +15,7 @@ WAKE = "jp.wakeguard.alarm"
 REP_LIFT_APK = "android-release/REP-LIFT-3.2.0.apk"
 WAKEGUARD_APK = "android-release/WakeGuard-2.17.56-link.apk"
 LEGACY_WAKEGUARD_APK = "test-apks/WakeGuard-2.17.55-link.apk"
+WAKE_PROVIDER = f"{WAKE}/.RepLiftProgressProvider"
 SCATTERED_WAKE_DAYS = [*range(1, 9), *range(44, 65), *range(70, 112, 2)]
 
 
@@ -334,20 +335,35 @@ def main():
     read_node(("共通ストリーク", "Shared streak", "shared streak"), exact=False, scroll=True)
     read_node(("現在の連続 8日", "Current 8 days"), exact=False, scroll=True)
 
-    launch(TRAINING)
-    save_run(10)
+    launch_link_settings()
+    read_node("連携中", scroll=True)
+    tap_settings_control("WakeGuardとの共有ストリーク")
+    shell("pm", "disable", WAKE_PROVIDER)
+    try:
+        save_run(10)
+        saved_day = date.fromisoformat(shell("date", "+%Y-%m-%d"))
+        tap_label("設定")
+        tap_settings_control("日付ごとの共有状況", exact=False)
+        read_node("共有待ち", exact=True, scroll=True)
+        read_node("この日を再試行", exact=True, scroll=True)
+    finally:
+        shell("pm", "enable", WAKE_PROVIDER)
+    tap_settings_control("この日を再試行")
+    wait_owned_day(saved_day, True)
+    print("Verified a failed provider delivery stays pending and can be retried after recovery", flush=True)
+
     save_run(11)
-    saved_day = date.fromisoformat(shell("date", "+%Y-%m-%d"))
+    launch(TRAINING)
     day_ja = date_in_japanese(saved_day)
     day_en = f"{saved_day.strftime('%b')} {saved_day.day}"
     tap_label("設定")
     read_node("この端末で運動した日", exact=False, scroll=True)
     read_node(("1", "1日", "1 日"))
     read_node("Lv. 52", exact=False, scroll=True)
+    tap_settings_control("WakeGuardとの共有ストリーク")
     tap_settings_control("日付ごとの共有状況", exact=False)
     read_node("反映済み", exact=True, scroll=True)
     wait_owned_day(saved_day, True)
-    tap_settings_control("WakeGuardとの共有ストリーク")
     tap_settings_control("共有の現在", exact=False)
     read_node("REP LIFTから共有された運動", exact=True, scroll=True)
 
