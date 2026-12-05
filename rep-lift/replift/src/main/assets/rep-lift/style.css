@@ -259,7 +259,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .best-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 21px; padding: 13px 14px; border: 1px solid #67393f; border-radius: 11px; background: #3c2126; }
 .best-inline strong { color: var(--positive); font-size: 1.35rem; font-variant-numeric: tabular-nums; }
 .rest-box { display: grid; justify-items: center; gap: 13px; padding: 30px 8px 20px; text-align: center; }
-.rest-box span { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .91rem; }
+.rest-box > span { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .91rem; }
 .rest-box svg { width: 18px; height: 18px; }
 .rest-box strong { color: var(--accent); font: 900 clamp(2.7rem, 12vw, 4.5rem)/1.1 var(--display-font); letter-spacing: -.07em; font-variant-numeric: tabular-nums; }
 .rest-adjustments { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }

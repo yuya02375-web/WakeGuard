@@ -86,6 +86,21 @@
 .today-menu { list-style: none; margin: 8px 0 16px; padding: 0; }
 .today-menu li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--border); }
 .today-menu span { color: var(--muted); font-size: .82rem; font-variant-numeric: tabular-nums; }
+.today-menu strong small { color: var(--muted); font-weight: 500; }
+.rest-next { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin: 0; }
+.rest-box .rest-next strong { font-family: inherit; font-size: 1rem; font-weight: 750; line-height: 1.4; letter-spacing: normal; color: var(--text); }
+.rest-next span { font-variant-numeric: tabular-nums; color: var(--muted); }
+.place-changes { padding-inline-start: 1.25em; color: var(--muted); }
+.history-filters { margin-block: 12px; border-block-start: 1px solid var(--border); }
+.history-filters summary, .today-menu-more summary { min-height: 44px; padding-block: 12px; cursor: pointer; }
+.plan-actual ol { margin: 8px 0 0; padding: 0; list-style: none; }
+.plan-actual-day { display: grid; grid-template-columns: 5ch 1fr; align-items: center; gap: 10px; min-height: 46px; width: 100%;
+  background: transparent; border: 0; border-bottom: 1px solid var(--border); color: var(--text); text-align: start; }
+.plan-actual-label { display: block; color: var(--muted); font-size: .84rem; }
+.plan-actual-bars { display: grid; gap: 3px; margin-block: 4px; }
+.plan-actual-bars :is(i,b) { height: 4px; border-radius: 3px; background: var(--accent); }
+.plan-actual-bars i { background: var(--muted); }
+.measurement-trend { margin-block: 14px; }
 .today-menu-more summary { padding-block: 12px; color: var(--muted); cursor: pointer; }
 .today-menu-edit { margin-top: 18px; }
 .today-menu-edit .choice-field { display: grid; gap: 8px; }

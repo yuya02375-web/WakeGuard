@@ -120,6 +120,7 @@ public final class MainActivity extends Activity {
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
         if (GpsRunService.OPEN_RUN.equals(getIntent().getAction())) webView.loadUrl(INDEX + "#run");
+        else if (WorkoutRestNotice.OPEN_REST.equals(getIntent().getAction())) webView.loadUrl(INDEX + "#" + WorkoutRestNotice.destination(getIntent()));
         else if (RepLiftHomeWidget.OPEN_LAST_RUN.equals(getIntent().getAction())) webView.loadUrl(INDEX + "#last-run");
         else if (RepLiftHomeWidget.OPEN_TODAY.equals(getIntent().getAction())) webView.loadUrl(INDEX + "#today");
         else if (state == null || webView.restoreState(state) == null) webView.loadUrl(INDEX);
@@ -129,6 +130,8 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         if (GpsRunService.OPEN_RUN.equals(intent.getAction())) evaluate("window.location.hash = 'run';");
+        else if (WorkoutRestNotice.OPEN_REST.equals(intent.getAction())) evaluate("window.__repliftOpenSurface?.(" +
+                JSONObject.quote(WorkoutRestNotice.destination(intent)) + ");");
         else if (RepLiftHomeWidget.OPEN_TODAY.equals(intent.getAction())) evaluate("window.__repliftOpenSurface?.('today');");
         else if (RepLiftHomeWidget.OPEN_LAST_RUN.equals(intent.getAction())) evaluate("window.__repliftOpenSurface?.('last-run');");
     }
@@ -286,6 +289,13 @@ public final class MainActivity extends Activity {
                     evaluate("window.__repliftWakeGuardStreakDays?.(" + detail + ");")));
         }
         @JavascriptInterface public void setWakeGuardLinked(boolean enabled, String dates) { link.change(enabled, dates); }
+        @JavascriptInterface public void setWakeGuardLinkEnabled(boolean enabled) { link.change(enabled, null); }
+
+        @JavascriptInterface public void syncWakeGuardActivityDay(String day, long revision, boolean present, boolean reward) {
+            if (day == null || day.length() != 10) return;
+            link.syncActivityDay(day, revision, present, reward, ack -> runOnUiThread(() ->
+                    evaluate("window.__repliftWakeGuardActivityAck?.(" + ack + ");")));
+        }
         @JavascriptInterface public void recordActivity(String date) { link.record(date); }
         @JavascriptInterface public void restoreActivityDays(String dates) { link.restore(dates); }
         @JavascriptInterface public void enqueueActivityDay(String day) {
@@ -333,6 +343,10 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void playRestCue() { runOnUiThread(MainActivity.this::playRestCue); }
+
+        @JavascriptInterface public void updateWorkoutRest(String draftId, long until, int sets) {
+            runOnUiThread(() -> WorkoutRestNotice.update(MainActivity.this, draftId, until, sets));
+        }
 
         @JavascriptInterface public String getGpsRun() { return gpsRun.snapshot(); }
 
@@ -569,6 +583,10 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REMINDER_PERMISSION) {
+            evaluate("window.__repliftRefreshRestNotice?.();");
+            return;
+        }
         if (requestCode != GPS_PERMISSION) return;
         requestingLocationPermission = false;
         if (GpsRunService.hasPreciseLocation(this)) startQueuedRun();

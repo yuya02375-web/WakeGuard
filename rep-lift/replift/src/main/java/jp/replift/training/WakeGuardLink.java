@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Consumer;
@@ -30,6 +31,7 @@ final class WakeGuardLink {
     private static final String PENDING_RESTORE = "pending_restore";
     private static final String PENDING_TODAY = "pending_today";
     private static final String QUEUED_DAYS = "queued_training_days";
+    private static final String SYNC_OWNER = "activity_day_owner";
     private static final int RESTORE_BATCH = 512;
     private static final int MAX_DETAIL_DAYS = 31;
     private static final int MAX_DATE_JSON_LENGTH = 2_000_000;
@@ -164,6 +166,70 @@ final class WakeGuardLink {
             callback.accept(saved);
             if (saved) publish();
         });
+    }
+
+    void syncActivityDay(String day, long revision, boolean present, boolean reward, Consumer<JSONObject> callback) {
+        WORKER.execute(() -> {
+            JSONObject ack = new JSONObject();
+            String status = "pending";
+            Bundle progress = null;
+            try {
+                ack.put("day", day);
+                ack.put("requestRevision", revision);
+                LocalDate date = LocalDate.parse(day);
+                LocalDate today = LocalDate.now();
+                if (isEnabled() && "connected".equals(availability()) && day.equals(date.toString())
+                        && !date.isAfter(today) && date.toEpochDay() > 0
+                        && revision > 0 && revision <= 9_007_199_254_740_991L) {
+                    progress = call("progress", null);
+                    Bundle parameters = new Bundle();
+                    parameters.putString("day", day);
+                    if (progress.getInt("syncVersion") >= 2) {
+                        parameters.putString("owner", syncOwner());
+                        parameters.putLong("revision", revision);
+                        parameters.putBoolean("present", present);
+                        parameters.putBoolean("reward", reward && date.equals(today));
+                        progress = call("syncActivityDay", parameters);
+                        if (day.equals(progress.getString("day")) && progress.containsKey("present")) {
+                            long savedRevision = progress.getLong("revision");
+                            boolean savedPresent = progress.getBoolean("present");
+                            ack.put("savedRevision", savedRevision);
+                            ack.put("legacyPresent", progress.getBoolean("legacyPresent"));
+                            if (savedRevision >= revision) status = savedPresent == present ? "reflected" : "conflict";
+                        }
+                    } else if (present) {
+                        if (reward && date.equals(today)) {
+                            progress = call("record", parameters);
+                        } else {
+                            parameters.putStringArrayList("days", new ArrayList<>(Collections.singletonList(day)));
+                            progress = call("restore", parameters);
+                        }
+                        status = "legacy";
+                    } else {
+                        status = "needsUpdate";
+                    }
+                }
+            } catch (RuntimeException | JSONException failure) {
+                status = "pending";
+            }
+            try {
+                ack.put("status", status);
+            } catch (JSONException failure) {
+                throw new IllegalStateException(failure);
+            }
+            callback.accept(ack);
+            if (progress != null && !"pending".equals(status)) onState.accept(state(true, "connected", progress));
+        });
+    }
+
+    private String syncOwner() {
+        String owner = prefs.getString(SYNC_OWNER, null);
+        if (owner != null) return owner;
+        owner = UUID.randomUUID().toString();
+        if (!prefs.edit().putString(SYNC_OWNER, owner).commit()) {
+            throw new IllegalStateException("Could not save the local link identity");
+        }
+        return owner;
     }
 
     private boolean isEnabled() {
@@ -306,6 +372,7 @@ final class WakeGuardLink {
             state.put("remaining", progress == null ? 0 : progress.getLong("remaining"));
             state.put("stage", progress == null ? 0 : progress.getInt("stage"));
             state.put("detailVersion", progress == null ? 0 : progress.getInt("detailVersion"));
+            state.put("syncVersion", progress == null ? 0 : progress.getInt("syncVersion"));
             state.put("updatedAt", progress == null ? JSONObject.NULL : System.currentTimeMillis());
         } catch (JSONException e) {
             throw new IllegalStateException(e);

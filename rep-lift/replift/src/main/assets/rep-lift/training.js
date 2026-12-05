@@ -809,24 +809,181 @@
 
   const runBestDistances = Object.freeze([1, 3, 5, 10]);
 
-  function runDistanceTimes(run) {
-    if (run?.source !== "gps" || run.edited || !Array.isArray(run.lapSeconds) ||
-        !Number.isFinite(run.distance) || !Number.isFinite(run.duration)) return {};
-    const result = {};
+  function readRunEvidence(value) {
+    if (value?.version !== 1 || !Array.isArray(value.segments) || value.segments.length > 30000 ||
+        (value.legacyLapCount != null && (!Number.isSafeInteger(value.legacyLapCount) || value.legacyLapCount < 0)) ||
+        ![value.activeMillis, value.elapsedMillis, value.manualPausedMillis, value.trustedMillis, value.movingMillis]
+          .every(time => Number.isSafeInteger(time) && time >= 0) ||
+        value.elapsedMillis < value.activeMillis + value.manualPausedMillis ||
+        value.trustedMillis > value.activeMillis || value.movingMillis > value.trustedMillis) return null;
+    let previousTime = 0;
+    let previousDistance = 0;
+    let previousSpan = 0;
+    for (const row of value.segments) {
+      if (!Array.isArray(row) || row.length !== 5 || !row.every(Number.isSafeInteger)) return null;
+      const [from, to, start, end, span] = row;
+      if (from < previousTime || to <= from || to > value.activeMillis || start < previousDistance || end <= start || span < previousSpan) return null;
+      previousTime = to;
+      previousDistance = end;
+      previousSpan = span;
+    }
+    if (value.gaps != null) {
+      if (!Array.isArray(value.gaps) || value.gaps.length > 30000) return null;
+      let lastEnd = 0;
+      for (const row of value.gaps) {
+        if (!Array.isArray(row) || row.length !== 3 || !row.every(Number.isSafeInteger)) return null;
+        const [from, to, distance] = row;
+        if (from < lastEnd || to <= from || to > value.activeMillis || distance < 0) return null;
+        lastEnd = to;
+      }
+    }
+    return value;
+  }
+
+  function distanceEvidenceSpans(run) {
+    if (run?.source !== "gps" || !Number.isFinite(run.distance) || !Number.isFinite(run.duration)) return null;
+    const proof = readRunEvidence(run.runEvidence);
+    if (!proof) return null;
+    const distanceLimit = Math.round(run.distance * 1000000);
+    const timeLimit = run.duration === Math.floor(proof.activeMillis / 1000) ? proof.activeMillis : run.duration * 1000;
+    const spans = [];
+    for (const [from, to, start, end, id] of proof.segments) {
+      if (start >= distanceLimit || from >= timeLimit) break;
+      const fraction = Math.min(1, (distanceLimit - start) / (end - start), (timeLimit - from) / (to - from));
+      const row = [from, from + (to - from) * fraction, start, start + (end - start) * fraction, id];
+      const tail = spans.at(-1);
+      if (tail?.at(-1)?.[4] === id && tail.at(-1)[3] === start) tail.push(row);
+      else spans.push([row]);
+      if (fraction < 1) break;
+    }
+    return spans;
+  }
+
+  function distanceBoundary(span, distance, startsHere = false) {
+    let low = 0;
+    let high = span.length - 1;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      const end = span[middle][3];
+      if (end < distance || (startsHere && end === distance)) low = middle + 1;
+      else high = middle;
+    }
+    const [from, to, start, end] = span[low];
+    return from + (to - from) * ((distance - start) / (end - start));
+  }
+
+  function runStartLapSeconds(run) {
+    const spans = distanceEvidenceSpans(run);
+    if (spans && !run.runEvidence.legacyLapCount) {
+      const first = spans[0];
+      if (!first?.length || first[0][2] !== 0 || first[0][0] > 15000) return [];
+      const laps = [];
+      let previousTime = 0;
+      for (let distance = 1000000; distance <= first.at(-1)[3]; distance += 1000000) {
+        const time = distanceBoundary(first, distance);
+        laps.push(Math.max(1, Math.round((time - previousTime) / 1000)));
+        previousTime = time;
+      }
+      return laps;
+    }
+    if (run?.source !== "gps" || !Array.isArray(run.lapSeconds) ||
+        !Number.isFinite(run.distance) || !Number.isFinite(run.duration)) return [];
+    const laps = [];
     let elapsed = 0;
-    for (const [index, seconds] of run.lapSeconds.slice(0, runBestDistances.at(-1)).entries()) {
+    const limit = spans ? run.runEvidence.legacyLapCount : run.lapSeconds.length;
+    for (const [index, seconds] of run.lapSeconds.slice(0, limit).entries()) {
       const distance = index + 1;
       if (distance > run.distance || !Number.isSafeInteger(seconds) || seconds < 1) break;
       elapsed += seconds;
-      // Native lap durations round each split to seconds and the overall active time rounds down.
+      // Old native checkpoints round each lap to whole seconds.
       if (elapsed > run.duration + Math.ceil(distance / 2)) break;
+      laps.push(seconds);
+    }
+    return laps;
+  }
+
+  function runDistanceTimes(run) {
+    const spans = distanceEvidenceSpans(run);
+    const result = {};
+    if (spans && !run.runEvidence.legacyLapCount) {
+      const first = spans[0];
+      if (!first?.length || first[0][2] !== 0 || first[0][0] > 15000) return result;
+      for (const distance of runBestDistances) {
+        if (distance * 1000000 > first.at(-1)[3]) break;
+        result[distance] = Math.max(1, Math.round(distanceBoundary(first, distance * 1000000) / 1000));
+      }
+      return result;
+    }
+    let elapsed = 0;
+    for (const [index, seconds] of runStartLapSeconds(run).slice(0, runBestDistances.at(-1)).entries()) {
+      const distance = index + 1;
+      elapsed += seconds;
       if (runBestDistances.includes(distance)) result[distance] = elapsed;
     }
     return result;
   }
 
+  function runRollingDistanceTimes(run) {
+    const result = {};
+    for (const span of distanceEvidenceSpans(run) ?? []) {
+      const first = span[0][2];
+      const last = span.at(-1)[3];
+      for (const distance of runBestDistances) {
+        const length = distance * 1000000;
+        if (last - first < length) break;
+        let best = Infinity;
+        // Duration is piecewise linear; its minimum begins or ends on a measured boundary.
+        for (const row of span) for (const at of [row[2], row[3]]) {
+          for (const start of [at, at - length]) {
+            const end = start + length;
+            if (start < first || end > last) continue;
+            best = Math.min(best, distanceBoundary(span, end) - distanceBoundary(span, start, true));
+          }
+        }
+        if (best !== Infinity) {
+          const seconds = Math.max(1, Math.round(best / 1000));
+          result[distance] = Math.min(result[distance] ?? Infinity, seconds);
+        }
+      }
+    }
+    return result;
+  }
+
+  function runGpsGaps(run) {
+    if (run?.source !== "gps") return [];
+    const proof = readRunEvidence(run.runEvidence);
+    if (!proof) return [];
+    if (proof.gaps) {
+      const gaps = [];
+      for (const [from, to, distance] of proof.gaps) {
+        const meters = distance / 1000;
+        const previous = gaps.at(-1);
+        if (previous?.to === from && previous.meters === meters) previous.to = to;
+        else gaps.push({ from, to, meters });
+      }
+      return gaps;
+    }
+    const spans = distanceEvidenceSpans({ ...run,
+      distance: (proof.segments.at(-1)?.[3] ?? 0) / 1000000,
+      duration: Math.floor(proof.activeMillis / 1000),
+    });
+    const gaps = [];
+    let previous = null;
+    for (const span of spans) {
+      const first = span[0];
+      if (previous ? first[0] > previous[1] : first[0] > 15000) {
+        gaps.push({ from: previous?.[1] ?? 0, to: first[0], meters: first[2] / 1000 });
+      }
+      previous = span.at(-1);
+    }
+    if (proof.activeMillis - (previous?.[1] ?? 0) > 15000) gaps.push({
+      from: previous?.[1] ?? 0, to: proof.activeMillis, meters: (previous?.[3] ?? 0) / 1000,
+    });
+    return gaps;
+  }
+
   function runningBests(runs) {
-    const result = { distance: 0, duration: 0, pace: 0, times: {} };
+    const result = { distance: 0, duration: 0, pace: 0, times: {}, rollingTimes: {} };
     for (const run of runs) {
       const distance = round(positiveNumber(run.distance), 3);
       const duration = positiveNumber(run.duration);
@@ -838,6 +995,9 @@
       }
       for (const [fixedDistance, seconds] of Object.entries(runDistanceTimes(run))) {
         if (!result.times[fixedDistance] || seconds < result.times[fixedDistance]) result.times[fixedDistance] = seconds;
+      }
+      for (const [fixedDistance, seconds] of Object.entries(runRollingDistanceTimes(run))) {
+        if (!result.rollingTimes[fixedDistance] || seconds < result.rollingTimes[fixedDistance]) result.rollingTimes[fixedDistance] = seconds;
       }
     }
     return result;
@@ -896,20 +1056,26 @@
     const value = runningBests([run]);
     const latest = history[0];
     const latestTimes = {};
+    const latestRollingTimes = {};
     for (const recent of history) {
       for (const [distance, seconds] of Object.entries(runDistanceTimes(recent))) latestTimes[distance] ??= seconds;
-      if (runBestDistances.every(distance => latestTimes[distance] || !value.times[distance])) break;
+      for (const [distance, seconds] of Object.entries(runRollingDistanceTimes(recent))) latestRollingTimes[distance] ??= seconds;
+      if (runBestDistances.every(distance => (latestTimes[distance] || !value.times[distance]) &&
+        (latestRollingTimes[distance] || !value.rollingTimes[distance]))) break;
     }
     return [
       ...difference("移動距離", previous.distance, value.distance, "km").map(item => ({ ...item, latest: latest?.distance || null })),
       ...difference("運動時間", previous.duration, value.duration, "秒").map(item => ({ ...item, latest: latest?.duration || null })),
       ...runBestDistances.flatMap(distance => difference(`${distance} km`, previous.times[distance], value.times[distance], "秒", true)
         .map(item => ({ ...item, latest: latestTimes[distance] ?? null, fixedDistance: distance }))),
+      ...runBestDistances.flatMap(distance => difference(`途中の最速 ${distance} km`, previous.rollingTimes[distance], value.rollingTimes[distance], "秒", true)
+        .map(item => ({ ...item, latest: latestRollingTimes[distance] ?? null, fixedDistance: distance }))),
     ];
   }
 
   const training = Object.freeze({
     activityDay, alternatives, available, bests, catalog, compareRun, compareWorkout, defaults, runDistanceTimes, runBestDistances,
+    readRunEvidence, runRollingDistanceTimes, runStartLapSeconds, runGpsGaps,
     estimatedSeconds, exerciseTarget, labels, localDate, performance, plan, profile, shortenToFit, week, weeklyTarget,
     regionNames, deviceNames, readCustomExercises, setCustomExercises, setValue, workingSet, movementDiagram,
   });

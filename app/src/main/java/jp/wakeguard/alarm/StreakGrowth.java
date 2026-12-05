@@ -14,6 +14,7 @@ public final class StreakGrowth {
     private static final String TRAINING_DAYS = "linked_training_days";
     private static final String COMPLETION_DAYS = "linked_training_completion_days";
     private static final String LEGACY_TRAINING_FILE = "wakeguard_training_days_v1";
+    private static final String OWNED_TRAINING = "rep_lift_owned_day:";
     private StreakGrowth() {}
 
     private static SharedPreferences p(Context c){return c.getSharedPreferences(FILE,Context.MODE_PRIVATE);}
@@ -50,13 +51,24 @@ public final class StreakGrowth {
     }
 
     static synchronized Set<String> linkedTrainingDays(Context c) {
+        Set<String> days = legacySharedDays(c);
+        for (java.util.Map.Entry<String, ?> entry : p(c).getAll().entrySet()) {
+            String key = entry.getKey();
+            if (key.startsWith(OWNED_TRAINING) && entry.getValue() instanceof Long && (Long) entry.getValue() > 0L) {
+                days.add(key.substring(key.lastIndexOf(':') + 1));
+            }
+        }
+        return days;
+    }
+
+    static Set<String> legacySharedDays(Context c) {
         Set<String> days = new HashSet<>(p(c).getStringSet(TRAINING_DAYS, Collections.emptySet()));
         days.addAll(legacyTrainingDays(c));
         return days;
     }
 
     static synchronized boolean restoreTrainingDays(Context c, Set<String> incoming) {
-        Set<String> days = linkedTrainingDays(c);
+        Set<String> days = legacySharedDays(c);
         return !days.addAll(incoming) || p(c).edit().putStringSet(TRAINING_DAYS, days).commit();
     }
 
@@ -65,19 +77,42 @@ public final class StreakGrowth {
         SharedPreferences prefs = p(c);
         String value = day.toString();
         Set<String> completions = new HashSet<>(prefs.getStringSet(COMPLETION_DAYS, Collections.emptySet()));
-        if (!completions.add(value) || legacyTrainingDays(c).contains(value)) return true;
-        Set<String> days = linkedTrainingDays(c);
-        days.add(value);
+        if (legacyTrainingDays(c).contains(value)) return true;
+        boolean firstCompletion = completions.add(value);
+        Set<String> days = legacySharedDays(c);
+        if (!days.add(value) && !firstCompletion) return true;
         SharedPreferences.Editor edit = prefs.edit()
                 .putStringSet(TRAINING_DAYS, days)
                 .putStringSet(COMPLETION_DAYS, completions);
         long epochDay = day.toEpochDay();
-        if (!Prefs.wasSuccessful(c, day) && lastGrowthDay(c, prefs) != epochDay) increaseLevel(prefs, edit);
+        if (firstCompletion && !Prefs.wasSuccessful(c, day) && lastGrowthDay(c, prefs) != epochDay) increaseLevel(prefs, edit);
         return edit.commit();
     }
 
+    static synchronized long updateOwnedTrainingDay(Context c, String owner, LocalDate day, long revision,
+                                                     boolean present, boolean reward) {
+        ensure(c);
+        SharedPreferences prefs = p(c);
+        String value = day.toString();
+        String key = OWNED_TRAINING + owner + ":" + value;
+        long previous = prefs.getLong(key, 0L);
+        if (Math.abs(previous) >= revision) return previous;
+        long stored = present ? revision : -revision;
+        SharedPreferences.Editor edit = prefs.edit().putLong(key, stored);
+        if (present && reward) {
+            Set<String> completions = new HashSet<>(prefs.getStringSet(COMPLETION_DAYS, Collections.emptySet()));
+            if (completions.add(value)) {
+                edit.putStringSet(COMPLETION_DAYS, completions);
+                if (!Prefs.wasSuccessful(c, day) && lastGrowthDay(c, prefs) != day.toEpochDay()
+                        && !legacyTrainingDays(c).contains(value)) increaseLevel(prefs, edit);
+            }
+        }
+        if (!edit.commit()) throw new IllegalStateException("Could not save the activity day");
+        return stored;
+    }
+
     static boolean isLocalTrainingState(String file, String key) {
-        return FILE.equals(file) && (TRAINING_DAYS.equals(key) || COMPLETION_DAYS.equals(key));
+        return FILE.equals(file) && key != null && (TRAINING_DAYS.equals(key) || COMPLETION_DAYS.equals(key) || key.startsWith(OWNED_TRAINING));
     }
 
     private static Set<String> legacyTrainingDays(Context c) {

@@ -20,6 +20,9 @@
     <queries>
         <package android:name="jp.wakeguard.alarm" />
         <provider android:authorities="jp.wakeguard.alarm.replift" />
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
 
     <application

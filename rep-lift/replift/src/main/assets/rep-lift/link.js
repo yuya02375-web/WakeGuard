@@ -91,6 +91,36 @@
       <span class="link-metric-cta">日別内訳</span></button>`;
   }
 
+  const deliveryLabels = { pending: "共有待ち", reflected: "反映済み", legacy: "反映済み（旧形式）", needsUpdate: "訂正には更新が必要" };
+  const deliveryLimit = 14;
+  const deliveryPages = { settings: 1, today: 1 };
+  const deliveryOpen = { settings: false, today: false };
+
+  function sharedRecordButton(day) {
+    return `<button type="button" class="button ghost link-small-action" data-wakeguard-action="record-day" data-day="${day}">この日の運動記録</button>`;
+  }
+
+  function detailDelivery(day, row) {
+    if (!row) return "";
+    const waiting = row.status === "pending" || row.status === "needsUpdate";
+    const label = row.legacyPresent && !row.present && row.status === "reflected" ? "旧形式の共有分は保持" : deliveryLabels[row.status];
+    return `<small class="link-delivery-status">${label}</small>
+      ${waiting ? `<button type="button" class="button ghost link-small-action" data-wakeguard-action="retry-day" data-day="${day}">この日を再試行</button>` : ""}`;
+  }
+
+  function deliveryList(placement) {
+    const rows = globalThis.repLiftSharedActivity?.() ?? [];
+    if (!rows.length) return "";
+    const limit = deliveryPages[placement] * deliveryLimit;
+    const waiting = rows.filter(row => row.status === "pending" || row.status === "needsUpdate").length;
+    return `<details class="link-delivery" data-link-delivery ${deliveryOpen[placement] ? "open" : ""}>
+      <summary>日付ごとの共有状況${waiting ? ` · 未反映 ${waiting}日` : ""}</summary>
+      <ol class="link-detail-list">${rows.slice(0, limit).map(row => `<li>${dateRange(1, row.day, row.day)}
+        ${row.present ? sharedRecordButton(row.day) : ""}${detailDelivery(row.day, row)}</li>`).join("")}</ol>
+      ${rows.length > limit ? action("delivery-more", "さらに表示", "ghost") : ""}
+    </details>`;
+  }
+
   function detailMarkup(placement) {
     const detail = details[placement];
     const id = `wakeguard-streak-days-${placement}`;
@@ -105,6 +135,8 @@
     }[detail.status];
     const older = ready && detail.first > detail.range.first;
     const newer = ready && detail.last < detail.range.last;
+    const delivery = new Map((globalThis.repLiftSharedActivity?.() ?? []).map(row => [row.day, row]));
+    const localDays = new Set(globalThis.repLiftActivityDays?.() ?? []);
     return `<section class="link-detail" id="${id}" aria-labelledby="${id}-title">
       <div class="link-detail-head"><h4 id="${id}-title" tabindex="-1">${metricLabels[detail.metric]}の日別内訳</h4>
         ${action("streak-close", "閉じる", "ghost")}</div>
@@ -114,7 +146,9 @@
         ${older || newer ? `<div class="link-detail-pages">${newer ? action("streak-newer", "新しい日", "ghost") : ""}
           ${older ? action("streak-older", "古い日", "ghost") : ""}</div>` : ""}
         <ol class="link-detail-list">${detail.days.slice().reverse().map((row) => `<li>
-          ${dateRange(1, row.day, row.day)}<span>${sourceLabels[row.sources]}</span></li>`).join("")}</ol>` : ""}
+          ${dateRange(1, row.day, row.day)}<span>${sourceLabels[row.sources]}</span>
+          ${localDays.has(row.day) ? sharedRecordButton(row.day) : ""}
+          ${detailDelivery(row.day, delivery.get(row.day))}</li>`).join("")}</ol>` : ""}
     </section>`;
   }
 
@@ -215,6 +249,7 @@
             ${sharedMetric("best", best, placement)}
           </div>
           ${detailMarkup(placement)}
+          ${deliveryList(placement)}
           <p class="link-note">WakeGuardの起床成功日と、連携で共有された運動日を集計します。同じ日は1日と数えます。</p>
           </div>
         </details>
@@ -238,7 +273,7 @@
     const bridge = globalThis.RepLiftNative;
     return `<section class="card link-card link-${settings ? "settings" : "today"}${linked ? " link-connected" : ""}" data-replift-wakeguard="${settings ? "settings" : "today"}" aria-busy="${Boolean(pending)}">
       <header class="link-heading"><span class="link-icon">${linkIcon}</span><h2>WakeGuard 連携</h2>${linked ? '<span class="link-badge">連携中</span>' : ""}</header>
-      ${linked ? linkedContent(settings) : disconnectedContent(bridge)}
+      ${linked ? linkedContent(settings) : disconnectedContent(bridge) + (snapshot.enabled ? deliveryList(placement) : "")}
       <p class="link-feedback" role="status" ${message || pending ? "" : "hidden"}>${message || "処理中です。"}</p>
     </section>`;
   }
@@ -246,16 +281,19 @@
   function paint() {
     for (const item of document.querySelectorAll("[data-replift-wakeguard]")) {
       const focusedAction = item.contains(document.activeElement) ? document.activeElement.dataset.wakeguardAction : "";
-      const focusedSummary = document.activeElement === item.querySelector("summary");
+      const focusedDay = focusedAction ? document.activeElement.dataset.day : "";
+      const summary = document.activeElement;
+      const focusedSummary = item.contains(summary) && summary.matches?.("summary")
+        ? (summary.parentElement.hasAttribute("data-link-delivery") ? "[data-link-delivery]" : "[data-link-accordion]") : null;
       const template = document.createElement("template");
       template.innerHTML = card(item.dataset.repliftWakeguard);
       const next = template.content.firstElementChild;
       item.replaceWith(next);
       if (focusedAction && !pending) {
-        const action = next.querySelector(`[data-wakeguard-action="${focusedAction}"]`);
+        const action = next.querySelector(`[data-wakeguard-action="${focusedAction}"]${focusedDay ? `[data-day="${focusedDay}"]` : ""}`);
         (action ?? next.querySelector(".link-detail h4"))?.focus({ preventScroll: true });
       }
-      if (focusedSummary) next.querySelector("summary")?.focus({ preventScroll: true });
+      if (focusedSummary) next.querySelector(focusedSummary + " > summary")?.focus({ preventScroll: true });
     }
   }
 
@@ -265,6 +303,7 @@
     pending = "";
     message = "";
     snapshot = value;
+    globalThis.repLiftSharedConnection?.(value);
     const linked = snapshot.enabled && snapshot.status === "connected";
     if (linked) lastSync = new Date();
     for (const [placement, detail] of Object.entries(details)) {
@@ -291,9 +330,9 @@
 
   document.addEventListener("toggle", (event) => {
     const details = event.target;
-    if (!details.matches?.("[data-link-accordion]") || !details.isConnected) return;
+    if (!details.matches?.("[data-link-accordion],[data-link-delivery]") || !details.isConnected) return;
     const card = details.closest("[data-replift-wakeguard]");
-    if (card) expanded[card.dataset.repliftWakeguard] = details.open;
+    if (card) (details.hasAttribute("data-link-delivery") ? deliveryOpen : expanded)[card.dataset.repliftWakeguard] = details.open;
   }, true);
 
   document.addEventListener("click", (event) => {
@@ -303,6 +342,21 @@
     const name = target.dataset.wakeguardAction;
     const card = target.closest("[data-replift-wakeguard]");
     const placement = card?.dataset.repliftWakeguard;
+    if (name === "record-day") {
+      globalThis.repLiftOpenSharedRecord?.(target.dataset.day);
+      return;
+    }
+    if (name === "retry-day") {
+      globalThis.repLiftRetryShareDay?.(target.dataset.day);
+      if ((snapshot.status !== "connected" || snapshot.syncVersion < 2) && typeof bridge.refreshWakeGuard === "function") bridge.refreshWakeGuard();
+      return;
+    }
+    if (name === "delivery-more" && placement) {
+      deliveryOpen[placement] = true;
+      deliveryPages[placement] += 1;
+      paint();
+      return;
+    }
     if (placement && name.startsWith("streak-")) {
       const detail = details[placement];
       expanded[placement] = true;
@@ -350,7 +404,8 @@
           setDetail("settings", null);
         }
         const days = name === "connect" ? globalThis.repLiftActivityDays?.() ?? [] : [];
-        bridge.setWakeGuardLinked(name === "connect", JSON.stringify(days));
+        if (typeof bridge.setWakeGuardLinkEnabled === "function") bridge.setWakeGuardLinkEnabled(name === "connect");
+        else bridge.setWakeGuardLinked(name === "connect", JSON.stringify(days));
       }
     } catch {
       clearTimeout(pendingTimer);
@@ -358,7 +413,7 @@
     }
   });
 
-  globalThis.RepLiftLink = Object.freeze({ card });
+  globalThis.RepLiftLink = Object.freeze({ card, paint });
   globalThis.__repliftWakeGuardState = applyState;
   globalThis.__repliftWakeGuardStreakDays = finishDetail;
 }());

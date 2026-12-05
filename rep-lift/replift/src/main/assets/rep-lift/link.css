@@ -132,6 +132,8 @@
 .link-detail-list { margin: 6px 0 0; padding: 0; list-style: none; }
 .link-detail-list li {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 8px 0;
@@ -140,6 +142,10 @@
 }
 .link-detail-list time { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
 .link-detail-list span { color: var(--muted); text-align: end; }
+.link-delivery { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
+.link-delivery summary { cursor: pointer; font-size: .87rem; }
+.link-delivery-status { color: var(--muted); }
+.link-small-action { min-height: 44px; padding: 5px 8px; font-size: .8rem; }
 
 @container (min-width: 500px) {
   .link-companion { grid-template-columns: 166px minmax(0, 1fr); gap: 18px; padding: 12px; }

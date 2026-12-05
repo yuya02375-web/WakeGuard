@@ -15,8 +15,8 @@ from verify_rep_lift_link import (
     save_run, shell, tap, tap_label, tap_settings_control, visible_nodes, write_test_preferences,
 )
 
-BASELINE = "test-apks/REP-LIFT-3.0.0.apk"
-RELEASE = "android-release/REP-LIFT-3.1.0.apk"
+BASELINE = "test-apks/REP-LIFT-3.1.0.apk"
+RELEASE = "android-release/REP-LIFT-3.2.0.apk"
 CHECKPOINT = f"/data/user/0/{TRAINING}/shared_prefs/gps_run.xml"
 GOAL_SECONDS = 600
 GOAL_NOTIFICATION_ID = 7331
@@ -39,7 +39,7 @@ def verify_upgrade():
     root_test_emulator()
     shell("wm", "density", "320")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
-    adb("install", "-r", "android-release/WakeGuard-2.17.55-link.apk")
+    adb("install", "-r", "android-release/WakeGuard-2.17.56-link.apk")
     adb("install", BASELINE)
     launch(TRAINING)
     save_run(10)
@@ -61,7 +61,7 @@ def verify_upgrade():
     read_node("1セット目 · 7回", exact=False, scroll=True)
 
     adb("install", "-r", RELEASE)
-    assert "versionName=3.1.0" in shell("dumpsys", "package", TRAINING)
+    assert "versionName=3.2.0" in shell("dumpsys", "package", TRAINING)
     launch(TRAINING)
     tap_label("筋トレを再開")
     read_node("1セット目 · 7回", exact=False, scroll=True)
@@ -89,6 +89,7 @@ def verify_mobile_actions():
     shell("wm", "size", "640x1136")
     shell("wm", "density", "320")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
+    shell("pm", "grant", TRAINING, "android.permission.POST_NOTIFICATIONS")
     try:
         shell("cmd", "uimode", "night", "no")
         launch(TRAINING)
@@ -99,6 +100,10 @@ def verify_mobile_actions():
         read_node("セットを記録")
         tap_label("回数を1増やす")
         tap_label("セットを記録")
+        verify_workout_rest_notice()
+        shell("pm", "revoke", TRAINING, "android.permission.POST_NOTIFICATIONS")
+        launch(TRAINING)
+        tap_label("筋トレを再開")
         tap_label("終了・保存", scroll=True)
         tap_label("保存する", scroll=True)
         read_node("運動を記録しました", exact=False, scroll=True)
@@ -149,6 +154,28 @@ def verify_mobile_actions():
     print("Verified compact Android screen, keyboard, accessibility labels and large text", flush=True)
 
 
+def verify_workout_rest_notice():
+    deadline = time.monotonic() + 6
+    marker = f"|{TRAINING}|7365|"
+    while time.monotonic() < deadline:
+        if marker in shell("dumpsys", "notification", "--noredact"):
+            break
+        time.sleep(0.3)
+    else:
+        raise AssertionError("Saved workout rest did not create its native notification")
+    shell("input", "keyevent", "KEYCODE_SLEEP")
+    assert marker in shell("dumpsys", "notification", "--noredact"), "Workout rest notification disappeared with the display locked"
+    shell("input", "keyevent", "KEYCODE_WAKEUP")
+    shell("wm", "dismiss-keyguard")
+    shell("cmd", "statusbar", "expand-notifications")
+    try:
+        tap(read_node("セット間の休憩", exact=True, scroll=True))
+    finally:
+        shell("cmd", "statusbar", "collapse")
+    read_node(("1セット目 · 1回", "スクワット 1回 を記録"), exact=False, scroll=True, package=TRAINING)
+    print("Verified saved workout rest countdown and return to the same set from the Android notification", flush=True)
+
+
 def verify_compact_week():
     read_node("次の週")
     width = int(re.findall(r"(\d+)x\d+", shell("wm", "size"))[-1])
@@ -166,6 +193,28 @@ def verify_compact_week():
             return
         time.sleep(0.5)
     raise AssertionError(f"Expected seven visible date controls: {[(node.get('class'), node.get('text'), node.get('content-desc'), node.get('bounds')) for node in nodes]}")
+
+
+def verify_split_workout():
+    adb("install", "-r", RELEASE)
+    shell("wm", "density", "320")
+    launch(TRAINING)
+    tap_label("予定")
+    tap_label("プランを作る", scroll=True)
+    tap_label("プランを確認する", scroll=True)
+    tap_label("このプランを始める", scroll=True)
+    tap_label("今日")
+    tap_settings_control("短縮版で始める")
+    tap_label("回数を1増やす")
+    tap_label("セットを記録")
+    tap_label("終了・保存", scroll=True)
+    tap_label("保存する", scroll=True)
+    read_node("一部実施", exact=False, scroll=True)
+    launch(TRAINING)
+    read_node("セット実施", exact=False)
+    tap_settings_control("残りを再開")
+    read_node("セットを記録")
+    print("Verified Android preserved a partial plan and restarted its remaining sets after a cold launch", flush=True)
 
 
 def checkpoint():
@@ -362,6 +411,7 @@ def verify_background_run():
         )
         assert locked["elapsedMillis"] > started["elapsedMillis"]
         assert len(locked.get("route", [])) >= 2, locked
+        assert locked["runEvidence"]["segments"][-1][3] > 0 and "elapsedMillis" in locked["runEvidence"], locked
         test_location(36.0000, 141.0000)
         time.sleep(6)
         assert checkpoint()["distanceMeters"] - locked["distanceMeters"] < 100
@@ -380,6 +430,7 @@ def verify_background_run():
     notification_action("再開")
     resumed = await_checkpoint(lambda value: value["phase"] == "running", "Notification did not resume GPS")
     assert resumed["id"] == started["id"]
+    assert resumed["manualPausedMillis"] > 0, resumed
 
     accelerated_elapsed = advance_emulator_checkpoint(started["id"])
     launch(TRAINING)
@@ -535,7 +586,9 @@ def verify_distance_goal():
 
     def edit(run):
         run.update(elapsedMillis=1100000, distanceMeters=2990, lapDistanceMeters=990,
-                   lapStartedAtActiveMillis=700000, lapSeconds=[350, 350])
+                   lapStartedAtActiveMillis=700000, lapSeconds=[350, 350], paceCue="1km",
+                   paceCueVibration=True, lastPaceCueBucket=2)
+        run.pop("runEvidence", None)
 
     edit_emulator_checkpoint(started["id"], edit)
     launch(TRAINING)
@@ -550,9 +603,11 @@ def verify_distance_goal():
         fix(1)
         time.sleep(3.5)
         fix(2)
-        reached = await_checkpoint(lambda value: value["distanceMeters"] >= 3000 and value["goalNotified"],
+        reached = await_checkpoint(lambda value: value["distanceMeters"] >= 3000 and value["goalNotified"]
+                                   and value.get("lastPaceCueBucket") == 3,
                                    "Android location fixes did not cross the 3 km goal")
         assert reached["id"] == started["id"]
+        assert reached["runEvidence"]["legacyLapCount"] == 2, reached
         await_goal_notification("ランの距離目標を達成", "3 kmに到達しました")
         assert_screen_off()
     finally:
@@ -587,6 +642,9 @@ def verify_interval_denial():
 
 
 def main():
+    if "--split-workout" in sys.argv:
+        verify_split_workout()
+        return
     if "--ui-only" in sys.argv:
         verify_mobile_actions()
         return

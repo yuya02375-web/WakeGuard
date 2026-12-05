@@ -12,9 +12,9 @@ from PIL import Image, ImageChops
 
 TRAINING = "jp.replift.training"
 WAKE = "jp.wakeguard.alarm"
-REP_LIFT_APK = "android-release/REP-LIFT-3.1.0.apk"
-WAKEGUARD_APK = "android-release/WakeGuard-2.17.55-link.apk"
-LEGACY_WAKEGUARD_APK = "test-apks/WakeGuard-2.17.54-link.apk"
+REP_LIFT_APK = "android-release/REP-LIFT-3.2.0.apk"
+WAKEGUARD_APK = "android-release/WakeGuard-2.17.56-link.apk"
+LEGACY_WAKEGUARD_APK = "test-apks/WakeGuard-2.17.55-link.apk"
 SCATTERED_WAKE_DAYS = [*range(1, 9), *range(44, 65), *range(70, 112, 2)]
 
 
@@ -233,6 +233,19 @@ def read_shared_count(label, count):
         read_node((str(count), f"{count}日", f"{count} 日"), scroll=True)
 
 
+def wait_owned_day(day, present):
+    filename = f"/data/user/0/{WAKE}/shared_prefs/wakeguard_streak_growth_v1.xml"
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        prefs = ElementTree.fromstring(shell("cat", filename))
+        values = [int(node.get("value")) for node in prefs.findall("long")
+                  if node.get("name", "").startswith("rep_lift_owned_day:") and node.get("name").endswith(":" + day.isoformat())]
+        if values and any(value > 0 for value in values) == present:
+            return
+        time.sleep(0.3)
+    raise AssertionError(f"WakeGuard did not commit the expected owned state for {day}")
+
+
 def verify_wakeguard_update():
     today = seed_wake_history(range(1, 51))
     launch_link_settings()
@@ -242,7 +255,8 @@ def verify_wakeguard_update():
     tap_settings_control("WakeGuardとの共有ストリーク")
     read_shared_count("共有の現在", 50)
     tap_settings_control("共有の現在", exact=False)
-    read_node("日別内訳を見るには WakeGuard を 2.17.55 以降に更新してください。", exact=False, scroll=True)
+    read_node("共有の現在の日別内訳", scroll=True)
+    read_node("起床成功", exact=True, scroll=True)
     print("Verified new REP LIFT handles legacy WakeGuard with 50 shared wake days", flush=True)
 
     adb("install", "-r", WAKEGUARD_APK)
@@ -330,6 +344,9 @@ def main():
     read_node("この端末で運動した日", exact=False, scroll=True)
     read_node(("1", "1日", "1 日"))
     read_node("Lv. 52", exact=False, scroll=True)
+    tap_settings_control("日付ごとの共有状況", exact=False)
+    read_node("反映済み", exact=True, scroll=True)
+    wait_owned_day(saved_day, True)
     tap_settings_control("WakeGuardとの共有ストリーク")
     tap_settings_control("共有の現在", exact=False)
     read_node("REP LIFTから共有された運動", exact=True, scroll=True)
@@ -343,6 +360,25 @@ def main():
     tap_settings_control("共有の現在", exact=False)
     read_node("両方", exact=True, scroll=True)
     print("Verified wake + exercise on the same date counts once and displays both sources", flush=True)
+
+    # Removing one of two activities must keep the shared day. Removing the last activity retracts
+    # only its verified exercise source. The independently recorded wake is still present.
+    tap_label("進捗")
+    tap_label("履歴")
+    for remains in (True, False):
+        tap_settings_control("ランニング")
+        tap_settings_control("記録を削除")
+        tap_settings_control("記録を削除する")
+        read_node("運動の記録を削除しました。", exact=True)
+        wait_owned_day(saved_day, remains)
+    launch_link_settings()
+    tap_settings_control("WakeGuardとの共有ストリーク")
+    read_shared_count("共有の現在", 9)
+    tap_settings_control("共有の現在", exact=False)
+    read_node("起床成功", exact=True, scroll=True)
+    assert not any(label_matches(node, "両方", True) for node in visible_nodes())
+    read_node("Lv. 52", exact=False, scroll=True)
+    print("Verified last-record retraction keeps the same day's wake and the earned dragon level", flush=True)
 
     launch(WAKE)
     read_node(("現在の連続 9日", "Current 9 days"), exact=False, scroll=True)
