@@ -290,6 +290,8 @@ def verify_camera(args):
     else:
         waiting = ("最初の姿勢をとってください", "計測中") if args.fixture_still else "横から全身を映してください"
         read_node(waiting, package=TRAINING)
+        if not args.fixture_still:
+            read_node("全身・向き・開始姿勢を確認中", package=TRAINING)
         time.sleep(2)
         assert read_node(CAMERA_REVIEW, package=TRAINING).get("enabled") == "false"
         read_node("計測 0 回", package=TRAINING)

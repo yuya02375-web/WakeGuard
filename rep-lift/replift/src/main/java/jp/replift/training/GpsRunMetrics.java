@@ -9,6 +9,8 @@ final class GpsRunMetrics {
     private static final long MAX_FIX_AGE_MS = 20_000;
     private static final long MAX_FIX_GAP_MS = 30_000;
     private static final double MAX_SPEED_METERS_PER_SECOND = 12;
+    private static final long STATIONARY_CONFIRM_MS = 5_000;
+    private static final double STATIONARY_RADIUS_METERS = 1.5;
     static final int MAX_EVIDENCE_SEGMENTS = 30_000;
 
     enum Quality { GOOD, WEAK, STALE }
@@ -29,6 +31,7 @@ final class GpsRunMetrics {
     private final List<Evidence> evidence = new ArrayList<>();
     private long trustedMillis;
     private long movingMillis;
+    private long stationaryThroughActiveMillis;
     private long lastTrustedFix = -1L;
     private long lastTrustedActive = -1L;
     private final List<Gap> gaps = new ArrayList<>();
@@ -64,6 +67,7 @@ final class GpsRunMetrics {
         if (lastTrustedFix >= 0 && fixTime - lastTrustedFix >= MAX_FIX_GAP_MS) resetBaseline();
         if (baseline == null || current.time() - baseline.time() >= MAX_FIX_GAP_MS) {
             observeTrust(fixTime, activeMillis);
+            stationaryThroughActiveMillis = current.activeMillis();
             baseline = current;
             return Quality.GOOD;
         }
@@ -74,13 +78,17 @@ final class GpsRunMetrics {
         if (meters / (interval / 1000.0) > MAX_SPEED_METERS_PER_SECOND) return Quality.WEAK;
         observeTrust(fixTime, activeMillis);
         if (meters < Math.max(5, (baseline.accuracy() + current.accuracy()) * 0.55)) {
+            // Keep the same distance baseline so small, consecutive steps can accumulate.
+            if (interval >= STATIONARY_CONFIRM_MS && meters <= STATIONARY_RADIUS_METERS) {
+                stationaryThroughActiveMillis = current.activeMillis();
+            }
             return Quality.GOOD;
         }
 
         segment = new Segment(baseline.latitude(), baseline.longitude(), current.latitude(), current.longitude(),
                 baseline.activeMillis(), current.activeMillis(), interval, meters);
         long fromMillimeters = Math.round(distanceMeters * 1000.0);
-        movingMillis += Math.max(0, segment.toActive() - segment.fromActive());
+        movingMillis += Math.max(0, segment.toActive() - stationaryThroughActiveMillis);
         distanceMeters += meters;
         if (evidence.size() < MAX_EVIDENCE_SEGMENTS && segment.toActive() > segment.fromActive()) {
             evidence.add(new Evidence(segment.fromActive(), segment.toActive(), fromMillimeters,
@@ -99,6 +107,7 @@ final class GpsRunMetrics {
             lapDistanceMeters += meters;
         }
         baseline = current;
+        stationaryThroughActiveMillis = current.activeMillis();
         return Quality.GOOD;
     }
 

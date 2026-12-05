@@ -55,6 +55,17 @@ public final class VerifyGpsRunMetrics {
     }
 
     private static void verifyDistanceEvidence() {
+        GpsRunMetrics restarted = new GpsRunMetrics();
+        fix(restarted, 0, 3, 0);
+        fix(restarted, 50, 3, 10_000);
+        fix(restarted, 50, 3, 15_000);
+        fix(restarted, 50, 3, 20_000);
+        fix(restarted, 65, 3, 25_000);
+        require(restarted.trustedMillis() == 25_000 && restarted.movingMillis() == 15_000,
+                "Resumed movement included time already observed at a stop");
+        require(Math.abs(restarted.distanceMeters() - 65) < 0.001 && restarted.gaps(25_000).isEmpty(),
+                "A credible stop changed measured distance or introduced a GPS gap");
+
         GpsRunMetrics metrics = new GpsRunMetrics();
         fix(metrics, 0, 3, 0);
         fix(metrics, 50, 3, 10_000);

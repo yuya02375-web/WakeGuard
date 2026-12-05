@@ -460,6 +460,7 @@ function todayView() {
         : scheduledRun ? `<p class="first-set">${describeCourseRun(slot.run)}</p>`
         : plan ? '<p class="first-set">今の条件に合う種目がありません。部位か器具を変更できます。</p>' : ""}
         ${command}
+        ${plan && program ? goalAvailabilityNote(program) : ""}
         ${!draft && !run && (!complete || !program) && !restDay ? `<div class="daily-secondary action-row">
           ${scheduledRun ? button("内容を変える", "edit-plan-day", { kind: "ghost", glyph: "edit", extra: `data-day="${day}"` })
           : button("内容を変える", "today-menu", { kind: "ghost", glyph: "edit" })}
@@ -731,7 +732,7 @@ function sessionView() {
         <div class="session-context"><span>${escape([draft.title !== ex.name ? draft.title : "", draft.mode && draft.mode !== "straight" ? planMode : ""].filter(Boolean).join(" · "))}</span>
           <span>${draft.setKind === "warmup" ? "ウォームアップ" : "本番"} ${setNumber}／${item.sets}セット</span></div>
         ${section(escape(ex.name), "", canDefer && !resting && !draft.elapsedStart ? button("あとで戻る", "defer-exercise", { kind: "ghost" }) : "")}
-        <div class="set-reference"><div><span>${target !== item.target ? "今回の目安" : "目標"}</span><strong>${sides ? "片側 " : ""}${number(target)}${unit(ex)}</strong></div>
+        <div class="set-reference"><div><span id="set-target-label">${target !== item.target ? "今回の目安" : "目標"}</span><strong id="set-target">${sides ? "片側 " : ""}${number(target)}${unit(ex)}</strong></div>
           <div><span>前回${ex.load ? "・同重量" : ""}</span><strong id="set-previous">—</strong></div>
           <div><span>自己ベスト</span><strong id="set-best">—</strong></div>
         </div>
@@ -807,8 +808,12 @@ function updateSetBest(draft = activeDraft()) {
   const best = $("#set-best");
   const delta = $("#set-delta");
   if (!latest || !best || !draft || view !== "session") return;
-  const ex = T.catalog[currentItem(draft).id];
+  const item = currentItem(draft);
+  const ex = T.catalog[item.id];
   const side = usesSides(ex) ? draft.countSide ?? "left" : null;
+  const target = sessionTarget(draft, item, ex);
+  $("#set-target-label").textContent = target !== item.target ? "今回の目安" : "目標";
+  $("#set-target").textContent = `${side ? "片側 " : ""}${number(target)}${unit(ex)}`;
   const prior = T.performance(ex.id, data.workouts, draft.weight, side);
   const valueLabel = value => value == null ? "—" : `${side === "left" ? "左 " : side === "right" ? "右 " : ""}${number(value)}${unit(ex)}`;
   latest.textContent = valueLabel(prior.latest);
@@ -916,7 +921,9 @@ function previousWorkoutSets(ex, weight, excludeId) {
 
 function sessionTarget(draft, item, exercise) {
   if (exercise.unit !== "reps" || draft.setKind === "warmup") return item.target;
-  const first = currentGroup(draft).find(T.workingSet);
+  const first = currentGroup(draft).find(set => T.workingSet(set) &&
+    (!exercise.load || (set.weight ?? 0) === draft.weight) &&
+    (!usesSides(exercise) || Number.isInteger(set.left) && Number.isInteger(set.right)));
   if (!first || previousWorkoutSets(exercise, draft.weight, draft.id).length) return item.target;
   const reps = usesSides(exercise) ? Math.min(first.left ?? 0, first.right ?? 0) : first.reps;
   if (!reps) return item.target;
@@ -1547,6 +1554,7 @@ async function saveRun(form) {
   const meters = R.distanceGoal(plan?.goalMeters);
   const goalPaceSeconds = R.paceGoal(plan?.goalPaceSeconds);
   const intervalPlan = R.intervalPlan(plan?.intervalPlan);
+  const courseRun = currentProgram()?.slots.find(slot => slot.id === courseSlotId && slot.kind === "run")?.run;
   const intervalElapsed = measured ? Math.min(runState.seconds, validated.seconds) : validated.seconds;
   const interval = intervalPlan ? R.intervalAt(intervalPlan, intervalElapsed) : null;
   const confirmedIntervals = !measured && fields.has("intervals-completed");
@@ -1560,7 +1568,7 @@ async function saveRun(form) {
     duration: validated.seconds, distance: validated.distanceKm, source: gps ? "gps" : "manual", mode,
     ...(practice ? { practice, name: practice } : {}),
     ...(courseSlotId ? { courseSlotId } : {}),
-    ...(courseSlotId ? { prescribedRun: { goalSeconds: goal, goalMeters: meters, goalPaceSeconds, intervalPlan } } : {}),
+    ...(courseSlotId ? { prescribedRun: courseRun ?? { goalSeconds: goal, goalMeters: meters, goalPaceSeconds, intervalPlan } } : {}),
     ...(Object.hasOwn(effortNames, effort) ? { effort } : {}),
     ...(goal ? { goalSeconds: goal } : {}),
     ...(meters ? { goalMeters: meters } : {}),

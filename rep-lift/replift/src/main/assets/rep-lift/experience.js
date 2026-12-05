@@ -199,18 +199,35 @@ function courseFollowUp(program, today = T.localDate()) {
     const count = program.slots.filter(slot =>
       !slot.skipped && C.slotProgress(program, slot, data.workouts, data.runs).status === "complete").length;
     return `<section class="plan-day"><h2>プランの振り返り</h2><p>予定を完了した日 ${count}日</p>
-      <dl class="report-facts">${scores.map(score => `<div><dt>${escape(goalLabel(score.goal))}</dt>
-        <dd>開始時 ${goalQuantity(score.goal, score.baseline?.value)} → 終了時 ${goalQuantity(score.goal, score.programProgress?.value)}</dd></div>`).join("")}</dl>
+      <dl class="report-facts">${scores.map(score => {
+        const frequency = score.goal.kind === "frequency";
+        return `<div><dt>${escape(goalLabel(score.goal))}</dt>
+          <dd>${frequency ? "開始前7日" : "開始時"} ${goalQuantity(score.goal, score.courseBaseline?.value)} →
+            ${frequency ? "終了までの7日" : "終了時"} ${goalQuantity(score.goal, score.courseFinal?.value)}</dd></div>`;
+      }).join("")}</dl>
       ${button("実績を引き継いで次のプランへ", "coach-setup", { kind: "primary", glyph: "arrow" })}</section>`;
   }
-  const reentry = C.reentryDue(program, data.workouts, data.runs, today);
+  const reentry = courseReentry(program, today);
   const option = C.rescheduleOptions(program, data.workouts, data.runs, planDraftSnapshot(), today);
   if (!reentry && !option) return "";
-  return `<section class="plan-day"><h2>${reentry ? "今日から再開" : "運動日を振り替える"}</h2>
-    ${reentry ? `<p>14日以上空いたので、短い運動から戻れます。</p>
-      ${button(program.mode === "run" ? "5分のランで再開" : "短縮版で再開", "course-reentry", { kind: "primary" })}` : ""}
+  return `<section class="plan-day"><h2>${reentry ? "運動を再開" : "運動日を振り替える"}</h2>
+    ${reentry ? `<p>14日以上空きました。${displayDay(reentry.day)}に${reentry.kind === "run" ? "5分のラン" : "最大2種目を各1セット"}から始めるのがおすすめです。</p>
+      ${reentry.day === today ? button(reentry.kind === "run" ? "5分のランで再開" : "短縮版で再開", "course-reentry", { kind: "primary" }) :
+        button("再開日の予定を見る", "open-planned-day", { kind: "primary", extra: `data-day="${reentry.day}"` })}` : ""}
     ${option ? button(`${displayDay(option.slot.day)}の振り替え候補`, "course-reschedule", { extra: `data-id="${escape(option.slot.id)}"` }) : ""}
   </section>`;
+}
+
+function courseReentry(program, today = T.localDate()) {
+  if (activeDraft() || currentRun() || !C.reentryDue(program, data.workouts, data.runs, today)) return null;
+  const slot = program.slots.filter(entry => entry.day >= today && !entry.skipped &&
+    C.slotProgress(program, entry, data.workouts, data.runs).status === "open")
+    .sort((left, right) => left.day.localeCompare(right.day))[0];
+  if (slot) return { day: slot.day, kind: slot.kind ?? "strength", slot };
+  const end = C.programEnd(program);
+  let day = today;
+  while (day <= end && program.restDays?.includes(day)) day = C.offset(day, 1);
+  return day <= end ? { day, kind: program.mode === "run" ? "run" : "strength", slot: null } : null;
 }
 
 function showCourseReschedule(id) {
@@ -294,6 +311,7 @@ function editPlanDay(day) {
     </div>
     <div data-for-kind="run" ${kind === "run" ? "" : "hidden"}>
       <div class="form-grid">
+        ${select("run-mode", "ランの計測モード", { "": "計測時に選ぶ", ...runModeLabels }, run?.mode ?? "")}
         <label class="field"><span>距離目標 km</span><input name="km" type="number" min="0.1" step="0.1" value="${run?.goalMeters ? run.goalMeters / 1000 : ""}"></label>
         <label class="field"><span>時間目標 分</span><input name="minutes" type="number" min="1" step="1" value="${run?.goalSeconds ? run.goalSeconds / 60 : ""}"></label>
         <label class="field"><span>目標ペース 分:秒/km</span><input name="pace" inputmode="text" placeholder="例 6:30" value="${run?.goalPaceSeconds ? R.formatTime(run.goalPaceSeconds) : ""}"></label>
@@ -324,7 +342,7 @@ function readDayRun(form) {
   const steps = [...form.querySelectorAll("[data-plan-interval]")].map(row => ({
     type: row.querySelector("select").value, seconds: Number(row.querySelector("input").value),
   }));
-  const raw = { goalMeters: Number(value.get("km")) * 1000 || null,
+  const raw = { mode: value.get("run-mode"), goalMeters: Number(value.get("km")) * 1000 || null,
     goalSeconds: Number(value.get("minutes")) * 60 || null,
     goalPaceSeconds: match ? Number(match[1]) * 60 + Number(match[2]) : null,
     intervalPlan: steps.length ? { steps, rounds: Number(value.get("rounds")) } : null };
@@ -437,7 +455,8 @@ function chooseTodayPlace() {
 }
 
 function placePreview(original, place) {
-  const updated = displayedPlan({ placeId: place?.id ?? null, menuItems: null });
+  const options = { placeId: place?.id ?? null, menuItems: null };
+  const updated = displayedPlan(options);
   const retained = new Set(updated.items.map(item => item.id));
   const removed = original.items.filter(item => !retained.has(item.id));
   const replacements = removed.map(item => {
@@ -445,7 +464,8 @@ function placePreview(original, place) {
       item.plannedItemId && value.plannedItemId === item.plannedItemId);
     return `${T.catalog[item.id].name} → ${replacement ? T.catalog[replacement.id].name : "候補一覧から選べます"}`;
   });
-  return `${replacements.length ? `<ul class="place-changes">${replacements.map(label => `<li>${escape(label)}</li>`).join("")}</ul>` : ""}
+  return `${goalAvailabilityNote(currentProgram(), resolvedTodayOptions(options))}
+    ${replacements.length ? `<ul class="place-changes">${replacements.map(label => `<li>${escape(label)}</li>`).join("")}</ul>` : ""}
     <div class="exercise-list">${updated.items.length ? workoutList(updated.items) : '<p class="form-note">この場所でできる種目を確認してください。</p>'}</div>`;
 }
 
@@ -642,6 +662,25 @@ function goalLabel(goal) {
   return `${exercise?.name ?? goalTypes[goal.kind]}${weight}`;
 }
 
+function goalAvailabilityNote(program, options = resolvedTodayOptions()) {
+  if (!program) return "";
+  const unavailable = [program.goalTarget ?? program.autoGoal, program.secondaryTarget].filter(goal => {
+    if (!C.goalAvailable(goal, program, options)) return true;
+    const device = T.catalog[goal?.exerciseId]?.devices?.[0];
+    const weights = (options.weights ?? program.weights)?.[device];
+    if (!weights?.length) return false;
+    if (goal.kind === "reps" && goal.weight != null) return !weights.includes(goal.weight);
+    return goal.kind === "weight" && !weights.some(weight => weight >= goal.value);
+  });
+  return unavailable.map(goal => {
+    const alternatives = (goal.exerciseId ? C.alternatives(goal.exerciseId, program, options) : [])
+      .filter(exercise => C.goalAvailable({ ...goal, exerciseId: exercise.id }, program) &&
+        (goal.kind === "weight" ? exercise.load : exercise.unit === T.catalog[goal.exerciseId]?.unit))
+      .slice(0, 2).map(exercise => escape(exercise.name));
+    return `<p class="form-note"><strong>${escape(goalLabel(goal))}</strong>の目標は今の条件では実施できません。場所・器具を変更するか、目標を編集できます。${alternatives.length ? ` 代わりにできる種目は${alternatives.join("・")}です。` : ""}</p>`;
+  }).join("");
+}
+
 function goalQuantity(goal, value) {
   if (value == null) return "—";
   const suffix = { reps: "回", seconds: "秒", weight: " kg", distance: " km", frequency: "日" };
@@ -674,13 +713,12 @@ function goalProgressSummary() {
   return `<section class="goal-summary" aria-label="目標への進み具合">
     ${goalProgressBlock(progress, program.goalTarget ? "主目標" : "自動目標")}
     ${secondary ? goalProgressBlock(secondary, "副目標") : ""}
-    ${!C.goalAvailable(program.goalTarget, program) || !C.goalAvailable(program.secondaryTarget, program) ?
-      '<p class="form-note">設定した器具・部位または運動種別に合わせて、目標の種目を選び直せます。</p>' : ""}
+    ${goalAvailabilityNote(program)}
     <div class="action-row">${button("目標を編集", "edit-course-goal", { kind: "ghost", glyph: "edit" })}</div></section>`;
 }
 
 function goalProgressBlock(progress, title) {
-  const { goal, baseline, current, programProgress, next, achieved, startDay } = progress;
+  const { goal, baseline, current, programProgress, next, nextReason, achieved, startDay } = progress;
   const state = achieved ? "目標達成" : goal.value == null ? "初回の記録から設定" : `目標 ${goalQuantity(goal, goal.value)}`;
   const evidence = current?.entry;
   const details = evidence ? button("実績を見る", "record", { kind: "ghost", extra: `aria-label="参考実績を見る" data-type="${goal.kind === "distance" ? "run" : "workout"}" data-id="${escape(evidence.id)}"` }) :
@@ -691,6 +729,7 @@ function goalProgressBlock(progress, title) {
       <div><dt>プラン開始から</dt><dd>${goalQuantity(goal, programProgress?.value)}</dd></div>
       <div><dt>この目標の設定から</dt><dd>${goalQuantity(goal, current?.value)}</dd></div>
       <div><dt>次の目安</dt><dd>${goalQuantity(goal, next)}</dd></div></dl>
+    <p class="form-note">${escape(nextReason)}</p>
     ${details}</div>`;
 }
 
@@ -808,11 +847,13 @@ const experienceActions = {
   "edit-course-goal": editCourseGoal,
   "course-reschedule": ({ id }) => showCourseReschedule(id),
   "course-reentry": () => {
-    if (!C.reentryDue(currentProgram(), data.workouts, data.runs)) return;
-    if (currentProgram().mode === "run" || todayProgramSlot()?.kind === "run") {
-      startPlannedRun({ name: "5分の再開ラン", mode: "outdoor", goalSeconds: 300 });
-    }
-    else startPlan(true);
+    const today = T.localDate();
+    const reentry = courseReentry(currentProgram(), today);
+    if (reentry?.day !== today) return;
+    if (reentry.kind === "run") {
+      const mode = reentry.slot?.run?.mode ?? runningPrefs().last?.mode ?? "outdoor";
+      startPlannedRun({ name: "5分の再開ラン", mode, goalSeconds: 300, courseSlotId: reentry.slot?.id });
+    } else startPlan(true);
   },
   "resume-existing-run": () => go("run"),
   "previous-course-run": () => {

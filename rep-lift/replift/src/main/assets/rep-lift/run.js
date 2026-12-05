@@ -6,6 +6,8 @@
   const MAX_FIX_AGE_MS = 20_000;
   const MAX_FIX_GAP_MS = 30_000;
   const MAX_SPEED_METERS_PER_SECOND = 12;
+  const STATIONARY_CONFIRM_MS = 5_000;
+  const STATIONARY_RADIUS_METERS = 1.5;
   const SPLIT_METERS = 1_000;
   const MAX_INTERVAL_STEPS = 12;
   const MAX_INTERVAL_ROUNDS = 20;
@@ -575,6 +577,7 @@
       if (!previous || elapsed >= MAX_FIX_GAP_MS) {
         this.observeEvidence(fix.timestamp, active);
         this.lastFix = fix;
+        this.stationaryThroughActiveMillis = active;
         this.clearPace();
       } else if (elapsed > 0) {
         const distance = distanceBetween(previous, fix);
@@ -592,7 +595,7 @@
             const from = Math.round(this.distanceMeters * 1000);
             this.distanceMeters += distance;
             if (active > start) {
-              this.movingMillis += active - start;
+              this.movingMillis += Math.max(0, active - this.stationaryThroughActiveMillis);
               if (this.segments.length < 30000) {
                 this.segments.push([start, active, from, Math.round(this.distanceMeters * 1000), this.segmentSpan]);
               } else this.evidenceTruncated = true;
@@ -602,6 +605,9 @@
             const stepAtStart = this.stepAt(Math.floor(start / 1000));
             this.addPaceSegment(distance, elapsed / 1000, stepAtStart, stepAtEnd);
             this.lastFix = fix;
+            this.stationaryThroughActiveMillis = active;
+          } else if (elapsed >= STATIONARY_CONFIRM_MS && distance <= STATIONARY_RADIUS_METERS) {
+            this.stationaryThroughActiveMillis = active;
           }
         }
       }
@@ -617,6 +623,7 @@
       this.everTrusted = false;
       this.trustedMillis = 0;
       this.movingMillis = 0;
+      this.stationaryThroughActiveMillis = 0;
       this.lastTrustedFix = null;
       this.lastTrustedActive = null;
       this.segmentSpan = 0;

@@ -303,6 +303,7 @@
         !boundedInteger(intervalPlan.rounds, 1, 20) || !intervalPlan.steps.every(step =>
           ["run", "walk"].includes(step?.type) && boundedInteger(step.seconds, 5, 3600)))) return null;
     return { goalMeters: meters, goalSeconds: seconds, goalPaceSeconds: pace,
+      ...(["outdoor", "treadmill", "manual"].includes(value.mode) ? { mode: value.mode } : {}),
       intervalPlan: intervalPlan && { rounds: intervalPlan.rounds, steps: intervalPlan.steps.map(({ type, seconds }) => ({ type, seconds })) } };
   }
 
@@ -558,6 +559,29 @@
     return Math.min(MAX_TARGET, value + (goal.kind === "seconds" ? 5 : 1));
   }
 
+  function nextGoalStage(goal, target, current, baseline, achieved, program) {
+    if (target == null) return { next: null, nextReason: "最初の記録から次の段階を決めます。" };
+    if (goal.kind === "frequency") {
+      return { next: Math.min(target, (current?.value ?? 0) + 1),
+        nextReason: achieved ? "今週の運動日数の目標に届きました。" : "今週はあと1日から積み上げます。" };
+    }
+    const recorded = current ?? baseline;
+    if (!recorded) return { next: target, nextReason: "最初の実績が入ると、次の段階を計算できます。" };
+    const step = stepGoal(goal, recorded.value, program);
+    const next = achieved || goal.kind === "weight" && step > recorded.value ? step : Math.min(target, step);
+    if (next <= recorded.value) {
+      return goal.kind === "weight" && target > recorded.value ?
+        { next: null, nextReason: "使える重量を設定すると、次に使う重量を選べます。" } :
+        { next, nextReason: "これまでに到達した水準を、次の記録で目指します。" };
+    }
+    const increase = next - recorded.value;
+    const nextReason = goal.kind === "weight" ? "実績の次に使える重量です。" :
+      goal.kind === "distance" ? `実績の距離に${increase}m足した値です。` :
+      goal.kind === "seconds" ? `実績より${increase}秒長い時間です。` :
+      `${goal.weight == null ? "同じ種目" : "同じ重量"}の実績に${increase}回足した値です。`;
+    return { next, nextReason };
+  }
+
   function goalProgress(program, workouts = [], runs = [], today = T.localDate()) {
     if (!program) return null;
     const candidate = goalCandidate(program, workouts, today);
@@ -566,19 +590,24 @@
     const lastDay = programEnd(program);
     const before = [];
     const during = [];
+    const beforeCourse = [];
     const wholeCourse = [];
     for (const observation of observationsForGoal(candidate, workouts, runs)) {
       const day = T.activityDay(observation.entry);
       const time = Date.parse(observation.entry.date);
       if (!day || day > today || !Number.isFinite(time)) continue;
       const row = { ...observation, day, time };
-      if (day >= program.startDay && day <= lastDay) wholeCourse.push(row);
+      if (day < program.startDay) beforeCourse.push(row);
+      else if (day <= lastDay) wholeCourse.push(row);
       if (day < program.startDay || time < setAt) before.push(row);
       else if (day <= lastDay) during.push(row);
     }
     const maximum = rows => rows.reduce((best, row) => !best || best.value < row.value || best.value === row.value && best.time < row.time ? row : best, null);
+    const earliest = rows => rows.reduce((first, row) => !first || first.time > row.time ? row : first, null);
     let baseline = maximum(before);
     let current = maximum(during);
+    let courseBaseline = maximum(beforeCourse) ?? earliest(wholeCourse);
+    let courseFinal = maximum(wholeCourse);
     if (candidate.kind === "frequency") {
       const baselineWeek = offset(startDay, -weekday(startDay) - 7);
       const visibleWeek = today < startDay ? startDay : today > lastDay ? lastDay : today;
@@ -589,8 +618,10 @@
       };
       baseline = countDays(before, baselineWeek);
       current = countDays(during, currentWeek);
+      courseBaseline = countDays(beforeCourse, offset(program.startDay, -7));
+      courseFinal = countDays(wholeCourse, offset(lastDay, -6));
     } else if (!baseline && !program.goalTarget) {
-      baseline = during.reduce((first, row) => !first || first.time > row.time ? row : first, null);
+      baseline = earliest(during);
     }
     const target = program.goalTarget?.value ?? (candidate.kind === "frequency" ? candidate.value :
       baseline ? stepGoal(candidate, baseline.value, program) : null);
@@ -598,7 +629,7 @@
     const programProgress = candidate.kind === "frequency" ?
       { value: new Set(wholeCourse.map(row => row.day)).size } : maximum(wholeCourse);
     return { goal: { ...candidate, value: target }, startDay, baseline, current, programProgress, achieved,
-      next: achieved ? stepGoal(candidate, current.value, program) : target };
+      courseBaseline, courseFinal, ...nextGoalStage(candidate, target, current, baseline, achieved, program) };
   }
 
   function secondaryGoalProgress(program, workouts, runs, today) {

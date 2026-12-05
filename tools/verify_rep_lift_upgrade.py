@@ -23,12 +23,12 @@ GOAL_NOTIFICATION_ID = 7331
 TRACKING_NOTIFICATION_ID = 7330
 
 
-def fill_first_value(number):
+def fill_first_value(number, label=None):
     for node in visible_nodes():
-        if node.get("class") == "android.widget.EditText":
+        if node.get("class") == "android.widget.EditText" and has_screen_bounds(node) and (
+                label is None or label_matches(node, label, False)):
             tap(node)
-            shell("input", "keyevent", "KEYCODE_MOVE_END")
-            shell("input", "keyevent", "KEYCODE_DEL")
+            shell("input", "keyevent", "KEYCODE_MOVE_END", *("KEYCODE_DEL",) * 5)
             shell("input", "text", str(number))
             shell("input", "keyevent", "KEYCODE_BACK")
             return
@@ -59,29 +59,86 @@ def verify_upgrade():
     fill_first_value(7)
     tap_label("セットを記録", scroll=True)
     read_node("1セット目 · 7回", exact=False, scroll=True)
+    scroll_run_to_top()
+    tap_label("筋トレに戻る", scroll=True)
 
-    adb("install", "-r", RELEASE)
-    assert "versionName=3.2.0" in shell("dumpsys", "package", TRAINING)
-    launch(TRAINING)
-    tap_label("筋トレを再開")
-    read_node("1セット目 · 7回", exact=False, scroll=True)
-    width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
-    for _ in range(2):
-        shell("input", "swipe", str(width // 2), str(height // 3),
-              str(width // 2), str(height * 3 // 4), "400")
+    shell("cmd", "appops", "set", "com.android.shell", "android:mock_location", "allow")
+    test_provider("add-test-provider", "gps", "--requiresSatellite")
+    try:
+        test_provider("set-test-provider-enabled", "gps", "true")
+        paused = pause_baseline_run()
+
+        adb("install", "-r", RELEASE)
+        assert "versionName=3.2.0" in shell("dumpsys", "package", TRAINING)
+        launch(TRAINING)
+        tap_label("筋トレを再開")
+        read_node("1セット目 · 7回", exact=False, scroll=True)
+        width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
+        for _ in range(2):
+            shell("input", "swipe", str(width // 2), str(height // 3),
+                  str(width // 2), str(height * 3 // 4), "400")
+        tap_label("終了・保存", scroll=True)
+        tap_label("保存する", scroll=True)
+        read_node("運動を記録しました", exact=False, scroll=True)
+        read_node("7回", exact=False, scroll=True)
+        tap_label("予定")
+        read_node("8週間", exact=False, scroll=True)
+        tap_label("進捗")
+        tap_label("履歴")
+        read_node("10:00", exact=False, scroll=True)
+        tap_label("設定", scroll=True)
+        read_node("連携中", scroll=True)
+        assert f"package:{WAKE}" in shell("pm", "list", "packages", WAKE)
+        print("Verified signed upgrade, prior run, unfinished workout, and saved link", flush=True)
+
+        verify_upgraded_run(paused)
+    finally:
+        test_provider("remove-test-provider", "gps")
+        shell("cmd", "appops", "set", "com.android.shell", "android:mock_location", "default")
+
+
+def pause_baseline_run():
+    for permission in ("ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"):
+        shell("pm", "grant", TRAINING, f"android.permission.{permission}")
+    shell("cmd", "location", "set-location-enabled", "true")
+    fix(0)
+    open_run_screen()
+    tap_label("屋外 GPS", scroll=True)
+    tap_label("10分", scroll=True)
+    tap_run_start()
+    old = await_checkpoint(lambda entry: entry["phase"] == "running" and entry.get("trackGps"),
+                           "The baseline app did not start a GPS run")
+    for step in range(3):
+        fix(step)
+        time.sleep(3.5)
+    await_checkpoint(lambda entry: entry["distanceMeters"] >= 20, "The baseline GPS run did not record distance")
+    tap_label("ラップ")
+    await_checkpoint(lambda entry: bool(entry.get("manualLaps")), "The baseline GPS run did not record its lap")
+    tap_label("一時停止")
+    paused = await_checkpoint(lambda entry: entry["phase"] == "paused", "The baseline GPS run did not pause")
+    assert paused["id"] == old["id"] and paused["goalSeconds"] == GOAL_SECONDS, paused
+    assert paused["elapsedMillis"] > 0 and paused["distanceMeters"] >= 20 and "runEvidence" not in paused, paused
+    return paused
+
+
+def verify_upgraded_run(paused):
+    open_run_screen()
+    read_node("時間目標 10分", exact=False, scroll=True, package=TRAINING)
+    resume = read_node("計測を再開", scroll=True, package=TRAINING)
+    persisted = checkpoint()
+    for key in ("id", "phase", "activityDay", "goalSeconds", "elapsedMillis", "distanceMeters", "manualLaps"):
+        assert persisted.get(key) == paused[key], persisted
+    tap(resume)
+    resumed = await_checkpoint(lambda entry: entry["phase"] == "running" and entry["elapsedMillis"] > paused["elapsedMillis"],
+                               "The upgraded app did not resume the baseline GPS run")
+    assert resumed["id"] == paused["id"], resumed
     tap_label("終了・保存", scroll=True)
+    read_node("ランを保存", scroll=True, package=TRAINING)
     tap_label("保存する", scroll=True)
-    read_node("運動を記録しました", exact=False, scroll=True)
-    read_node("7回", exact=False, scroll=True)
-    tap_label("予定")
-    read_node("8週間", exact=False, scroll=True)
-    tap_label("進捗")
-    tap_label("履歴")
-    read_node("10:00", exact=False, scroll=True)
-    tap_label("設定", scroll=True)
-    read_node("連携中", scroll=True)
-    assert f"package:{WAKE}" in shell("pm", "list", "packages", WAKE)
-    print("Verified signed upgrade, prior run, unfinished workout, and saved link", flush=True)
+    read_node("10分の時間目標 ·", exact=False, scroll=True, package=TRAINING)
+    read_node("手動ラップ 1件", exact=False, scroll=True, package=TRAINING)
+    await_checkpoint_clear()
+    print("Verified the signed upgrade restores and saves the same paused baseline GPS run, distance and manual lap", flush=True)
 
 
 def verify_mobile_actions():
@@ -96,6 +153,11 @@ def verify_mobile_actions():
         for label in ("器具なしの全身メニュー", "スクワット", "膝つき腕立て伏せ", "ヒップリフト", "内容を変える"):
             assert has_screen_bounds(read_node(label))
         tap_label("始める")
+        tap_settings_control("進め方を変更")
+        read_node("セット・周回の休憩 秒", exact=False, scroll=True)
+        fill_first_value(180, "セット・周回の休憩 秒")
+        tap_label("設定を適用", scroll=True)
+        scroll_run_to_top()
         read_node("実績の回数")
         read_node("セットを記録")
         tap_label("回数を1増やす")
@@ -163,13 +225,24 @@ def verify_workout_rest_notice():
         time.sleep(0.3)
     else:
         raise AssertionError("Saved workout rest did not create its native notification")
+    shell("input", "keyevent", "KEYCODE_HOME")
     shell("input", "keyevent", "KEYCODE_SLEEP")
-    assert marker in shell("dumpsys", "notification", "--noredact"), "Workout rest notification disappeared with the display locked"
-    shell("input", "keyevent", "KEYCODE_WAKEUP")
-    shell("wm", "dismiss-keyguard")
+    assert_screen_off()
+    notices = shell("dumpsys", "notification", "--noredact")
+    assert marker in notices, "Workout rest notification disappeared with the display locked"
+    assert "セット間の休憩" in notices, "The native rest countdown has no title"
+    wake_screen()
+    time.sleep(1)
     shell("cmd", "statusbar", "expand-notifications")
     try:
-        tap(read_node("セット間の休憩", exact=True, scroll=True))
+        time.sleep(0.5)
+        try:
+            notice = read_node("セット間の休憩", exact=True, package="com.android.systemui")
+        except AssertionError:
+            width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
+            shell("input", "swipe", str(width // 2), "5", str(width // 2), str(height * 3 // 4), "450")
+            notice = read_node("セット間の休憩", exact=True, package="com.android.systemui")
+        tap(notice)
     finally:
         shell("cmd", "statusbar", "collapse")
     read_node(("1セット目 · 1回", "スクワット 1回 を記録"), exact=False, scroll=True, package=TRAINING)
@@ -203,17 +276,18 @@ def verify_split_workout():
     tap_label("プランを作る", scroll=True)
     tap_label("プランを確認する", scroll=True)
     tap_label("このプランを始める", scroll=True)
-    tap_label("今日")
+    launch(TRAINING)
     tap_settings_control("短縮版で始める")
     tap_label("回数を1増やす")
     tap_label("セットを記録")
     tap_label("終了・保存", scroll=True)
     tap_label("保存する", scroll=True)
-    read_node("一部実施", exact=False, scroll=True)
+    read_node("運動を記録しました", exact=False, scroll=True)
     launch(TRAINING)
-    read_node("セット実施", exact=False)
+    read_node("本番 1／", exact=False, scroll=True)
     tap_settings_control("残りを再開")
     read_node("セットを記録")
+    print("Verified a partial workout stays attached to the original plan after a cold restart", flush=True)
     print("Verified Android preserved a partial plan and restarted its remaining sets after a cold launch", flush=True)
 
 
