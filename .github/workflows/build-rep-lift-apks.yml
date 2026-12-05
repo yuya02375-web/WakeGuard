@@ -16,6 +16,8 @@ on:
       - 'tools/VerifyPoseRepCounter.java'
       - 'tools/VerifyCameraSetupFeedback.java'
       - 'tools/VerifyGpsRunMetrics.java'
+      - 'tools/TapRestNotification.java'
+      - 'tools/replift-rest-test-manifest.xml'
 
 permissions:
   contents: read
@@ -110,6 +112,22 @@ jobs:
             tools/VerifyGpsRunMetrics.java
           java -cp "$RUNNER_TEMP/replift-run-tests" jp.replift.training.VerifyGpsRunMetrics
 
+      - name: Build the Android rest notification test fixture
+        run: |
+          TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          PLATFORM="$ANDROID_HOME/platforms/android-36/android.jar"
+          FIXTURE="$RUNNER_TEMP/rest-test"
+          mkdir -p "$FIXTURE/classes" "$FIXTURE/dex"
+          javac -encoding UTF-8 -cp "$PLATFORM" -d "$FIXTURE/classes" tools/TapRestNotification.java
+          jar --create --file "$FIXTURE/rest.jar" -C "$FIXTURE/classes" .
+          "$TOOLS/d8" --min-api 29 --lib "$PLATFORM" --output "$FIXTURE/dex" "$FIXTURE/rest.jar"
+          "$TOOLS/aapt2" link -I "$PLATFORM" --manifest tools/replift-rest-test-manifest.xml -o "$FIXTURE/unsigned.apk"
+          (cd "$FIXTURE/dex" && zip -q "$FIXTURE/unsigned.apk" classes.dex)
+          keytool -genkeypair -keystore "$FIXTURE/test.jks" -storepass android -keypass android \
+            -alias test -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=REP LIFT test fixture'
+          "$TOOLS/apksigner" sign --ks "$FIXTURE/test.jks" --ks-pass pass:android \
+            --out "$RUNNER_TEMP/replift-rest-test.apk" "$FIXTURE/unsigned.apk"
+
       - name: Restore stable signing key
         env:
           WAKEGUARD_KEYSTORE_B64: ${{ secrets.WAKEGUARD_KEYSTORE_B64 }}
@@ -193,8 +211,10 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: REP-LIFT-Pose-Android-Fixture
-          path: ${{ runner.temp }}/replift-pose-art.jar
+          name: REP-LIFT-Android-Fixtures
+          path: |
+            ${{ runner.temp }}/replift-pose-art.jar
+            ${{ runner.temp }}/replift-rest-test.apk
           if-no-files-found: error
 
   verify-link:
@@ -217,9 +237,9 @@ jobs:
           name: REP-LIFT-Upgrade-Baseline
           path: test-apks
       - uses: actions/download-artifact@v4
-        if: matrix.scenario == 'camera-empty'
+        if: matrix.scenario == 'camera-empty' || matrix.scenario == 'compact-ui'
         with:
-          name: REP-LIFT-Pose-Android-Fixture
+          name: REP-LIFT-Android-Fixtures
           path: test-apks
       - name: Enable KVM access
         run: |
