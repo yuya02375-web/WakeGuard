@@ -98,7 +98,7 @@ def verify_upgrade():
 
 
 def pause_baseline_run():
-    for permission in ("ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"):
+    for permission in ("ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION", "POST_NOTIFICATIONS"):
         shell("pm", "grant", TRAINING, f"android.permission.{permission}")
     shell("cmd", "location", "set-location-enabled", "true")
     fix(0)
@@ -156,7 +156,8 @@ def verify_mobile_actions():
         tap_settings_control("進め方を変更")
         read_node("セット・周回の休憩 秒", exact=False, scroll=True)
         fill_first_value(180, "セット・周回の休憩 秒")
-        tap_label("設定を適用", scroll=True)
+        time.sleep(0.8)
+        tap_settings_control("設定を適用")
         scroll_run_to_top()
         read_node("実績の回数")
         read_node("セットを記録")

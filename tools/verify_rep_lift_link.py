@@ -380,13 +380,14 @@ def main():
     # Removing one of two activities must keep the shared day. Removing the last activity retracts
     # only its verified exercise source. The independently recorded wake is still present.
     tap_label("進捗")
-    tap_label("履歴")
+    tap_settings_control("履歴")
+    read_node("運動の履歴", scroll=True)
     for remains in (True, False):
-        tap_settings_control("ランニング")
+        tap_settings_control("ランニング", exact=False)
         tap_settings_control("記録を削除")
         tap_settings_control("記録を削除する")
-        read_node("運動の記録を削除しました。", exact=True)
         wait_owned_day(saved_day, remains)
+        read_node("直前の記録変更を取り消す", scroll=True)
     launch_link_settings()
     tap_settings_control("WakeGuardとの共有ストリーク")
     read_shared_count("共有の現在", 9)
