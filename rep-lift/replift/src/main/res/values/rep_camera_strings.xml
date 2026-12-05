@@ -17,6 +17,14 @@
     <string name="rep_camera_bridge_hint">横から全身を映します。ひざを立てて仰向けになり、肩と足を床につけたままお尻を上げて戻すと1回です。</string>
     <string name="rep_camera_preparing">カメラを準備しています</string>
     <string name="rep_camera_framing">横から全身を映してください</string>
+    <string name="rep_camera_setup_waiting">全身・向き・開始姿勢を確認中</string>
+    <string name="rep_camera_setup_frame">全身の一部が見えません</string>
+    <string name="rep_camera_setup_side">全身を確認 · 向きを調整</string>
+    <string name="rep_camera_setup_pose">全身を確認 · 開始姿勢を確認中</string>
+    <string name="rep_camera_setup_ready">全身・計測角度・開始姿勢を確認</string>
+    <string name="rep_camera_frame_cut">体の一部が映っていません。全身が入る位置に端末を置いてください</string>
+    <string name="rep_camera_angle_hint">横向きで全身が映る位置を確認してください</string>
+    <string name="rep_camera_manual_with_count">数えた回数を引き継いで手動で入力</string>
     <string name="rep_camera_framed">全身を確認しました</string>
     <string name="rep_camera_ready_pose">最初の姿勢をとってください</string>
     <string name="rep_camera_countdown">開始まで %1$d 秒</string>

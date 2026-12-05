@@ -25,6 +25,8 @@ import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.Voice;
 import android.util.Log;
 
 import java.util.Locale;
@@ -55,6 +57,9 @@ public final class GpsRunService extends Service implements LocationListener {
     private long lastSave;
     private int lastInterval;
     private ToneGenerator tones;
+    private TextToSpeech speech;
+    private boolean localSpeechReady;
+    private long speechSequence;
 
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
@@ -66,6 +71,8 @@ public final class GpsRunService extends Service implements LocationListener {
             }
             GpsRunService.this.run.tick();
             boolean goalReached = notifyGoalIfReached();
+            String paceCue = GpsRunService.this.run.consumePaceCue();
+            if (paceCue != null) playPaceCue(paceCue);
             boolean intervalChanged = lastInterval != intervalMarker();
             if (intervalChanged) cueInterval();
             long now = SystemClock.elapsedRealtime();
@@ -171,6 +178,7 @@ public final class GpsRunService extends Service implements LocationListener {
             notifications.cancel(GOAL_NOTIFICATION_ID);
             run.start(options);
         } else run.resume();
+        preparePaceSpeech();
         lastSave = SystemClock.elapsedRealtime();
         lastInterval = intervalMarker();
         if (newRun && lastInterval > 0) cueInterval();
@@ -213,8 +221,9 @@ public final class GpsRunService extends Service implements LocationListener {
     }
 
     private void updateIntervalWakeLock() {
-        // Only the guided steps need precise callbacks while the display is off.
-        boolean wantHeld = run.isRunning() && (intervalMarker() > 0 || run.hasPaceGoal());
+        // Guided intervals and enabled GPS pace cues also run with the screen off.
+        boolean wantHeld = run.isRunning() && (intervalMarker() > 0 ||
+                run.tracksGps() && (run.hasPaceGoal() || run.paceCuesEnabled()));
         if (wantHeld && !intervalWakeLock.isHeld()) intervalWakeLock.acquire();
         if (!wantHeld && intervalWakeLock.isHeld()) intervalWakeLock.release();
     }
@@ -313,8 +322,45 @@ public final class GpsRunService extends Service implements LocationListener {
     }
 
     private void playCue(String cue) {
-        if ((!run.sound() && !run.vibration()) || notifications.getCurrentInterruptionFilter() == NotificationManager.INTERRUPTION_FILTER_NONE) return;
-        if (run.sound()) {
+        playCue(cue, run.sound(), run.vibration());
+    }
+
+    private void preparePaceSpeech() {
+        if (!run.paceCuesEnabled() || !run.paceCueSound() || speech != null) return;
+        try {
+            speech = new TextToSpeech(this, status -> handler.post(() -> {
+                if (status != TextToSpeech.SUCCESS || speech == null) return;
+                try {
+                    java.util.Set<Voice> voices = speech.getVoices();
+                    if (voices == null) return;
+                    Voice voice = voices.stream().filter(candidate ->
+                            Locale.JAPANESE.getLanguage().equals(candidate.getLocale().getLanguage()) &&
+                            !candidate.isNetworkConnectionRequired()).findFirst().orElse(null);
+                    localSpeechReady = voice != null && speech.setVoice(voice) == TextToSpeech.SUCCESS;
+                } catch (RuntimeException ignored) {
+                    localSpeechReady = false;
+                }
+            }));
+        } catch (RuntimeException ignored) {
+            localSpeechReady = false;
+        }
+    }
+
+    private void playPaceCue(String message) {
+        if (notifications.getCurrentInterruptionFilter() == NotificationManager.INTERRUPTION_FILTER_NONE) return;
+        boolean spoken = false;
+        if (run.paceCueSound() && localSpeechReady && speech != null) {
+            try {
+                spoken = speech.speak(message, TextToSpeech.QUEUE_FLUSH, null,
+                        "rep-lift-pace-" + ++speechSequence) == TextToSpeech.SUCCESS;
+            } catch (RuntimeException ignored) { }
+        }
+        playCue("pace", run.paceCueSound() && !spoken, run.paceCueVibration());
+    }
+
+    private void playCue(String cue, boolean sound, boolean vibration) {
+        if ((!sound && !vibration) || notifications.getCurrentInterruptionFilter() == NotificationManager.INTERRUPTION_FILTER_NONE) return;
+        if (sound) {
             try {
                 if (tones == null) tones = new ToneGenerator(AudioManager.STREAM_MUSIC, 70);
                 int tone = switch (cue) {
@@ -325,13 +371,14 @@ public final class GpsRunService extends Service implements LocationListener {
                 tones.startTone(tone, 250);
             } catch (RuntimeException ignored) { }
         }
-        if (run.vibration()) {
+        if (vibration) {
             Vibrator device = Build.VERSION.SDK_INT >= 31 ? getSystemService(VibratorManager.class).getDefaultVibrator()
                     : getSystemService(Vibrator.class);
             if (device != null && device.hasVibrator()) {
                 long[] pattern = switch (cue) {
                     case "run" -> new long[]{0, 90};
                     case "walk" -> new long[]{0, 80, 100, 80};
+                    case "pace" -> new long[]{0, 130, 65, 130};
                     default -> new long[]{0, 230};
                 };
                 device.vibrate(VibrationEffect.createWaveform(pattern, -1));
@@ -347,6 +394,10 @@ public final class GpsRunService extends Service implements LocationListener {
     @Override public void onDestroy() {
         stopWatching();
         if (tones != null) tones.release();
+        if (speech != null) {
+            speech.shutdown();
+            speech = null;
+        }
         if (run.hasForegroundService()) run.pause(true);
         run.setForegroundService(false);
         super.onDestroy();

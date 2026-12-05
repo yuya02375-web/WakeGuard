@@ -156,3 +156,8 @@ body[data-screen="run"].immersive .toast { bottom: calc(70px + env(safe-area-ins
     justify-self: end;
   }
 }
+.run-timing { margin-block: 16px; }
+.run-timing dl { padding: 0; margin-block: 6px; }
+.run-timing dt { color: var(--muted); font-size: .84rem; }
+.run-timing dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.run-route-map .run-route-gap { stroke: var(--muted); stroke-dasharray: 4 6; opacity: .7; }

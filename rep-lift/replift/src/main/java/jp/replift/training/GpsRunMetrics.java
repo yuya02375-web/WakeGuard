@@ -9,6 +9,7 @@ final class GpsRunMetrics {
     private static final long MAX_FIX_AGE_MS = 20_000;
     private static final long MAX_FIX_GAP_MS = 30_000;
     private static final double MAX_SPEED_METERS_PER_SECOND = 12;
+    static final int MAX_EVIDENCE_SEGMENTS = 30_000;
 
     enum Quality { GOOD, WEAK, STALE }
 
@@ -16,6 +17,8 @@ final class GpsRunMetrics {
                        long time, long activeMillis) { }
     record Segment(double fromLat, double fromLon, double toLat, double toLon,
                    long fromActive, long toActive, long fixSpan, double meters) { }
+    record Evidence(long from, long to, long fromMillimeters, long toMillimeters, int span) { }
+    record Gap(long from, long to, long millimeters) { }
 
     private Fix baseline;
     private Segment segment;
@@ -23,6 +26,17 @@ final class GpsRunMetrics {
     private double lapDistanceMeters;
     private long lapStartedAtActiveMillis;
     private final List<Integer> laps = new ArrayList<>();
+    private final List<Evidence> evidence = new ArrayList<>();
+    private long trustedMillis;
+    private long movingMillis;
+    private long lastTrustedFix = -1L;
+    private long lastTrustedActive = -1L;
+    private final List<Gap> gaps = new ArrayList<>();
+    private long gapStarted = 0;
+    private long gapDistance;
+    private boolean everTrusted;
+    private int span;
+    private boolean evidenceTruncated;
 
     GpsRunMetrics() { }
 
@@ -47,7 +61,9 @@ final class GpsRunMetrics {
         }
 
         Fix current = new Fix(latitude, longitude, accuracy, fixTime, activeMillis);
+        if (lastTrustedFix >= 0 && fixTime - lastTrustedFix >= MAX_FIX_GAP_MS) resetBaseline();
         if (baseline == null || current.time() - baseline.time() >= MAX_FIX_GAP_MS) {
+            observeTrust(fixTime, activeMillis);
             baseline = current;
             return Quality.GOOD;
         }
@@ -56,13 +72,22 @@ final class GpsRunMetrics {
         if (interval <= 0) return Quality.STALE;
         double meters = distanceBetween(baseline, current);
         if (meters / (interval / 1000.0) > MAX_SPEED_METERS_PER_SECOND) return Quality.WEAK;
+        observeTrust(fixTime, activeMillis);
         if (meters < Math.max(5, (baseline.accuracy() + current.accuracy()) * 0.55)) {
             return Quality.GOOD;
         }
 
         segment = new Segment(baseline.latitude(), baseline.longitude(), current.latitude(), current.longitude(),
                 baseline.activeMillis(), current.activeMillis(), interval, meters);
+        long fromMillimeters = Math.round(distanceMeters * 1000.0);
+        movingMillis += Math.max(0, segment.toActive() - segment.fromActive());
         distanceMeters += meters;
+        if (evidence.size() < MAX_EVIDENCE_SEGMENTS && segment.toActive() > segment.fromActive()) {
+            evidence.add(new Evidence(segment.fromActive(), segment.toActive(), fromMillimeters,
+                    Math.round(distanceMeters * 1000.0), span));
+        } else if (evidence.size() >= MAX_EVIDENCE_SEGMENTS) {
+            evidenceTruncated = true;
+        }
         double remaining = LAP_METERS - lapDistanceMeters;
         if (meters >= remaining) {
             long boundaryTime = baseline.activeMillis() + Math.round(
@@ -87,7 +112,56 @@ final class GpsRunMetrics {
         return EARTH_RADIUS_METERS * 2 * Math.asin(Math.sqrt(Math.min(1, square)));
     }
 
-    void resetBaseline() { baseline = null; }
+    private void observeTrust(long fixTime, long activeMillis) {
+        if (lastTrustedFix >= 0 && fixTime > lastTrustedFix) {
+            trustedMillis += Math.max(0, activeMillis - lastTrustedActive);
+        } else if (lastTrustedFix < 0 && (everTrusted || activeMillis >= 15_000) &&
+                activeMillis > gapStarted && gaps.size() < 30000) {
+            gaps.add(new Gap(gapStarted, activeMillis, gapDistance));
+        }
+        lastTrustedFix = fixTime;
+        lastTrustedActive = activeMillis;
+        everTrusted = true;
+    }
+
+    void resetBaseline() {
+        baseline = null;
+        if (lastTrustedFix >= 0) {
+            span++;
+            gapStarted = lastTrustedActive;
+            gapDistance = Math.round(distanceMeters * 1000.0);
+        }
+        lastTrustedFix = -1L;
+        lastTrustedActive = -1L;
+    }
+
+    void restoreEvidence(List<Evidence> saved, long trusted, long moving, boolean truncated) {
+        evidence.addAll(saved);
+        trustedMillis = trusted;
+        movingMillis = moving;
+        if (!saved.isEmpty()) span = saved.get(saved.size() - 1).span() + 1;
+        evidenceTruncated = truncated;
+    }
+
+    void restoreGaps(List<Gap> saved, long active) {
+        gaps.addAll(saved);
+        gapStarted = active;
+        gapDistance = Math.round(distanceMeters * 1000.0);
+        everTrusted = trustedMillis > 0 || distanceMeters > 0;
+    }
+
+    List<Gap> gaps(long active) {
+        long tail = lastTrustedFix >= 0 ? lastTrustedActive : gapStarted;
+        if (active - tail <= 15_000 || gaps.size() >= 30000) return gaps;
+        List<Gap> result = new ArrayList<>(gaps);
+        result.add(new Gap(tail, active, Math.round(distanceMeters * 1000.0)));
+        return result;
+    }
+
+    long trustedMillis() { return trustedMillis; }
+    long movingMillis() { return movingMillis; }
+    boolean evidenceTruncated() { return evidenceTruncated; }
+    List<Evidence> evidence() { return evidence; }
     Segment segment() { return segment; }
     double distanceMeters() { return distanceMeters; }
     double lapDistanceMeters() { return lapDistanceMeters; }

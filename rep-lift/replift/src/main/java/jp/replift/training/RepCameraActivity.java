@@ -117,6 +117,10 @@ public final class RepCameraActivity extends ComponentActivity {
     private TextView targetView;
     private TextView instructions;
     private TextView status;
+    private TextView setupGuide;
+    private CameraSetupFeedback.Stage setupStage = CameraSetupFeedback.Stage.WAITING;
+    private CameraSetupFeedback.Stage setupCandidate = CameraSetupFeedback.Stage.WAITING;
+    private long setupCandidateSince;
     private Button retry;
     private Button swap;
     private Button manual;
@@ -536,6 +540,7 @@ public final class RepCameraActivity extends ComponentActivity {
         int countdown = startGate.observe(elapsedMillis, update);
         if (analyzer != null) analyzer.describePose(elapsedMillis, update);
         boolean startedNow = !hadStarted && startGate.hasStarted();
+        updateSetupFeedback(elapsedMillis, left, right, update);
         if (startedNow) playTone(ToneGenerator.TONE_PROP_BEEP, 180, false);
         boolean added = count != update.count;
         if (added) {
@@ -566,13 +571,37 @@ public final class RepCameraActivity extends ComponentActivity {
         } else if (countdown > 0) {
             showCountdown(countdown);
         } else if (hadStarted) {
-            showStatus(update.tracking ? R.string.rep_camera_reacquire : R.string.rep_camera_lost);
+            showStatus(setupStage == CameraSetupFeedback.Stage.FRAME ? R.string.rep_camera_frame_cut :
+                    setupStage == CameraSetupFeedback.Stage.SIDE ? R.string.rep_camera_angle_hint :
+                    update.tracking ? R.string.rep_camera_reacquire : R.string.rep_camera_lost);
         } else if (update.ready && update.atStart) {
             showStatus(R.string.rep_camera_framed);
+        } else if (setupStage == CameraSetupFeedback.Stage.FRAME) {
+            showStatus(R.string.rep_camera_frame_cut);
+        } else if (setupStage == CameraSetupFeedback.Stage.SIDE) {
+            showStatus(R.string.rep_camera_angle_hint);
         } else if (update.tracking) {
             showStatus(R.string.rep_camera_ready_pose);
         } else {
             showStatus(R.string.rep_camera_framing);
+        }
+    }
+
+    private void updateSetupFeedback(long frameTime, PoseRepCounter.Side left, PoseRepCounter.Side right, PoseRepCounter.Update pose) {
+        CameraSetupFeedback.Stage observed = CameraSetupFeedback.observe(left, right, pose.tracking, pose.ready);
+        if (observed != setupCandidate) {
+            setupCandidate = observed;
+            setupCandidateSince = frameTime;
+        }
+        if (setupStage != setupCandidate && (setupCandidate == CameraSetupFeedback.Stage.READY || frameTime - setupCandidateSince >= 700)) {
+            setupStage = setupCandidate;
+            setupGuide.setText(switch (setupStage) {
+                case WAITING -> R.string.rep_camera_setup_waiting;
+                case FRAME -> R.string.rep_camera_setup_frame;
+                case SIDE -> R.string.rep_camera_setup_side;
+                case START -> R.string.rep_camera_setup_pose;
+                case READY -> R.string.rep_camera_setup_ready;
+            });
         }
     }
 
@@ -861,6 +890,8 @@ public final class RepCameraActivity extends ComponentActivity {
         status = text(0, 17, accent, true);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        setupGuide = text(R.string.rep_camera_setup_waiting, 12, muted, false);
+        controls.addView(setupGuide, new LinearLayout.LayoutParams(-1, -2));
         instructions = text(0, 14, foreground, false);
         instructions.setPadding(0, dp(3), 0, dp(6));
         controls.addView(instructions, new LinearLayout.LayoutParams(-1, -2));
@@ -891,6 +922,8 @@ public final class RepCameraActivity extends ComponentActivity {
     }
 
     private void updateSetDetails() {
+        setupStage = setupCandidate = CameraSetupFeedback.Stage.WAITING;
+        setupGuide.setText(R.string.rep_camera_setup_waiting);
         if (practice) titleView.setText(R.string.rep_camera_practice);
         else if (workout == null) titleView.setText(R.string.rep_camera_title);
         else titleView.setText(getString(R.string.rep_camera_set_number, completed.size() + 1, workout.sets.size()));
@@ -943,6 +976,7 @@ public final class RepCameraActivity extends ComponentActivity {
         confirm.setText(label);
         confirm.setEnabled(count > 0 || restUntil > 0);
         confirm.setAlpha(confirm.isEnabled() ? 1f : .5f);
+        manual.setContentDescription(workout != null && count > 0 ? getString(R.string.rep_camera_manual_with_count) : null);
     }
 
     private void showStatus(int resource) {

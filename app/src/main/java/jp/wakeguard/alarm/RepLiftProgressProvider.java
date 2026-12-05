@@ -58,11 +58,18 @@ public final class RepLiftProgressProvider extends ContentProvider {
             case "streakDays":
                 if (!SharedStreak.isLinked(context)) throw new IllegalStateException("REP LIFT is not linked");
                 return streakDays(context, today, extras);
+            case "syncActivityDay":
+                if (!SharedStreak.isLinked(context)) throw new IllegalStateException("REP LIFT is not linked");
+                return syncActivityDay(context, today, extras);
             default:
                 throw new IllegalArgumentException("Unknown REP LIFT method");
         }
         SharedStreak.setLinked(context, !"unlink".equals(method));
 
+        return progress(context, today);
+    }
+
+    private static Bundle progress(Context context, LocalDate today) {
         SharedStreak.Summary summary = SharedStreak.summarize(context, today);
         long level = StreakGrowth.level(context);
         Bundle result = new Bundle();
@@ -77,6 +84,27 @@ public final class RepLiftProgressProvider extends ContentProvider {
         result.putLong("remaining", StreakGrowth.remainingToNext(level));
         result.putInt("stage", StreakGrowth.artStage(level));
         result.putInt("detailVersion", 1);
+        result.putInt("syncVersion", 2);
+        return result;
+    }
+
+    private static Bundle syncActivityDay(Context context, LocalDate today, Bundle extras) {
+        LocalDate day = SharedStreak.parseDay(extras == null ? null : extras.getString("day"));
+        String owner = extras == null ? null : extras.getString("owner");
+        long revision = extras == null ? 0 : extras.getLong("revision");
+        if (day == null || day.isAfter(today) || owner == null ||
+                !owner.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}") ||
+                revision < 1 || revision > 9_007_199_254_740_991L || !extras.containsKey("present")) {
+            throw new IllegalArgumentException("A validated activity day and revision are required");
+        }
+        boolean present = extras.getBoolean("present");
+        long saved = StreakGrowth.updateOwnedTrainingDay(context, owner, day, revision, present,
+                today.equals(day) && extras.getBoolean("reward"));
+        Bundle result = progress(context, today);
+        result.putString("day", day.toString());
+        result.putLong("revision", Math.abs(saved));
+        result.putBoolean("present", saved > 0);
+        result.putBoolean("legacyPresent", StreakGrowth.legacySharedDays(context).contains(day.toString()));
         return result;
     }
 

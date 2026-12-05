@@ -54,6 +54,37 @@ public final class VerifyGpsRunMetrics {
         require(!guidance.route().get(3).startsSegment(), "Route endpoint was incorrectly split");
     }
 
+    private static void verifyDistanceEvidence() {
+        GpsRunMetrics metrics = new GpsRunMetrics();
+        fix(metrics, 0, 3, 0);
+        fix(metrics, 50, 3, 10_000);
+        for (int seconds = 15; seconds <= 45; seconds += 5) fix(metrics, 50, 3, seconds * 1000L);
+        require(metrics.trustedMillis() == 45_000 && metrics.movingMillis() == 10_000,
+                "Stationary trusted time was not kept separate from movement");
+        require(metrics.gaps(45_000).isEmpty(), "A stationary runner was incorrectly marked as GPS loss");
+        metrics.resetBaseline();
+        fix(metrics, 180, 3, 65_000);
+        fix(metrics, 240, 3, 75_000);
+        require(Math.abs(metrics.distanceMeters() - 110) < 0.001, "An unknown gap added distance");
+        require(metrics.evidence().size() == 2, "Expected two independent distance evidence fragments");
+        GpsRunMetrics.Evidence first = metrics.evidence().get(0);
+        GpsRunMetrics.Evidence second = metrics.evidence().get(1);
+        require(first.span() != second.span() && first.toMillimeters() == second.fromMillimeters(),
+                "An unknown interval joined two independent measured ranges");
+        require(metrics.gaps(75_000).equals(java.util.List.of(new GpsRunMetrics.Gap(45_000, 65_000, 50_000))),
+                "The GPS gap must follow the last reliable fix, including stationary time");
+        require(metrics.gaps(100_000).get(1).equals(new GpsRunMetrics.Gap(75_000, 100_000, 110_000)),
+                "The tail after the last trusted fix must be marked as unknown");
+
+        GpsRunMetrics recovered = new GpsRunMetrics(metrics.distanceMeters(), 110, 0, metrics.lapSeconds());
+        recovered.restoreEvidence(metrics.evidence(), metrics.trustedMillis(), metrics.movingMillis(), false);
+        recovered.restoreGaps(metrics.gaps(75_000), 75_000);
+        fix(recovered, 270, 3, 80_000);
+        fix(recovered, 310, 3, 90_000);
+        require(recovered.evidence().get(2).span() > second.span(), "Recovery joined two trusted ranges");
+        require(recovered.gaps(90_000).get(0).from() == 45_000, "Recovery lost original GPS gaps");
+    }
+
     public static void main(String[] args) {
         GpsRunMetrics metrics = new GpsRunMetrics();
         fix(metrics, 0, 5, 0);
@@ -77,5 +108,7 @@ public final class VerifyGpsRunMetrics {
         System.out.println("Guided GPS interval boundaries, rounds, countdown, and free running after completion verified");
         verifyRunGuidance();
         System.out.println("Exact 300 m pace, walk/weak-signal suspension and disconnected route segments verified");
+        verifyDistanceEvidence();
+        System.out.println("Coordinate-free GPS proof, stationary time, exact gap boundaries and recovery verified");
     }
 }

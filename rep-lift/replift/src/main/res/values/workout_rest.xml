@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workout_rest_channel">筋トレの休憩</string>
+    <string name="workout_rest_title">セット間の休憩</string>
+    <string name="workout_rest_saved">%1$dセット保存済み</string>
+    <string name="workout_rest_resume">運動に戻る</string>
+</resources>
