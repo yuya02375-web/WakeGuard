@@ -39,6 +39,7 @@ public final class GpsRunService extends Service implements LocationListener {
     static final String FINISH = "finish";
     static final String DISCARD = "discard";
     static final String MARK_LAP = "mark-lap";
+    static final String INDOOR = "indoor";
     static final String OPEN_RUN = "jp.replift.training.OPEN_RUN";
     private static final String RUN_ID = "id";
     private static final String RUN_OPTIONS = "options";
@@ -142,6 +143,13 @@ public final class GpsRunService extends Service implements LocationListener {
             leaveForeground();
         } else if (run.matches(id) && MARK_LAP.equals(action)) {
             run.markLap();
+        } else if (run.matches(id) && INDOOR.equals(action)) {
+            if (run.switchToIndoor()) {
+                stopLocation();
+                activateForeground(false);
+                updateIntervalWakeLock();
+                notifications.notify(NOTIFICATION_ID, notification());
+            }
         } else if (!run.hasForegroundService()) {
             stopSelf(startId);
         }

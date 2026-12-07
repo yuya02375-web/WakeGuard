@@ -13,11 +13,11 @@ from xml.etree import ElementTree
 
 from verify_rep_lift_link import (
     TRAINING, WAKE, adb, has_screen_bounds, label_matches, launch, read_node, root_test_emulator,
-    save_run, shell, tap, tap_label, tap_settings_control, visible_nodes, write_test_preferences,
+    open_link_settings, save_run, shell, tap, tap_label, tap_settings_control, visible_nodes, write_test_preferences,
 )
 
-BASELINE = "test-apks/REP-LIFT-3.1.0.apk"
-RELEASE = "android-release/REP-LIFT-3.2.0.apk"
+BASELINE = "test-apks/REP-LIFT-3.2.0.apk"
+RELEASE = "android-release/REP-LIFT-3.3.0.apk"
 CHECKPOINT = f"/data/user/0/{TRAINING}/shared_prefs/gps_run.xml"
 GOAL_SECONDS = 600
 GOAL_NOTIFICATION_ID = 7331
@@ -40,7 +40,7 @@ def verify_upgrade():
     root_test_emulator()
     shell("wm", "density", "320")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
-    adb("install", "-r", "android-release/WakeGuard-2.17.56-link.apk")
+    adb("install", "-r", "test-apks/WakeGuard-2.17.56-link.apk")
     adb("install", BASELINE)
     launch(TRAINING)
     save_run(10)
@@ -70,7 +70,7 @@ def verify_upgrade():
         paused = pause_baseline_run()
 
         adb("install", "-r", RELEASE)
-        assert "versionName=3.2.0" in shell("dumpsys", "package", TRAINING)
+        assert "versionName=3.3.0" in shell("dumpsys", "package", TRAINING)
         launch(TRAINING)
         tap_label("筋トレを再開")
         read_node("1セット目 · 7回", exact=False, scroll=True)
@@ -87,7 +87,7 @@ def verify_upgrade():
         tap_label("進捗")
         tap_label("履歴")
         read_node("10:00", exact=False, scroll=True)
-        tap_label("設定", scroll=True)
+        open_link_settings()
         read_node("連携中", scroll=True)
         assert f"package:{WAKE}" in shell("pm", "list", "packages", WAKE)
         print("Verified signed upgrade, prior run, unfinished workout, and saved link", flush=True)
@@ -118,7 +118,7 @@ def pause_baseline_run():
     tap_label("一時停止")
     paused = await_checkpoint(lambda entry: entry["phase"] == "paused", "The baseline GPS run did not pause")
     assert paused["id"] == old["id"] and paused["goalSeconds"] == GOAL_SECONDS, paused
-    assert paused["elapsedMillis"] > 0 and paused["distanceMeters"] >= 20 and "runEvidence" not in paused, paused
+    assert paused["elapsedMillis"] > 0 and paused["distanceMeters"] >= 20 and paused.get("runEvidence"), paused
     return paused
 
 
@@ -201,6 +201,8 @@ def verify_mobile_actions():
         read_node("運動を記録しました", exact=False, scroll=True)
         tap_label("予定")
         tap_label("プランを作る", scroll=True)
+        tap_label("部位・器具へ", scroll=True)
+        tap_label("曜日・初週へ", scroll=True)
         tap_label("プランを確認する", scroll=True)
         tap_label("このプランを始める", scroll=True)
         tap_label("次の週")
@@ -264,14 +266,14 @@ def verify_compact_week():
     day_label = re.compile(r"^\d+月\d+日[（(][月火水木金土日][)）]\s+(筋トレ|ラン|休み)(?:\s|$)")
     for _ in range(5):
         nodes = [node for node in visible_nodes() if has_screen_bounds(node)]
-        rows = {}
+        days = set()
         for node in nodes:
             if not any(day_label.match(value) for value in (node.get("text", ""), node.get("content-desc", ""))):
                 continue
             left, top, right, bottom = map(int, re.findall(r"-?\d+", node.get("bounds")))
-            if 0 <= left < right <= width and right - left >= 80:
-                rows.setdefault((top, bottom), set()).add((left, right))
-        if any(len(row) == 7 for row in rows.values()):
+            if 0 <= left < right <= width and right - left >= 94 and bottom - top >= 94:
+                days.add((left, top, right, bottom))
+        if len(days) == 7:
             return
         time.sleep(0.5)
     raise AssertionError(f"Expected seven visible date controls: {[(node.get('class'), node.get('text'), node.get('content-desc'), node.get('bounds')) for node in nodes]}")
@@ -283,6 +285,8 @@ def verify_split_workout():
     launch(TRAINING)
     tap_label("予定")
     tap_label("プランを作る", scroll=True)
+    tap_label("部位・器具へ", scroll=True)
+    tap_label("曜日・初週へ", scroll=True)
     tap_label("プランを確認する", scroll=True)
     tap_label("このプランを始める", scroll=True)
     launch(TRAINING)
@@ -714,7 +718,7 @@ def verify_interval_denial():
     tap(read_node(("DON'T ALLOW", "DON’T ALLOW", "Don't allow", "Don’t allow", "許可しない")))
     read_node("時間を計測中", exact=False, scroll=True)
     read_node("区間 1/16", exact=False, scroll=True, package=TRAINING)
-    read_node("次は歩く", scroll=True, package=TRAINING)
+    read_node("次は歩く", exact=False, scroll=True, package=TRAINING)
     denied = await_checkpoint(lambda value: value.get("phase") == "running", "Denied GPS did not start interval timer")
     assert not denied["trackGps"] and denied["intervalPlan"]["rounds"] == 8, denied
     tap_label("終了・保存", scroll=True)

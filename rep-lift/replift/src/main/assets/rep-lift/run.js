@@ -275,6 +275,22 @@
       return this.emit();
     }
 
+    switchToIndoor() {
+      const state = this.snapshot();
+      if (!['running', 'paused'].includes(state.phase) || state.mode !== 'outdoor' || state.distanceMeters > 0) return state;
+      if (this.nativeRun) {
+        this.native.switchGpsRunToIndoor?.(state.id);
+        return this.snapshot();
+      }
+      this.stopWatch();
+      this.mode = 'treadmill';
+      this.source = 'manual';
+      this.gps = 'off';
+      this.routeEnabled = false;
+      this.saveTimer(true);
+      return this.emit();
+    }
+
     finishedRoute(id) {
       if (!this.nativeRun || this.nativeRun.id !== id || this.nativeRun.phase !== 'finished') return null;
       try { return RunTracker.route(JSON.parse(this.native.getFinishedRunRoute?.(id) ?? 'null')); }

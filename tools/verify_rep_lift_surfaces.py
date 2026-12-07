@@ -10,8 +10,8 @@ import time
 from xml.etree import ElementTree
 
 from verify_rep_lift_link import (
-    TRAINING, adb, launch, read_node, root_test_emulator, save_run, shell,
-    tap_label, tap_settings_control, write_test_preferences,
+    TRAINING, adb, label_matches, launch, read_node, root_test_emulator, save_run, shell,
+    tap_label, tap_settings_control, visible_nodes, write_test_preferences,
 )
 
 
@@ -74,6 +74,8 @@ def verify_home():
     assert WIDGET in providers or f"{TRAINING}/.RepLiftHomeWidget" in providers, "REP LIFT widget is missing from Android's provider registry"
     tap_label("予定")
     tap_label("プランを作る", scroll=True)
+    tap_label("部位・器具へ", scroll=True)
+    tap_label("曜日・初週へ", scroll=True)
     tap_label("プランを確認する", scroll=True)
     tap_label("このプランを始める", scroll=True)
     summary = await_value(native_summary, lambda value: value and len(value.get("days", [])) >= 16,
@@ -115,6 +117,7 @@ def verify_reminders():
     invoke_surface("OPEN_TODAY")
     read_node("始める", scroll=True, package=TRAINING)
     tap_label("設定")
+    tap_label("画面と合図", scroll=True)
     tap_settings_control("予定がある日に知らせる")
     tap_settings_control("通知設定を保存")
     summary = await_value(native_summary, lambda value: value and value.get("reminders", {}).get("enabled") is True,
@@ -147,6 +150,21 @@ def verify_reminders():
     print("Verified reminder settings, native AlarmManager time, overnight quiet-hour rescheduling and notification suppression", flush=True)
 
 
+def verify_shortcuts():
+    registered = shell("dumpsys", "shortcut")
+    assert TRAINING in registered and "id=workout" in registered and "id=run" in registered, registered
+    invoke_surface("OPEN_WORKOUT")
+    tap_label("始める", scroll=True)
+    read_node("実績の回数", exact=False, package=TRAINING)
+    invoke_surface("OPEN_RUN")
+    read_node("計測を始める", package=TRAINING)
+    assert not any(label_matches(node, "一時停止", exact=True) for node in visible_nodes())
+    shell("am", "force-stop", TRAINING)
+    invoke_surface("OPEN_WORKOUT")
+    read_node("実績の回数", exact=False, package=TRAINING)
+    print("Verified registered Android shortcuts, idle run preparation, and cold opening of a durable workout", flush=True)
+
+
 def main():
     root_test_emulator()
     apk = sys.argv[1] if len(sys.argv) > 1 else "android-release/REP-LIFT-3.0.0.apk"
@@ -158,6 +176,7 @@ def main():
     launch(TRAINING)
     verify_home()
     verify_reminders()
+    verify_shortcuts()
 
 
 if __name__ == "__main__":

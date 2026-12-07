@@ -13,17 +13,34 @@
         android:layout_height="wrap_content"
         android:minHeight="48dp"
         android:gravity="center_vertical"
-        android:text="今日の運動"
+        android:text="@string/replift_home_workout"
         android:textColor="#862c1a"
         android:textSize="16sp"
         android:textStyle="bold" />
-    <TextView
-        android:id="@+id/widget_last_run"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:minHeight="48dp"
-        android:gravity="center_vertical"
-        android:text="前回のラン"
-        android:textColor="#201e1a"
-        android:textSize="14sp" />
+        android:orientation="horizontal">
+        <TextView
+            android:id="@+id/widget_run"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="48dp"
+            android:gravity="center_vertical"
+            android:text="@string/replift_home_prepare_run"
+            android:textColor="#862c1a"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+        <TextView
+            android:id="@+id/widget_last_run"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="48dp"
+            android:gravity="center_vertical|end"
+            android:text="@string/replift_home_last_run"
+            android:textColor="#201e1a"
+            android:textSize="14sp" />
+    </LinearLayout>
 </LinearLayout>
