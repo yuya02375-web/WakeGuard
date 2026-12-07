@@ -239,7 +239,9 @@
         <section class="link-companion">
           ${portrait(form)}
           <div class="link-companion-copy"><h3>ドラゴンの成長</h3><p>${formName} <span>Lv. ${level}</span></p>
-            ${settings && remaining ? `<p class="link-next">次の姿は Lv. ${level + remaining}</p>` : ""}</div>
+            ${settings && remaining ? `<p class="link-next">次の姿は Lv. ${level + remaining}</p>` : ""}
+            ${settings ? action("companion-detail", "成長と共有の内訳", "ghost link-companion-action") :
+              '<a class="link-companion-link" href="#settings-wakeguard">成長と共有の内訳</a>'}</div>
         </section>
         <details class="link-shared" data-link-accordion ${expanded[settings ? "settings" : "today"] ? "open" : ""}>
           <summary>WakeGuardとの共有ストリーク</summary>
@@ -342,6 +344,15 @@
     const name = target.dataset.wakeguardAction;
     const card = target.closest("[data-replift-wakeguard]");
     const placement = card?.dataset.repliftWakeguard;
+    if (name === "companion-detail" && placement) {
+      expanded[placement] = true;
+      if (snapshot.current > 0 && details[placement]?.metric !== "current") setDetail(placement, "current");
+      paint();
+      const shared = document.querySelector(`[data-replift-wakeguard="${placement}"] [data-link-accordion] > summary`);
+      shared?.focus({ preventScroll: true });
+      shared?.scrollIntoView({ block: "nearest" });
+      return;
+    }
     if (name === "record-day") {
       globalThis.repLiftOpenSharedRecord?.(target.dataset.day);
       return;

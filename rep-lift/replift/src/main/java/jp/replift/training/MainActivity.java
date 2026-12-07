@@ -2,6 +2,7 @@ package jp.replift.training;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -13,9 +14,13 @@ import android.media.ToneGenerator;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.util.Log;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -121,6 +126,7 @@ public final class MainActivity extends Activity {
         }
         if (GpsRunService.OPEN_RUN.equals(getIntent().getAction())) webView.loadUrl(INDEX + "#run");
         else if (WorkoutRestNotice.OPEN_REST.equals(getIntent().getAction())) webView.loadUrl(INDEX + "#" + WorkoutRestNotice.destination(getIntent()));
+        else if (RepLiftHomeWidget.OPEN_WORKOUT.equals(getIntent().getAction())) webView.loadUrl(INDEX + "#home-workout");
         else if (RepLiftHomeWidget.OPEN_LAST_RUN.equals(getIntent().getAction())) webView.loadUrl(INDEX + "#last-run");
         else if (RepLiftHomeWidget.OPEN_TODAY.equals(getIntent().getAction())) webView.loadUrl(INDEX + "#today");
         else if (state == null || webView.restoreState(state) == null) webView.loadUrl(INDEX);
@@ -129,9 +135,10 @@ public final class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (GpsRunService.OPEN_RUN.equals(intent.getAction())) evaluate("window.location.hash = 'run';");
+        if (GpsRunService.OPEN_RUN.equals(intent.getAction())) evaluate("window.__repliftOpenSurface?.('run');");
         else if (WorkoutRestNotice.OPEN_REST.equals(intent.getAction())) evaluate("window.__repliftOpenSurface?.(" +
                 JSONObject.quote(WorkoutRestNotice.destination(intent)) + ");");
+        else if (RepLiftHomeWidget.OPEN_WORKOUT.equals(intent.getAction())) evaluate("window.__repliftOpenSurface?.('home-workout');");
         else if (RepLiftHomeWidget.OPEN_TODAY.equals(intent.getAction())) evaluate("window.__repliftOpenSurface?.('today');");
         else if (RepLiftHomeWidget.OPEN_LAST_RUN.equals(intent.getAction())) evaluate("window.__repliftOpenSurface?.('last-run');");
     }
@@ -205,7 +212,7 @@ public final class MainActivity extends Activity {
         int nightMode = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
         boolean dark = "dark".equals(appearance) || (!"light".equals(appearance)
                 && nightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES);
-        int background = dark ? Color.rgb(29, 33, 30) : Color.rgb(245, 243, 239);
+        int background = dark ? Color.rgb(32, 37, 38) : Color.rgb(248, 245, 236);
         if (windowRoot != null) windowRoot.setBackgroundColor(background);
         if (webView != null) webView.setBackgroundColor(background);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -343,6 +350,23 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void playRestCue() { runOnUiThread(MainActivity.this::playRestCue); }
+
+        @JavascriptInterface public void playStrengthCue(boolean sound, boolean vibration) {
+            runOnUiThread(() -> MainActivity.this.playStrengthCue(sound, vibration));
+        }
+
+        @JavascriptInterface public void setKeepWorkoutScreenAwake(boolean enabled) {
+            runOnUiThread(() -> setTrainingScreenAwake(enabled && running));
+        }
+
+        @JavascriptInterface public void updateCameraFeedback(boolean vibration, boolean keepAwake) {
+            getSharedPreferences("cameraFeedback", MODE_PRIVATE).edit()
+                    .putBoolean("vibration", vibration).putBoolean("keepAwake", keepAwake).apply();
+        }
+
+        @JavascriptInterface public void switchGpsRunToIndoor(String id) {
+            runOnUiThread(() -> changeRun(GpsRunService.INDOOR, id));
+        }
 
         @JavascriptInterface public void updateWorkoutRest(String draftId, long until, int sets) {
             runOnUiThread(() -> WorkoutRestNotice.update(MainActivity.this, draftId, until, sets));
@@ -563,6 +587,28 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void playStrengthCue(boolean sound, boolean vibration) {
+        if (!running) return;
+        NotificationManager notifications = getSystemService(NotificationManager.class);
+        if (notifications != null && notifications.getCurrentInterruptionFilter() != NotificationManager.INTERRUPTION_FILTER_ALL) return;
+        AudioManager audio = getSystemService(AudioManager.class);
+        int ringer = audio == null ? AudioManager.RINGER_MODE_NORMAL : audio.getRingerMode();
+        if (sound && ringer == AudioManager.RINGER_MODE_NORMAL) playRestCue();
+        if (!vibration || ringer == AudioManager.RINGER_MODE_SILENT) return;
+        try {
+            VibratorManager manager = Build.VERSION.SDK_INT >= 31 ? getSystemService(VibratorManager.class) : null;
+            Vibrator device = manager == null ? getSystemService(Vibrator.class) : manager.getDefaultVibrator();
+            if (device != null && device.hasVibrator()) device.vibrate(VibrationEffect.createOneShot(55, VibrationEffect.DEFAULT_AMPLITUDE));
+        } catch (RuntimeException failure) {
+            Log.w("RepLiftRest", "Could not vibrate for rest cue", failure);
+        }
+    }
+
+    private void setTrainingScreenAwake(boolean awake) {
+        if (awake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
     private void requestRunStart(String action, String id, String options) {
         boolean ready = GpsRunService.START.equals(action) ? gpsRun.isIdle() : gpsRun.isPaused() && gpsRun.matches(id);
         if (queuedRunAction != null || !ready) {
@@ -637,6 +683,8 @@ public final class MainActivity extends Activity {
             gpsRun.finish();
         } else if (GpsRunService.DISCARD.equals(action)) {
             gpsRun.discard();
+        } else if (GpsRunService.INDOOR.equals(action)) {
+            gpsRun.switchToIndoor();
         }
     }
 
@@ -747,6 +795,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         running = true;
         if (webView != null) webView.onResume();
+        evaluate("window.__repliftSyncTrainingScreenWake?.();");
         if (cameraRepResult.get() != null) notifyCameraRepResult();
         startQueuedRun();
         runObserver.accept(gpsRun.snapshot());
@@ -755,6 +804,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         running = false;
+        setTrainingScreenAwake(false);
         if (workoutCue != null) {
             workoutCue.release();
             workoutCue = null;

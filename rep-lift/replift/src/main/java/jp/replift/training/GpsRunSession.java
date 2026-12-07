@@ -192,8 +192,16 @@ final class GpsRunSession {
         lastGoodFixAt = -1L;
         accuracyMeters = -1;
         breakGpsSegment();
-        checkpoint();
+        checkpoint(true);
         publish();
+    }
+
+    boolean switchToIndoor() {
+        if ((!isRunning() && !isPaused()) || !"outdoor".equals(mode) || metrics.distanceMeters() > 0) return false;
+        mode = "treadmill";
+        saveRoute = false;
+        switchToTimer("off");
+        return true;
     }
 
     void markLap() {

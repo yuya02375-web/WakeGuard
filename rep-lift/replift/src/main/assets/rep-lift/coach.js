@@ -1323,9 +1323,8 @@
   function routineSession(routine, short = false) {
     const rest = short ? Math.min(routine.rest, 45) : routine.rest;
     const items = (short ? routine.items.slice(0, 2) : routine.items).map(item => ({ ...item, sets: short ? 1 : item.sets }));
-    if (short) T.shortenToFit(items, 5 * 60, rest);
     return {
-      title: short ? `${routine.name} · 5分` : routine.name, items, rest, readiness: short ? "light" : "normal",
+      title: short ? `${routine.name} · 各1セット` : routine.name, items, rest, readiness: short ? "light" : "normal",
       equipment: equipmentFor(items), estimatedSeconds: T.estimatedSeconds(items, rest), routineId: routine.id,
       ...(routine.mode ? { mode: routine.mode } : {}),
     };

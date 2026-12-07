@@ -141,6 +141,11 @@ def capture_diagnostics():
                    "logcat", "-d", "-s", "RepCamera:D", "*:S")
 
 
+def capture_preview(name, version=330):
+    image = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=15)
+    Path(f"replift-camera-{version}-{name}.png").write_bytes(image)
+
+
 def begin_pushups():
     read_node("今日", package=TRAINING)
     tap_label("運動")
@@ -161,6 +166,7 @@ def verify_continuous_camera():
     read_node("カメラ計測・セット 1 / 2", package=TRAINING)
     first, confirm = read_detected_count("セットを記録")
     print(f"Detected {first} repetitions in camera set 1", flush=True)
+    capture_preview("video")
     tap(confirm)
     read_node("カメラ計測・セット 2 / 2", package=TRAINING)
     read_node("休憩 あと", exact=False, package=TRAINING)
@@ -198,7 +204,7 @@ def verify_continuous_camera():
 
 
 def open_exercise_detail(label):
-    tap_label("図鑑を開く", scroll=True)
+    tap_label("種目図鑑", scroll=True)
     read_node("種目図鑑", package=TRAINING)
     tap_workout_action(label, exact=False)
     read_node("フォームのポイント", package=TRAINING, scroll=True)
@@ -210,20 +216,21 @@ def verify_lunge_and_bridge():
     tap_label("カメラで練習", scroll=True)
     read_node("カメラ判定の練習", package=TRAINING)
     read_node("左 0 · 右 0", package=TRAINING)
+    tap_label("フォームのポイント")
     read_node("後ろに引いた側", exact=False, package=TRAINING)
     tap_label("閉じる")
     tap_label("この種目を記録", scroll=True)
-    tap_label("新しく始める", scroll=True)
+    tap_label("この下書きを閉じて始める", scroll=True)
     read_node("左の回数", exact=False, package=TRAINING)
     tap_label("左の回数を1増やす")
-    tap_label("右")
+    tap_label("右を操作")
     tap_label("右の回数を1増やす")
     tap_label("右の回数を1増やす")
     open_camera()
     read_node("リバースランジ", package=TRAINING)
     read_node("目標 左右各", exact=False, package=TRAINING)
     read_node("左 1 · 右 2", package=TRAINING)
-    tap_label(MANUAL)
+    tap_label("左1回・右2回を使う")
     tap_label("セットを記録")
     read_node("左1回 · 右2回", exact=False, scroll=True, package=TRAINING)
 
@@ -233,6 +240,7 @@ def verify_lunge_and_bridge():
     tap_label("カメラで練習", scroll=True)
     read_node("カメラ判定の練習", package=TRAINING)
     read_node("ヒップリフト", package=TRAINING)
+    tap_label("フォームのポイント")
     read_node("肩と足を床につけたまま", exact=False, package=TRAINING)
     read_node("計測 0 回", package=TRAINING)
     tap_label("閉じる")
@@ -250,8 +258,16 @@ def verify_camera(args):
         shell("settings", "put", "system", "user_rotation", str(args.rotation // 90))
     adb("install", "-r", args.apk)
     assert shell("pm", "clear", TRAINING) == "Success"
+    if args.baseline_preview:
+        shell("pm", "grant", TRAINING, CAMERA)
     launch(TRAINING)
     begin_pushups()
+    if args.baseline_preview:
+        open_camera()
+        read_node("横から全身を映してください", package=TRAINING)
+        read_node("計測 0 回", package=TRAINING)
+        capture_preview("empty", 320)
+        return
     if args.fixture_knee:
         tap_workout_action("種目を変更")
         tap_workout_action("膝つき腕立て伏せに変更")
@@ -277,7 +293,8 @@ def verify_camera(args):
         exercise = "膝つき腕立て伏せ"
         read_node(exercise, package=TRAINING)
         shown, _ = read_detected_count()
-        tap_label(MANUAL)
+        capture_preview("knee")
+        tap(read_node("数えた", exact=False, package=TRAINING))
         read_node(REP_INPUT, exact=False, scroll=True)
         actual = entered_count(minimum=shown)
         # An additional repetition can finish while the handoff control is tapped.
@@ -290,11 +307,11 @@ def verify_camera(args):
     else:
         waiting = ("最初の姿勢をとってください", "計測中") if args.fixture_still else "横から全身を映してください"
         read_node(waiting, package=TRAINING)
-        if not args.fixture_still:
-            read_node("全身・向き・開始姿勢を確認中", package=TRAINING)
         time.sleep(2)
         assert read_node(CAMERA_REVIEW, package=TRAINING).get("enabled") == "false"
         read_node("計測 0 回", package=TRAINING)
+        if not args.fixture_still:
+            capture_preview("empty")
         tap_label(MANUAL)
         read_node(REP_INPUT, exact=False, scroll=True)
         subject = "a detected still pose" if args.fixture_still else "no person"
@@ -304,7 +321,7 @@ def verify_camera(args):
             tap_label("回数を1増やす")
             open_camera()
             read_node("計測 2 回", package=TRAINING)
-            tap_label(MANUAL)
+            tap_label("数えた2回を使う")
             assert entered_count(minimum=2) == 2
             verify_lunge_and_bridge()
 
@@ -316,6 +333,7 @@ def main():
     fixtures.add_argument("--fixture-reps", action="store_true", help="The front camera plays a push-up video")
     fixtures.add_argument("--fixture-knee", action="store_true", help="The front camera plays a knee push-up video")
     fixtures.add_argument("--fixture-still", action="store_true", help="The front camera sees one static push-up pose")
+    fixtures.add_argument("--baseline-preview", action="store_true", help="Capture the signed 3.2 camera in the empty fixture")
     parser.add_argument("--rotation", type=int, choices=(0, 90, 180, 270), help="Force a display rotation for the camera fixture")
     args = parser.parse_args()
 

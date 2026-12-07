@@ -27,6 +27,7 @@ import android.provider.Settings;
 import android.util.Log;
 import android.util.Size;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -117,7 +118,6 @@ public final class RepCameraActivity extends ComponentActivity {
     private TextView targetView;
     private TextView instructions;
     private TextView status;
-    private TextView setupGuide;
     private CameraSetupFeedback.Stage setupStage = CameraSetupFeedback.Stage.WAITING;
     private CameraSetupFeedback.Stage setupCandidate = CameraSetupFeedback.Stage.WAITING;
     private long setupCandidateSince;
@@ -142,6 +142,8 @@ public final class RepCameraActivity extends ComponentActivity {
     private int rightCount;
     private int target;
     private boolean sounds;
+    private boolean vibrateForCues;
+    private boolean keepScreenAwake;
     private int statusResource;
     private int shownCountdown;
     private long activeMillis;
@@ -152,6 +154,9 @@ public final class RepCameraActivity extends ComponentActivity {
         workout = CameraWorkout.read(getIntent().getStringExtra(EXTRA_WORKOUT));
         practice = getIntent().getBooleanExtra(EXTRA_PRACTICE, false);
         setAppearance(workout == null ? getIntent().getStringExtra(EXTRA_APPEARANCE) : workout.appearance);
+        SharedPreferences feedback = getSharedPreferences("cameraFeedback", MODE_PRIVATE);
+        vibrateForCues = feedback.getBoolean("vibration", false);
+        keepScreenAwake = feedback.getBoolean("keepAwake", false);
         int plankMillis = 0;
         boolean started = false;
         if (workout == null) {
@@ -280,6 +285,7 @@ public final class RepCameraActivity extends ComponentActivity {
 
     @Override protected void onPause() {
         resumed = false;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         main.removeCallbacks(restTick);
         if (!isFinishing()) persistWorkout(true);
         if (counter != null) stopCamera();
@@ -312,6 +318,7 @@ public final class RepCameraActivity extends ComponentActivity {
     }
 
     private void showPermissionOption() {
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         showStatus(R.string.rep_camera_denied);
         retry.setText(R.string.rep_camera_allow);
         retry.setVisibility(View.VISIBLE);
@@ -332,6 +339,7 @@ public final class RepCameraActivity extends ComponentActivity {
 
     private void startCamera() {
         if (!resumed || isFinishing() || starting || analyzer != null || !hasCameraPermission()) return;
+        if (keepScreenAwake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         starting = true;
         int generation = ++cameraGeneration;
         showStatus(R.string.rep_camera_preparing);
@@ -430,6 +438,7 @@ public final class RepCameraActivity extends ComponentActivity {
     private void showCameraFailure(int generation) {
         if (!resumed || generation != cameraGeneration) return;
         stopCamera();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         showStatus(R.string.rep_camera_unavailable);
         retry.setText(R.string.rep_camera_retry);
         retry.setVisibility(View.VISIBLE);
@@ -524,7 +533,7 @@ public final class RepCameraActivity extends ComponentActivity {
         persistWorkout(true);
         showCount();
         if (hasCameraPermission()) showStatus(R.string.rep_camera_framing);
-        playTone(ToneGenerator.TONE_PROP_BEEP, 175, false);
+        playCameraCue(ToneGenerator.TONE_PROP_BEEP, 175);
     }
 
     private boolean targetReached() {
@@ -541,13 +550,13 @@ public final class RepCameraActivity extends ComponentActivity {
         if (analyzer != null) analyzer.describePose(elapsedMillis, update);
         boolean startedNow = !hadStarted && startGate.hasStarted();
         updateSetupFeedback(elapsedMillis, left, right, update);
-        if (startedNow) playTone(ToneGenerator.TONE_PROP_BEEP, 180, false);
+        if (startedNow) playCameraCue(ToneGenerator.TONE_PROP_BEEP, 180);
         boolean added = count != update.count;
         if (added) {
             boolean reachedBefore = targetReached();
             useTally(new CameraWorkout.Tally(update.count, update.leftCount, update.rightCount));
             if (target > 0 && !reachedBefore && targetReached()) {
-                playTone(ToneGenerator.TONE_PROP_ACK, 250, workout != null && workout.handsFree);
+                playCameraCue(ToneGenerator.TONE_PROP_ACK, 250);
             }
             showCount();
         }
@@ -595,18 +604,13 @@ public final class RepCameraActivity extends ComponentActivity {
         }
         if (setupStage != setupCandidate && (setupCandidate == CameraSetupFeedback.Stage.READY || frameTime - setupCandidateSince >= 700)) {
             setupStage = setupCandidate;
-            setupGuide.setText(switch (setupStage) {
-                case WAITING -> R.string.rep_camera_setup_waiting;
-                case FRAME -> R.string.rep_camera_setup_frame;
-                case SIDE -> R.string.rep_camera_setup_side;
-                case START -> R.string.rep_camera_setup_pose;
-                case READY -> R.string.rep_camera_setup_ready;
-            });
         }
     }
 
-    private void playTone(int tone, int duration, boolean required) {
-        if ((!sounds && !required) || !resumed) return;
+    private void playCameraCue(int tone, int duration) {
+        if (!resumed) return;
+        if (vibrateForCues && status != null) status.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        if (!sounds) return;
         try {
             if (tones == null) tones = new ToneGenerator(AudioManager.STREAM_MUSIC, 65);
             tones.startTone(tone, duration);
@@ -776,7 +780,6 @@ public final class RepCameraActivity extends ComponentActivity {
 
     private void showScreen() {
         Window window = getWindow();
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(Color.TRANSPARENT);
         window.setStatusBarContrastEnforced(false);
@@ -867,7 +870,8 @@ public final class RepCameraActivity extends ComponentActivity {
         measurement.setGravity(Gravity.CENTER_VERTICAL);
         readout.setPadding(dp(9), dp(3), dp(9), dp(4));
         readout.setBackground(shape(0xe6201e1a, 0xff665e50, 6));
-        countView = text(0, 46, 0xffffe8d8, true);
+        countView = text(0, 54, 0xfffff2e7, true);
+        countView.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
         countView.setIncludeFontPadding(false);
         measurement.addView(countView);
         suffixView = text(0, 15, 0xfff5f3ef, true);
@@ -890,12 +894,22 @@ public final class RepCameraActivity extends ComponentActivity {
         status = text(0, 17, accent, true);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         controls.addView(status, new LinearLayout.LayoutParams(-1, -2));
-        setupGuide = text(R.string.rep_camera_setup_waiting, 12, muted, false);
-        controls.addView(setupGuide, new LinearLayout.LayoutParams(-1, -2));
+        Button form = button(R.string.rep_camera_form_points, false);
+        LinearLayout.LayoutParams formSize = new LinearLayout.LayoutParams(-2, -2);
+        formSize.topMargin = dp(6);
+        controls.addView(form, formSize);
+        LinearLayout tips = column();
+        tips.setVisibility(View.GONE);
         instructions = text(0, 14, foreground, false);
         instructions.setPadding(0, dp(3), 0, dp(6));
-        controls.addView(instructions, new LinearLayout.LayoutParams(-1, -2));
-        controls.addView(text(R.string.rep_camera_local, 12, muted, false));
+        tips.addView(instructions, new LinearLayout.LayoutParams(-1, -2));
+        tips.addView(text(R.string.rep_camera_local, 12, muted, false));
+        controls.addView(tips, new LinearLayout.LayoutParams(-1, -2));
+        form.setOnClickListener(view -> {
+            boolean opening = tips.getVisibility() != View.VISIBLE;
+            tips.setVisibility(opening ? View.VISIBLE : View.GONE);
+            form.setText(opening ? R.string.rep_camera_form_close : R.string.rep_camera_form_points);
+        });
         retry = button(R.string.rep_camera_retry, false);
         retry.setVisibility(View.GONE);
         retry.setOnClickListener(view -> useRetryButton());
@@ -923,7 +937,6 @@ public final class RepCameraActivity extends ComponentActivity {
 
     private void updateSetDetails() {
         setupStage = setupCandidate = CameraSetupFeedback.Stage.WAITING;
-        setupGuide.setText(R.string.rep_camera_setup_waiting);
         if (practice) titleView.setText(R.string.rep_camera_practice);
         else if (workout == null) titleView.setText(R.string.rep_camera_title);
         else titleView.setText(getString(R.string.rep_camera_set_number, completed.size() + 1, workout.sets.size()));
@@ -949,13 +962,12 @@ public final class RepCameraActivity extends ComponentActivity {
         instructions.setText(hint);
         suffixView.setText(R.string.rep_camera_count_suffix);
         suffixView.setVisibility(counter.measuresTime() || counter.countsSides() ? View.GONE : View.VISIBLE);
-        countView.setTextSize(counter.countsSides() ? 30 : 46);
+        countView.setTextSize(counter.countsSides() ? 32 : 54);
+        countView.setAccessibilityLiveRegion(counter.measuresTime() ? View.ACCESSIBILITY_LIVE_REGION_NONE : View.ACCESSIBILITY_LIVE_REGION_POLITE);
         int targetLabel = counter.measuresTime() ? R.string.rep_camera_time_target
                 : counter.countsSides() ? R.string.rep_camera_side_target : R.string.rep_camera_target;
         targetView.setText(getString(targetLabel, target));
         targetView.setVisibility(target > 0 ? View.VISIBLE : View.GONE);
-        manual.setText(practice ? R.string.rep_camera_close : completed.isEmpty()
-                ? R.string.rep_camera_manual : R.string.rep_camera_finish_partial);
         showCount();
     }
 
@@ -973,29 +985,38 @@ public final class RepCameraActivity extends ComponentActivity {
         int label = practice ? R.string.rep_camera_reset : workout == null ? R.string.rep_camera_confirm : restUntil > 0
                 ? R.string.rep_camera_skip_rest : completed.size() + 1 == workout.sets.size()
                 ? R.string.rep_camera_review_sets : R.string.rep_camera_record_set;
-        confirm.setText(label);
+        boolean singleHandoff = !practice && workout == null && count > 0;
+        confirm.setText(singleHandoff ? handoffLabel() : getString(label));
         confirm.setEnabled(count > 0 || restUntil > 0);
         confirm.setAlpha(confirm.isEnabled() ? 1f : .5f);
-        manual.setContentDescription(workout != null && count > 0 ? getString(R.string.rep_camera_manual_with_count) : null);
+        manual.setVisibility(singleHandoff ? View.GONE : View.VISIBLE);
+        manual.setText(practice ? getString(R.string.rep_camera_close) : count > 0 ? handoffLabel()
+                : getString(completed.isEmpty() ? R.string.rep_camera_manual : R.string.rep_camera_finish_partial));
+    }
+
+    private String handoffLabel() {
+        if (counter.countsSides()) return getString(R.string.rep_camera_use_sides, leftCount, rightCount);
+        return getString(counter.measuresTime() ? R.string.rep_camera_use_seconds : R.string.rep_camera_use_count, count);
     }
 
     private void showStatus(int resource) {
         if (statusResource == resource) return;
         statusResource = resource;
         shownCountdown = 0;
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setText(resource);
     }
 
     private void setAppearance(String appearance) {
         int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         darkAppearance = "dark".equals(appearance) || !"light".equals(appearance) && mode == Configuration.UI_MODE_NIGHT_YES;
-        background = darkAppearance ? 0xff1d211e : 0xfff5f3ef;
-        panel = darkAppearance ? 0xff2b302b : 0xffeae5dc;
-        border = darkAppearance ? 0xff575e54 : 0xffb9afa1;
-        foreground = darkAppearance ? 0xfff5f3ef : 0xff201e1a;
-        muted = darkAppearance ? 0xffccc5b9 : 0xff625a50;
-        accent = darkAppearance ? 0xffff8055 : 0xffbe371d;
-        primaryText = darkAppearance ? 0xff201e1a : 0xfff5f3ef;
+        background = darkAppearance ? 0xff202526 : 0xfff8f5ec;
+        panel = darkAppearance ? 0xff303536 : 0xffefe9db;
+        border = darkAppearance ? 0xff535d5c : 0xffbcad98;
+        foreground = darkAppearance ? 0xfff8f5ec : 0xff22211d;
+        muted = darkAppearance ? 0xffc5beae : 0xff625a50;
+        accent = darkAppearance ? 0xffff8055 : 0xffb73520;
+        primaryText = darkAppearance ? 0xff22211d : 0xfff8f5ec;
     }
 
     private final class FrameGuide extends View {
@@ -1016,7 +1037,7 @@ public final class RepCameraActivity extends ComponentActivity {
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            stroke.setColor(ready ? 0xffffc551 : 0xaafff4e8);
+            stroke.setColor(ready ? 0xffff8055 : 0xaafff4e8);
             float left = getWidth() * .09f, right = getWidth() * .91f;
             float top = getHeight() * .18f, bottom = getHeight() * .88f;
             float arm = Math.min(dp(20), (bottom - top) / 4);
@@ -1037,6 +1058,7 @@ public final class RepCameraActivity extends ComponentActivity {
 
     private void showTimedStatus(int resource, int seconds) {
         if (statusResource == resource && shownCountdown == seconds) return;
+        status.setAccessibilityLiveRegion(statusResource == resource ? View.ACCESSIBILITY_LIVE_REGION_NONE : View.ACCESSIBILITY_LIVE_REGION_POLITE);
         shownCountdown = seconds;
         statusResource = resource;
         status.setText(getString(resource, seconds));

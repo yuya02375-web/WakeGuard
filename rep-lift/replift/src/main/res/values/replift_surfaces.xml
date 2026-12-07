@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="replift_home_workout">今日の筋トレ</string>
+    <string name="replift_home_resume_workout">筋トレを再開</string>
+    <string name="replift_home_run">ランを開く</string>
+    <string name="replift_home_prepare_run">ランの準備</string>
+    <string name="replift_home_resume_run">計測を開く</string>
+    <string name="replift_home_last_run">前回のラン</string>
+    <string name="replift_shortcut_workout">今日の筋トレ、または続きを開く</string>
+    <string name="replift_shortcut_run">ランの準備、または計測を開く</string>
+</resources>
