@@ -149,7 +149,7 @@ body[data-screen="session"] #content:has(.strength-console) {
 .strength-number::-webkit-outer-spin-button { appearance: none; }
 
 .strength-counter-value .strength-number {
-  width: var(--strength-character-width);
+  width: max(48px, var(--strength-character-width));
   max-width: 100%;
 }
 
