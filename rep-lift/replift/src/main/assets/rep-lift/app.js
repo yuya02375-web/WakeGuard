@@ -511,7 +511,8 @@ function todayView() {
   const scheduledRun = slot?.kind === "run";
   const restLocked = program?.restDays?.includes(day);
   const restDay = restLocked || Boolean(program && !slot && day >= program.startDay && day <= C.programEnd(program));
-  const plan = !draft && !run && !scheduledRun && !restDay && !complete ? displayedPlan({}, slot) : null;
+  const showExtraMenu = complete && !program && todayOptions().menuItems?.length;
+  const plan = !draft && !run && !scheduledRun && !restDay && (!complete || showExtraMenu) ? displayedPlan({}, slot) : null;
   const next = restDay ? program.slots.filter(item => !item.skipped && item.day > day)
     .sort((first, second) => first.day.localeCompare(second.day))[0] : null;
   const runCommand = (kind = "primary") => button(runState.phase === "finished" ? "ランの結果を保存" : "ランの続きを開く", "resume-existing-run", { kind, glyph: "run" });
@@ -556,13 +557,13 @@ function todayView() {
           ${scheduledRun ? button("内容を変える", "edit-plan-day", { kind: "ghost", glyph: "edit", extra: `data-day="${day}"` })
           : button("内容を変える", "today-menu", { kind: "ghost", glyph: "edit" })}
           ${!scheduledRun ? button(selectedPlace() ? escape(selectedPlace().name) : "場所を変える", "today-place", { kind: "ghost", glyph: "pin" }) : ""}
-          ${complete && !program ? button("筋トレを追加", "start-plan", { kind: "ghost", glyph: "add" }) : ""}
+          ${complete && !program ? button(plan?.items.length ? "このメニューを始める" : "筋トレを追加", "start-plan", { kind: "ghost", glyph: "add" }) : ""}
         </div>` : ""}
         ${showShort || previous ? `<div class="home33-start-options" aria-label="始め方を選ぶ">
           ${showShort ? `<div class="home33-option"><p>${shortItems.map(item => escape(T.catalog[item.id].name)).join("・")}を各1セット</p>${button("短縮版で始める", "start-plan-short", { kind: "ghost" })}</div>` : ""}
           ${previous ? `<div class="home33-option"><p>${escape(previous.name)} · ${previous.items.length}種目</p>${button("前回と同じ", "routine-previous", { kind: "ghost" })}</div>` : ""}
         </div>` : ""}
-        ${plan ? `<div class="home33-menu">${menu.length ? `<h2>今日のメニュー</h2><ul class="today-menu">${menu.join("")}</ul>` : todayAvailableAlternative()}
+        ${plan ? `<div class="home33-menu">${menu.length ? `<h2>${showExtraMenu ? "次の筋トレ" : "今日のメニュー"}</h2><ul class="today-menu">${menu.join("")}</ul>` : todayAvailableAlternative()}
           ${linkButton("ランの準備", "run", "run")}</div>` : ""}
       </article>
       ${weeklyCard()}
