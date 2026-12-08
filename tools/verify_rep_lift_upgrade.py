@@ -153,8 +153,12 @@ def verify_mobile_actions():
     try:
         shell("cmd", "uimode", "night", "no")
         launch(TRAINING)
-        for label in ("器具なしの全身メニュー", "スクワット", "膝つき腕立て伏せ", "ヒップリフト", "内容を変える"):
-            assert has_screen_bounds(read_node(label))
+        for label in ("器具なしの全身メニュー", "始める", "内容を変える"):
+            node = read_node(label, package=TRAINING)
+            assert has_screen_bounds(node), f"{label!r} is not visible on the compact Today screen: {node.attrib}"
+        for label in ("スクワット", "膝つき腕立て伏せ", "ヒップリフト"):
+            read_node(label, scroll=True, package=TRAINING)
+        scroll_run_to_top()
         tap_label("始める")
         tap_settings_control("進め方を変更")
         read_node("セット・周回の休憩 秒", exact=False, scroll=True)
@@ -296,11 +300,48 @@ def verify_split_workout():
     tap_label("終了・保存", scroll=True)
     tap_label("保存する", scroll=True)
     read_node("運動を記録しました", exact=False, scroll=True)
-    launch(TRAINING)
-    read_node("本番 1／", exact=False, scroll=True)
-    tap_settings_control("残りを再開")
-    read_node("セットを記録")
-    print("Verified a partial workout stays attached to the original plan after a cold restart", flush=True)
+    previous_airplane = shell("settings", "get", "global", "airplane_mode_on") == "1"
+    wifi_enabled = shell("settings", "get", "global", "wifi_on") in {"1", "2"}
+    mobile_enabled = shell("settings", "get", "global", "mobile_data") == "1"
+    shell("cmd", "connectivity", "airplane-mode", "enable")
+    try:
+        shell("svc", "wifi", "disable")
+        shell("svc", "data", "disable")
+        disconnect = subprocess.Popen(["adb", "wait-for-disconnect"])
+        try:
+            adb("reboot")
+            assert disconnect.wait(timeout=45) == 0, "ADB did not observe the reboot disconnect"
+        finally:
+            if disconnect.poll() is None:
+                disconnect.terminate()
+                disconnect.wait(timeout=10)
+        subprocess.run(["adb", "wait-for-device"], check=True, timeout=105)
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            try:
+                if shell("getprop", "sys.boot_completed") == "1":
+                    break
+            except subprocess.CalledProcessError:
+                pass
+            time.sleep(2)
+        else:
+            raise AssertionError("Android did not finish rebooting")
+        wake_screen()
+        assert shell("settings", "get", "global", "airplane_mode_on") == "1"
+        assert shell("settings", "get", "global", "wifi_on") == "0"
+        assert shell("settings", "get", "global", "mobile_data") != "1"
+        launch(TRAINING)
+        read_node("本番 1／", exact=False, scroll=True)
+        tap_settings_control("残りを再開")
+        read_node("セットを記録")
+    finally:
+        if not previous_airplane:
+            shell("cmd", "connectivity", "airplane-mode", "disable")
+        if wifi_enabled:
+            shell("svc", "wifi", "enable")
+        if mobile_enabled:
+            shell("svc", "data", "enable")
+    print("Verified a partial workout stays attached to the original plan through an offline Android reboot", flush=True)
     print("Verified Android preserved a partial plan and restarted its remaining sets after a cold launch", flush=True)
 
 
@@ -470,7 +511,7 @@ def verify_background_run():
     fix(0)
     launch(TRAINING)
     open_run_screen()
-    read_node("画面をロックしても距離と時間を計測できます", exact=False, scroll=True)
+    read_node("GPSで距離を、画面を閉じている間も計測します。", scroll=True, package=TRAINING)
     tap_label("屋外 GPS", scroll=True)
     tap_label("今回の経路を端末に保存する", scroll=True)
     tap_label("10分", scroll=True)
@@ -569,7 +610,7 @@ def verify_background_run():
     tap_label("記録を確認する", scroll=True)
     read_node("ランを保存", scroll=True, package=TRAINING)
     tap_label("保存する", scroll=True)
-    read_node("今回の結果", scroll=True, package=TRAINING)
+    read_node(("運動を記録しました", "自己ベスト更新！"), scroll=True, package=TRAINING)
     read_node("10分の時間目標 · 達成", exact=False, scroll=True, package=TRAINING)
     read_node("手動ラップ 1件", exact=False, scroll=True, package=TRAINING)
     tap_settings_control("経路だけ削除")
@@ -613,7 +654,7 @@ def verify_location_denial():
     read_node("時間を計測中", exact=False, scroll=True)
     read_node("一時停止", scroll=True)
     read_node("時間目標 10分", exact=False, scroll=True, package=TRAINING)
-    read_node("あと", exact=False, scroll=True, package=TRAINING)
+    read_node("残り時間", scroll=True, package=TRAINING)
     denied = await_checkpoint(lambda value: value.get("phase") == "running", "Denied GPS did not start a native timer")
     assert not denied["trackGps"] and denied["goalSeconds"] == GOAL_SECONDS and not denied["saveRoute"], denied
     tap_label("終了・保存", scroll=True)
@@ -717,8 +758,8 @@ def verify_interval_denial():
     tap_run_start()
     tap(read_node(("DON'T ALLOW", "DON’T ALLOW", "Don't allow", "Don’t allow", "許可しない")))
     read_node("時間を計測中", exact=False, scroll=True)
-    read_node("区間 1/16", exact=False, scroll=True, package=TRAINING)
-    read_node("次は歩く", exact=False, scroll=True, package=TRAINING)
+    read_node("1 / 16 区間", scroll=True, package=TRAINING)
+    read_node("次は歩く 60秒", scroll=True, package=TRAINING)
     denied = await_checkpoint(lambda value: value.get("phase") == "running", "Denied GPS did not start interval timer")
     assert not denied["trackGps"] and denied["intervalPlan"]["rounds"] == 8, denied
     tap_label("終了・保存", scroll=True)
