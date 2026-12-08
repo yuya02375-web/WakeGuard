@@ -2618,6 +2618,12 @@ async function confirmAssociateResultPlan(form) {
   notify("記録を予定にひもづけました。");
 }
 
+function savedWorkoutReplacement(entry, item) {
+  if (typeof item.plannedItemId !== "string" || !Array.isArray(entry.plannedWork)) return "";
+  const original = entry.plannedWork.find(planned => planned?.plannedItemId === item.plannedItemId)?.id;
+  return original && original !== item.id && Object.hasOwn(T.catalog, original) ? `${escape(T.catalog[original].name)}の代わり` : "";
+}
+
 function openRecord(type, id, evidence = null) {
   const entries = type === "run" ? data.runs : data.workouts;
   const entry = entries.find((item) => item.id === id);
@@ -2625,10 +2631,13 @@ function openRecord(type, id, evidence = null) {
   const prior = entries.filter((item) => item.id !== entry.id && new Date(item.date) < new Date(entry.date));
   const time = `<p>${activityLabel(entry)} · ${R.formatTime(entry.duration)}${type === "run" && entry.source === "gps" ? " · GPS" : ""}${entry.edited ? " · 修正済み" : ""}</p>`;
   let highlighted = false;
-  const content = type === "run" ? "" : `<div class="set-log">${entry.items.map(({ id: exId, sets }) => {
+  const content = type === "run" ? "" : `<div class="set-log">${entry.items.map(item => {
+    const { id: exId, sets } = item;
     const ex = T.catalog[exId];
     if (!ex) return "";
-    return `<div class="record-row"><div class="record-content"><strong>${escape(ex.name)}</strong>${sets.map(set => {
+    const replacement = savedWorkoutReplacement(entry, item);
+    return `<div class="record-row"><div class="record-content"><strong>${escape(ex.name)}</strong>
+      ${replacement ? `<small data-record-replacement>${replacement}</small>` : ""}${sets.map(set => {
       const weight = Math.round((Number(set.weight) || 0) * 1000) / 1000;
       const measured = evidence?.unit === "kg" ? weight : T.setValue(set, ex, evidence?.side || undefined);
       const match = !highlighted && evidence?.exercise === exId && T.workingSet(set) &&
@@ -2694,7 +2703,9 @@ function editRecord(type, id) {
       const ex = T.catalog[item.id];
       if (!ex || !item.sets.length) return "";
       const key = ex.unit === "sec" ? "seconds" : "reps";
-      return `<fieldset class="records-edit-item"><legend>${escape(ex.name)}</legend>${item.sets.map((set, index) =>
+      const replacement = savedWorkoutReplacement(entry, item);
+      return `<fieldset class="records-edit-item"><legend>${escape(ex.name)}</legend>
+        ${replacement ? `<p class="form-note">${replacement}</p>` : ""}${item.sets.map((set, index) =>
         `<div class="records-edit-values">${Number.isInteger(set.left) && Number.isInteger(set.right) ?
           ["left", "right"].map(side => `<label class="field"><span>${index + 1}セット目 ${side === "left" ? "左" : "右"}</span>
             <input name="${side}-${group}-${index}" type="number" inputmode="numeric" min="0" max="9999" value="${set[side]}" required></label>`).join("") :
@@ -2802,6 +2813,21 @@ function recordMutation(type, previous, revised, program = currentProgram(), und
   return adaptedData(next, draft);
 }
 
+function recordSharingImpact(origin, next) {
+  const before = activityDays(origin);
+  const after = activityDays(next);
+  const changes = [];
+  const dateLabel = day => `<time datetime="${day}">${dayDisplay(day, { year: "numeric", month: "long", day: "numeric" })}</time>`;
+  for (const day of [...before].sort()) {
+    if (!after.has(day)) changes.push(`${dateLabel(day)}を外す`);
+  }
+  for (const day of [...after].sort()) {
+    if (!before.has(day)) changes.push(`${dateLabel(day)}を追加`);
+  }
+  const label = sharedLinkState.enabled ? "WakeGuardへの共有対象日" : "運動の共有対象日";
+  return `<li data-record-sharing-impact><strong>${label}</strong><span>${changes.join("、") || "変更なし"}</span></li>`;
+}
+
 function previewRecordMutation(type, entry, revised, program) {
   const origin = data;
   const next = recordMutation(type, entry, revised, program);
@@ -2821,7 +2847,8 @@ function previewRecordMutation(type, entry, revised, program) {
   openDialog(revised ? "記録の修正内容を確認" : "運動の記録を削除しますか？",
     `<p>${displayDay(T.activityDay(entry))}${revised && T.activityDay(revised) !== T.activityDay(entry) ? ` → ${displayDay(T.activityDay(revised))}` : ""}</p>
     <ul class="report-facts">${slotNotes.join("")}<li>自己ベスト　${bestChange ? "訂正後の結果に更新" : "変更なし"}</li>
-    <li>次回のメニュー　${trainingChange ? "現在の実績を使って再調整" : "変更なし"}</li></ul>
+    <li>次回のメニュー　${trainingChange ? "現在の実績を使って再調整" : "変更なし"}</li>
+    ${recordSharingImpact(origin, next)}</ul>
     <div class="dialog-actions">${button(revised ? "修正を保存" : "記録を削除する", "confirm", { kind: "primary" })}
       ${button("戻る", revised ? "edit-record" : "record", { extra: `data-type="${type}" data-id="${escape(entry.id)}"` })}</div>`,
     async () => {
@@ -2954,58 +2981,60 @@ function todayDialog() {
     <button class="button primary" type="submit">今日のメニューを更新</button></div></form>`);
 }
 
-function todayMenuDialog(options = null) {
+function todayMenuOptions(options = null) {
   const profile = currentProgram() ?? coachProfile();
   const settings = C.readCoachProfile({ ...profile, ...resolvedTodayOptions(options ?? {}) }, profile);
   const plan = displayedPlan(options ?? {});
   const candidates = C.availableExercises(settings, resolvedTodayOptions(options ?? {}));
+  return { options, settings, plan, candidates };
+}
+
+function todayMenuChoices({ options, plan, candidates }) {
   const replacementFields = plan.items.map((item, index) => {
     const current = T.catalog[item.id];
     const compatible = item.plannedItemId ? candidates.filter(exercise => exercise.unit === current.unit) : candidates;
     const exercises = { [item.id]: escape(current.name), ...Object.fromEntries(compatible.map(exercise => [exercise.id, escape(exercise.name)])) };
-    return select(`exercise-${index}`, `種目 ${index + 1}`, exercises, item.id);
+    const prescription = `${item.target}${unit(current)} × ${item.sets}${item.weight ? ` · ${number(item.weight)} kg` : ""}`;
+    return `<div class="today-menu-choice">${select(`exercise-${index}`, `種目 ${index + 1}`, exercises, item.id)}<small>${prescription}</small></div>`;
   }).join("");
-  openDialog("今日のメニューを変更", `<form data-form="today-menu-options" class="setup-form">
-    ${selectionFields(settings)}
-    ${select("readiness", "今日の調子", readinessNames, plan.readiness ?? "normal")}
-    <div data-today-preview class="home33-condition-preview"></div>
-    <button class="button" type="submit">この条件で種目を選ぶ</button>
-    </form><form data-form="today-menu-save" class="setup-form today-menu-edit">
-    <fieldset class="choice-field"><legend>今日の種目</legend>${replacementFields || '<p class="form-note">この条件に合う種目がありません。</p>'}</fieldset>
-    ${replacementFields ? "" : todayAvailableAlternative(resolvedTodayOptions(options ?? {}))}
-    ${replacementFields ? '<p class="field-error" data-field-error="menu" role="alert" hidden></p><button class="button primary" type="submit">今日のメニューに反映</button>' : ""}
-    </form>`);
-  todayMenuDraft = { options, plan, candidates };
-  if (options) $("[data-form='today-menu-save'] select")?.focus();
+  return replacementFields ? `<fieldset class="choice-field"><legend>今の条件でできるメニュー</legend>${replacementFields}</fieldset>` :
+    todayAvailableAlternative(resolvedTodayOptions(options ?? {}));
 }
 
 let todayMenuDraft = null;
 
-function previewTodayMenu(form) {
-  const values = readSetupFields(form);
-  if (values.regionMode === "only" && !values.regions.length) return showFieldError(form, "regions", "鍛えたい部位を1つ以上選んでください。");
-  todayMenuDialog({ regions: values.regions, devices: values.devices, regionMode: values.regionMode,
-    readiness: values.readiness, placeId: null, menuItems: null });
+function todayMenuDialog() {
+  todayMenuDraft = todayMenuOptions();
+  const { settings, plan } = todayMenuDraft;
+  openDialog("今日のメニューを変更", `<form data-form="today-menu-save" class="setup-form today-menu-edit">
+    <div class="today-menu-conditions" data-today-conditions>${selectionFields(settings)}
+      ${select("readiness", "今日の調子", readinessNames, plan.readiness ?? "normal")}</div>
+    <div data-today-preview class="home33-condition-preview">${todayMenuChoices(todayMenuDraft)}</div>
+    <p class="field-error" data-field-error="menu" role="alert" hidden></p>
+    <div class="dialog-actions today-menu-commit"><button class="button primary" type="submit" ${plan.items.length ? "" : "disabled"}>今日のメニューに反映</button></div>
+    </form>`);
 }
 
 function updateTodayMenuPreview(form) {
   const values = readSetupFields(form);
   const options = { regions: values.regions, devices: values.devices, regionMode: values.regionMode,
     readiness: values.readiness, placeId: null, menuItems: null };
-  const preview = dialog.querySelector("[data-today-preview]");
+  const preview = form.querySelector("[data-today-preview]");
+  const apply = form.querySelector('[type="submit"]');
   if (!preview) return;
   if (values.regionMode === "only" && !values.regions.length) {
+    todayMenuDraft = null;
+    apply.disabled = true;
     preview.textContent = "鍛えたい部位を選ぶと候補が表示されます。";
     return;
   }
-  const plan = displayedPlan(options);
-  preview.innerHTML = plan.items.length ? `<h3>今の条件でできるメニュー</h3><ul>${plan.items.map(item =>
-    `<li>${escape(T.catalog[item.id].name)} · ${item.target}${unit(T.catalog[item.id])} × ${item.sets}${item.weight ? ` · ${number(item.weight)} kg` : ""}</li>`).join("")}</ul>` :
-    todayAvailableAlternative(resolvedTodayOptions(options));
+  todayMenuDraft = todayMenuOptions(options);
+  apply.disabled = !todayMenuDraft.plan.items.length;
+  preview.innerHTML = todayMenuChoices(todayMenuDraft);
 }
 
 function saveTodayMenu(form) {
-  if (!todayMenuDraft) return;
+  if (!todayMenuDraft?.plan.items.length) return;
   const { options, plan, candidates } = todayMenuDraft;
   const fields = new FormData(form);
   const ids = plan.items.map((_, index) => fields.get(`exercise-${index}`));
@@ -4211,7 +4240,7 @@ document.addEventListener("click", (event) => {
 });
 document.addEventListener("input", (event) => {
   const input = event.target;
-  if (input.form?.dataset.form === "today-menu-options") updateTodayMenuPreview(input.form);
+  if (input.form?.dataset.form === "today-menu-save" && input.closest("[data-today-conditions]")) updateTodayMenuPreview(input.form);
   if (input.form?.dataset.form === "plan-day-editor") rememberPlanDayEditor(input.form);
   if (input.id === "plan-library-search") updatePlanExerciseSearch(input.value);
   if (input.form?.dataset.form === "coach-setup") updateCoachSetupPreview(input.form);
@@ -4312,7 +4341,6 @@ document.addEventListener("submit", async (event) => {
   if (form.dataset.form === "edit-set") return saveSetEdit(form);
   if (form.dataset.form === "session-mode") return saveSessionMode(form);
   if (form.dataset.form === "coach-setup") return previewCoachSetup(form);
-  if (form.dataset.form === "today-menu-options") return previewTodayMenu(form);
   if (form.dataset.form === "today-menu-save") return saveTodayMenu(form);
   if (form.dataset.form === "focus") return previewFocus(form);
   if (form.dataset.form === "add-exercise") return appendExercise(form);

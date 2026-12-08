@@ -112,6 +112,10 @@
 .home33-adjustments h3 { font-size: 1.1rem; margin-block: 2px; }
 .home33-adjustments p { margin-top: 5px; color: var(--muted); }
 .home33-adjustment-date { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: .8rem; color: var(--muted); }
+.today-menu-edit .today-menu-conditions { display: grid; gap: 12px; }
+.today-menu-choice { display: grid; gap: 3px; padding-block: 7px; border-block-end: 1px solid var(--border); }
+.today-menu-choice small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.today-menu-edit .today-menu-commit { position: sticky; bottom: 0; z-index: 1; padding-block: 8px; background: var(--panel); }
 
 @media (max-width: 370px) {
   body[data-screen="plans"] .schedule-strip { grid-template-columns: repeat(4, minmax(48px, 1fr)); margin-inline: 0; }
