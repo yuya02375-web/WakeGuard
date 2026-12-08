@@ -142,6 +142,27 @@ def verify_upgraded_run(paused):
     print("Verified the signed upgrade restores and saves the same paused baseline GPS run, distance and manual lap", flush=True)
 
 
+def read_compact_menu_control(label, *, exact=True):
+    """Find a control in the long, independently scrolling Today menu dialog."""
+    width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
+    center = str(width // 2)
+    top, bottom = str(height * 2 // 9), str(height * 7 // 9)
+    for _ in range(4):
+        shell("input", "swipe", center, top, center, bottom, "350")
+    for _ in range(12):
+        try:
+            nodes = visible_nodes()
+        except (subprocess.SubprocessError, ElementTree.ParseError):
+            time.sleep(0.4)
+            continue
+        node = next((item for item in nodes if item.get("package") == TRAINING and has_screen_bounds(item)
+                     and label_matches(item, label, exact)), None)
+        if node is not None:
+            return node
+        shell("input", "swipe", center, bottom, center, top, "420")
+    raise AssertionError(f"Missing visible Today menu control: {label}")
+
+
 def verify_mobile_actions():
     adb("install", "-r", RELEASE)
     adb("install", "-r", "test-apks/replift-rest-test.apk")
@@ -185,8 +206,10 @@ def verify_mobile_actions():
         tap_settings_control("内容を変える")
         tap_label("胸", scroll=True)
         tap_label("ダンベル", scroll=True)
-        tap_label("この条件で種目を選ぶ", scroll=True)
-        tap_label("今日のメニューに反映", scroll=True)
+        read_compact_menu_control("今の条件でできるメニュー")
+        read_compact_menu_control("ダンベルフロアプレス", exact=False)
+        tap(read_compact_menu_control("今日のメニューに反映"))
+        read_node("ダンベルフロアプレス", exact=False, scroll=True, package=TRAINING)
         read_node("内容を変える", scroll=True)
         tap_label("運動")
         tap_settings_control("腕立て伏せ")
@@ -329,7 +352,8 @@ def verify_split_workout():
         wake_screen()
         assert shell("settings", "get", "global", "airplane_mode_on") == "1"
         assert shell("settings", "get", "global", "wifi_on") == "0"
-        assert shell("settings", "get", "global", "mobile_data") != "1"
+        connectivity = shell("dumpsys", "connectivity")
+        assert re.search(r"(?m)^\s*Active default network:\s*none\s*$", connectivity), "Android has an active network after offline reboot"
         launch(TRAINING)
         read_node("本番 1／", exact=False, scroll=True)
         tap_settings_control("残りを再開")
@@ -478,30 +502,62 @@ def report_gps_state():
     print(adb("logcat", "-d", "-t", "1500", "-s", "RepLiftRun:V", "AndroidRuntime:E"), flush=True)
 
 
-def notification_action(action):
-    shell("cmd", "statusbar", "expand-notifications")
-    try:
-        try:
-            node = read_node(action, package="com.android.systemui")
-        except AssertionError:
-            nodes = visible_nodes()
-            parents = {child: parent for parent in nodes for child in parent}
-            title = next((node for node in nodes if label_matches(node, "REP LIFT · ラン計測中", True) or
-                          label_matches(node, "REP LIFT · ラン一時停止中", True)), None)
-            expand = None
-            while title is not None and expand is None:
-                expand = next((node for node in title.iter("node") if has_screen_bounds(node) and
-                               (node.get("resource-id", "").endswith(":id/expand_button") or
-                                label_matches(node, "Expand", True))), None)
-                title = parents.get(title)
+def run_notification_action_or_expand(action):
+    nodes = visible_nodes()
+    parents = {child: parent for parent in nodes for child in parent}
+
+    def system_control(node):
+        return node.get("package") == "com.android.systemui" and has_screen_bounds(node)
+
+    titles = ("REP LIFT · ラン計測中", "REP LIFT · ラン一時停止中")
+    for title in nodes:
+        if not system_control(title) or not any(label_matches(title, label, False) for label in titles):
+            continue
+        row = title
+        expand = None
+        while row is not None and not row.get("resource-id", "").endswith(":id/notification_stack_scroller"):
+            controls = [node for node in row.iter("node") if system_control(node)]
+            button = next((node for node in controls if label_matches(node, action, True) and
+                           (node.get("clickable") == "true" or node.get("class", "").endswith("Button"))), None)
+            if button is not None:
+                return button, False
             if expand is None:
-                raise
-            tap(expand)
-            node = read_node(action, package="com.android.systemui")
-        assert node.get("package") == "com.android.systemui", f"Missing Android notification action {action}"
-        tap(node)
-    finally:
-        shell("cmd", "statusbar", "collapse")
+                expand = next((node for node in controls if label_matches(node, "Expand", True) or
+                               (node.get("resource-id", "").endswith(":id/expand_button") and
+                                not label_matches(node, "Collapse", False))), None)
+            row = parents.get(row)
+        if expand is not None:
+            return expand, True
+    return None, False
+
+
+def notification_action(action, phase):
+    last_error = None
+    for _ in range(2):
+        shell("cmd", "statusbar", "expand-notifications")
+        try:
+            expanded = False
+            for _ in range(6):
+                try:
+                    control, is_expand = run_notification_action_or_expand(action)
+                except (ElementTree.ParseError, subprocess.SubprocessError):
+                    control, is_expand = None, False
+                if control is not None and not is_expand:
+                    print(f"Tapping REP LIFT notification action {action}: {control.get('bounds')}", flush=True)
+                    tap(control)
+                    return await_checkpoint(lambda value: value["phase"] == phase,
+                                            f"Notification {action} did not reach {phase}", seconds=6)
+                if control is not None and not expanded:
+                    tap(control)
+                    expanded = True
+                time.sleep(.35)
+            raise AssertionError(f"Missing {action} inside the REP LIFT Android notification")
+        except AssertionError as error:
+            last_error = error
+        finally:
+            shell("cmd", "statusbar", "collapse")
+    report_gps_state()
+    raise last_error
 
 
 def verify_background_run():
@@ -548,15 +604,13 @@ def verify_background_run():
 
     tap_label("ラップ")
     await_checkpoint(lambda value: bool(value.get("manualLaps")), "Manual lap was not recorded")
-    notification_action("一時停止")
-    paused = await_checkpoint(lambda value: value["phase"] == "paused", "Notification did not pause GPS")
+    paused = notification_action("一時停止", "paused")
     fix(6)
     time.sleep(5)
     assert checkpoint()["distanceMeters"] == paused["distanceMeters"]
     assert checkpoint()["elapsedMillis"] == paused["elapsedMillis"]
     assert paused["goalSeconds"] == GOAL_SECONDS and not paused["goalNotified"]
-    notification_action("再開")
-    resumed = await_checkpoint(lambda value: value["phase"] == "running", "Notification did not resume GPS")
+    resumed = notification_action("再開", "running")
     assert resumed["id"] == started["id"]
     assert resumed["manualPausedMillis"] > 0, resumed
 
@@ -605,8 +659,7 @@ def verify_background_run():
     await_checkpoint(lambda value: value["phase"] == "running" and value["elapsedMillis"] > reached["elapsedMillis"],
                      "Achieved goal could not resume after the notification was cleared")
     assert goal_notification_key() is None, "Recovered goal sent a duplicate Android notification"
-    notification_action("終了")
-    await_checkpoint(lambda value: value["phase"] == "finished", "Notification did not finish GPS")
+    notification_action("終了", "finished")
     tap_label("記録を確認する", scroll=True)
     read_node("ランを保存", scroll=True, package=TRAINING)
     tap_label("保存する", scroll=True)
