@@ -218,12 +218,22 @@ def verify_mobile_actions():
         assert has_screen_bounds(read_node("回数を1増やす"))
         field = next((node for node in visible_nodes() if node.get("class") == "android.widget.EditText"), None)
         assert field is not None, "Missing accessible rep input"
+        left, top, right, bottom = map(int, re.findall(r"\d+", field.get("bounds", "")))
+        assert right - left >= 94 and bottom - top >= 94, f"Rep input is smaller than 48dp: {field.attrib}"
         tap(field)
+        for _ in range(6):
+            ime = shell("dumpsys", "input_method")
+            if re.search(r"\bm(?:InputShown|IsInputViewShown)=true\b", ime):
+                break
+            time.sleep(0.5)
+        else:
+            raise AssertionError("Android did not display the keyboard for the rep input")
+        assert has_screen_bounds(read_node("実績の回数", exact=False, package=TRAINING))
         assert has_screen_bounds(read_node("セットを記録"))
         shell("input", "keyevent", "KEYCODE_BACK")
         tap_label("回数を1増やす")
         tap_label("セットを記録")
-        read_node("取り消す")
+        read_node("取り消す", scroll=True, package=TRAINING)
         tap(read_node("終了・保存", scroll=True, package=TRAINING))
         tap_label("保存する", scroll=True)
         read_node("運動を記録しました", exact=False, scroll=True)
