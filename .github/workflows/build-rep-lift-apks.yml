@@ -329,6 +329,12 @@ jobs:
           path: replift-camera-failure.png
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
+        if: matrix.scenario == 'compact-ui'
+        with:
+          name: REP-LIFT-Preview-keyboard
+          path: replift-330-keyboard.png
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
         if: failure() && matrix.scenario == 'compact-ui'
         with:
           name: REP-LIFT-Rest-Notification-Failure

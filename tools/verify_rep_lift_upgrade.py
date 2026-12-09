@@ -219,7 +219,7 @@ def verify_mobile_actions():
         field = next((node for node in visible_nodes() if node.get("class") == "android.widget.EditText"), None)
         assert field is not None, "Missing accessible rep input"
         left, top, right, bottom = map(int, re.findall(r"\d+", field.get("bounds", "")))
-        assert right - left >= 94 and bottom - top >= 94, f"Rep input is smaller than 48dp: {field.attrib}"
+        assert right - left >= 96 and bottom - top >= 96, f"Rep input is smaller than 48dp: {field.attrib}"
         tap(field)
         for _ in range(6):
             ime = shell("dumpsys", "input_method")
@@ -230,6 +230,8 @@ def verify_mobile_actions():
             raise AssertionError("Android did not display the keyboard for the rep input")
         assert has_screen_bounds(read_node("実績の回数", exact=False, package=TRAINING))
         assert has_screen_bounds(read_node("セットを記録"))
+        with Path("replift-330-keyboard.png").open("wb") as screenshot:
+            subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True, timeout=15)
         shell("input", "keyevent", "KEYCODE_BACK")
         tap_label("回数を1増やす")
         tap_label("セットを記録")
