@@ -16,8 +16,8 @@ from verify_rep_lift_link import (
     open_link_settings, save_run, shell, tap, tap_label, tap_settings_control, visible_nodes, write_test_preferences,
 )
 
-BASELINE = "test-apks/REP-LIFT-3.2.0.apk"
-RELEASE = "android-release/REP-LIFT-3.3.0.apk"
+BASELINE = "test-apks/REP-LIFT-3.3.0.apk"
+RELEASE = "android-release/REP-LIFT-3.3.1.apk"
 CHECKPOINT = f"/data/user/0/{TRAINING}/shared_prefs/gps_run.xml"
 GOAL_SECONDS = 600
 GOAL_NOTIFICATION_ID = 7331
@@ -52,10 +52,12 @@ def verify_upgrade():
     read_node("連携中", scroll=True)
     tap_label("予定")
     tap_label("プランを作る", scroll=True)
+    tap_label("部位・器具へ", scroll=True)
+    tap_label("曜日・初週へ", scroll=True)
     tap_label("プランを確認する", scroll=True)
     tap_label("このプランを始める", scroll=True)
     tap_label("運動")
-    tap_label("腕立て伏せ", scroll=True)
+    tap_settings_control("腕立て伏せ")
     read_node("実績の回数", exact=False, scroll=True)
     fill_first_value(7)
     tap_label("セットを記録", scroll=True)
@@ -70,7 +72,7 @@ def verify_upgrade():
         paused = pause_baseline_run()
 
         adb("install", "-r", RELEASE)
-        assert "versionName=3.3.0" in shell("dumpsys", "package", TRAINING)
+        assert "versionName=3.3.1" in shell("dumpsys", "package", TRAINING)
         launch(TRAINING)
         tap_label("筋トレを再開")
         read_node("1セット目 · 7回", exact=False, scroll=True)
@@ -336,6 +338,7 @@ def verify_split_workout():
     tap_label("終了・保存", scroll=True)
     tap_label("保存する", scroll=True)
     read_node("運動を記録しました", exact=False, scroll=True)
+    read_node("セットを再開", exact=False, scroll=True, package=TRAINING)
     previous_airplane = shell("settings", "get", "global", "airplane_mode_on") == "1"
     wifi_enabled = shell("settings", "get", "global", "wifi_on") in {"1", "2"}
     mobile_enabled = shell("settings", "get", "global", "mobile_data") == "1"
@@ -368,7 +371,7 @@ def verify_split_workout():
         connectivity = shell("dumpsys", "connectivity")
         assert re.search(r"(?m)^\s*Active default network:\s*none\s*$", connectivity), "Android has an active network after offline reboot"
         launch(TRAINING)
-        read_node("本番 1／", exact=False, scroll=True)
+        read_node("本番 1／", exact=False, package=TRAINING)
         tap_settings_control("残りを再開")
         read_node("セットを記録")
     finally:
@@ -379,6 +382,7 @@ def verify_split_workout():
         if mobile_enabled:
             shell("svc", "data", "enable")
     print("Verified a partial workout stays attached to the original plan through an offline Android reboot", flush=True)
+    print("Verified the saved result offers direct access to the remaining planned sets", flush=True)
     print("Verified Android preserved a partial plan and restarted its remaining sets after a cold launch", flush=True)
 
 

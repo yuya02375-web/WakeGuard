@@ -104,6 +104,8 @@ textarea, select, input:not([type="checkbox"], [type="radio"], [type="file"], [t
 .result-delta-line .increase { color: var(--accent); }
 .result-delta-line .delta-unit { margin-inline-start: 2px; font-size: .94rem; font-weight: 750; }
 .result-body { display: grid; gap: 14px; }
+.result-plan-progress:has(.button) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.result-plan-progress:has(.button) .form-note { margin: 0; }
 .result-block { padding-block: 10px; border-block-start: 1px solid var(--border); }
 .result-block > summary { min-block-size: 48px; display: flex; align-items: center; color: var(--text); font-weight: 760; cursor: pointer; }
 .result-block > summary::after { content: '›'; margin-inline-start: auto; color: var(--accent); }

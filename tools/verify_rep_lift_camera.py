@@ -141,7 +141,7 @@ def capture_diagnostics():
                    "logcat", "-d", "-s", "RepCamera:D", "*:S")
 
 
-def capture_preview(name, version=330):
+def capture_preview(name, version=331):
     image = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=15)
     Path(f"replift-camera-{version}-{name}.png").write_bytes(image)
 
@@ -266,7 +266,7 @@ def verify_camera(args):
         open_camera()
         read_node("横から全身を映してください", package=TRAINING)
         read_node("計測 0 回", package=TRAINING)
-        capture_preview("empty", 320)
+        capture_preview("empty", 330)
         return
     if args.fixture_knee:
         tap_workout_action("種目を変更")
@@ -333,7 +333,7 @@ def main():
     fixtures.add_argument("--fixture-reps", action="store_true", help="The front camera plays a push-up video")
     fixtures.add_argument("--fixture-knee", action="store_true", help="The front camera plays a knee push-up video")
     fixtures.add_argument("--fixture-still", action="store_true", help="The front camera sees one static push-up pose")
-    fixtures.add_argument("--baseline-preview", action="store_true", help="Capture the signed 3.2 camera in the empty fixture")
+    fixtures.add_argument("--baseline-preview", action="store_true", help="Capture the previous signed camera in the empty fixture")
     parser.add_argument("--rotation", type=int, choices=(0, 90, 180, 270), help="Force a display rotation for the camera fixture")
     args = parser.parse_args()
 
