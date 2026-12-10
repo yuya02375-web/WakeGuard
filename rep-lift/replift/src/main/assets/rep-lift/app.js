@@ -887,10 +887,12 @@ function sessionView() {
   const sides = usesSides(ex);
   const timed = ex.unit === "sec";
   const resting = Boolean(draft.restUntil && draft.restUntil > Date.now());
+  const restCopy = resting ? restCopyOption(draft) : null;
   const actual = counterValue(input);
   const canUseCamera = nativeApp?.supportsCameraRepCount?.(ex.id);
   const setNumber = Math.min(item.sets, workSetCount(groups) + 1);
   const previousWorking = groups.findLast(T.workingSet);
+  const pastSet = !resting && !draft.elapsedStart && input.setKind !== "warmup" && !previousWorking ? reusablePriorSet(draft, ex) : null;
   const canDefer = draft.items.some((row, index) => index !== draft.index && !draft.skippedGroups?.includes(index) && workSetCount(draft.sets[index]) < row.sets);
   const target = sessionTarget(input, item, ex);
   const hand = data.handedness === "left" ? "left" : "right";
@@ -951,6 +953,11 @@ function sessionView() {
             ${button("−15秒", "adjust-rest", { kind: "ghost", extra: 'data-delta="-15" aria-label="休憩を15秒短くする"' })}
             ${button("＋15秒", "adjust-rest", { kind: "ghost", extra: 'data-delta="15" aria-label="休憩を15秒長くする"' })}
           </div>
+          ${restCopy ? `<div class="strength-rest-copy">
+            <p id="rest-copy-value">${restCopy.source} · <strong>${setValue(ex, restCopy.set)}</strong></p>
+            ${button(`${restCopy.sameWorkout ? "前セット" : "前回"}の値で再開`, "resume-rest-values", {
+              kind: "secondary", extra: 'aria-describedby="rest-copy-value"',
+            })}</div>` : ""}
         </div>` : `<div class="strength-meter">
           ${timed ? timer : stepper}
         </div>
@@ -958,6 +965,8 @@ function sessionView() {
          ${ex.load ? `<label class="strength-weight-field"><span>使用重量（kg）</span><input id="weight-input" type="number"
           min="0" max="500" step="0.1" inputmode="decimal" value="${escape(input.weight ?? 0)}"></label>` : ""}
          ${previousWorking && !draft.elapsedStart ? button("前セットと同じ値を入力", "copy-last-set", { kind: "ghost" }) : ""}
+         ${pastSet ? button(`<strong>前回の${pastSet.ordinal}セット目を入力</strong><small>${escape(setValue(ex, pastSet.set))} · ${displayDay(T.activityDay(pastSet.entry))}</small>`,
+           "copy-prior-set", { kind: "ghost", extra: `data-key="${escape(setCommitKey(draft))}"` }) : ""}
         </div>
         ${reference}
         <p id="set-delta" class="strength-delta" hidden></p>`}
@@ -1192,17 +1201,34 @@ function updateWorkoutInput(fields, render = false) {
   return updateDraft(fields, render);
 }
 
-function previousWorkoutSets(ex, weight, excludeId) {
+function latestWorkoutSetReference(ex, excludeId, accepts) {
   let latest = -Infinity;
-  let reference = [];
+  let reference = null;
   for (const entry of data.workouts) {
     const at = Date.parse(entry.date);
     if (entry.id === excludeId || !Number.isFinite(at) || at <= latest) continue;
     const sets = entry.items.filter(item => item.id === ex.id).flatMap(item => item.sets.filter(set => T.workingSet(set) &&
-      (!ex.load || (set.weight ?? 0) === weight) && (!usesSides(ex) || Number.isInteger(set.left) && Number.isInteger(set.right))));
-    if (sets.length) { latest = at; reference = sets; }
+      (!usesSides(ex) || Number.isInteger(set.left) && Number.isInteger(set.right))));
+    if (sets.some(accepts)) { latest = at; reference = { entry, sets }; }
   }
   return reference;
+}
+
+function previousWorkoutSets(ex, weight, excludeId) {
+  const matchesLoad = set => !ex.load || (set.weight ?? 0) === weight;
+  return latestWorkoutSetReference(ex, excludeId, matchesLoad)?.sets.filter(matchesLoad) ?? [];
+}
+
+function reusablePriorSet(draft, ex) {
+  const eligible = set => {
+    const sides = usesSides(ex) ? { left: set.left, right: set.right } : null;
+    const count = sides ? sides.left + sides.right : ex.unit === "sec" ? set.seconds : set.reps;
+    return Boolean(validatedSet(ex, count, set.weight ?? 0, sides, () => {}));
+  };
+  const reference = latestWorkoutSetReference(ex, draft.id, eligible);
+  if (!reference) return null;
+  const index = reference.sets.findIndex(eligible);
+  return { entry: reference.entry, set: reference.sets[index], ordinal: index + 1 };
 }
 
 function sessionTarget(draft, item, exercise) {
@@ -1221,7 +1247,23 @@ function copyLastWorkoutSet() {
   const draft = activeDraft();
   const set = draft && currentGroup(draft).findLast(T.workingSet);
   if (!set || draft.elapsedStart || draft.reviewing || pendingWorkoutSet || (draft.restUntil ?? 0) > Date.now()) return;
-  const values = { count: set.reps ?? set.seconds, left: set.left ?? 0, right: set.right ?? 0, weight: set.weight ?? draft.weight };
+  return copyWorkoutSetValues(set, draft.weight);
+}
+
+async function copyPriorWorkoutSet({ key }) {
+  const draft = activeDraft();
+  if (!draft || key !== setCommitKey(draft) || draft.setKind === "warmup" || draft.elapsedStart || draft.reviewing ||
+      pendingWorkoutSet || pendingWorkoutSave || switchingWorkout || (draft.restUntil ?? 0) > Date.now() ||
+      currentGroup(draft).some(T.workingSet)) return;
+  const ex = T.catalog[currentItem(draft).id];
+  const reference = reusablePriorSet(draft, ex);
+  if (!reference) return;
+  if (await copyWorkoutSetValues(reference.set, 0)) announceWorkout(`${setValue(ex, reference.set)}を入力しました。`);
+}
+
+function copyWorkoutSetValues(set, defaultWeight) {
+  if (pendingWorkoutSave || switchingWorkout) return;
+  const values = { count: set.reps ?? set.seconds, left: set.left ?? 0, right: set.right ?? 0, weight: set.weight ?? defaultWeight };
   for (const [field, value] of Object.entries(values)) {
     const input = $(`#${field}-input`);
     if (input) input.value = value;
@@ -1284,28 +1326,54 @@ function sessionAlternatives(draft) {
     T.alternatives(id, draft.equipment)).filter(ex => allowed.has(ex.id));
 }
 
+let replacingSessionExercise = false;
+
+function canReplaceSessionExercise(draft) {
+  return draft && !draft.reviewing && !pendingWorkoutSet && !pendingWorkoutSave && !replacingSessionExercise &&
+    !draft.elapsedStart && (draft.restUntil ?? 0) <= Date.now();
+}
+
 function replaceExercise() {
   const draft = activeDraft();
-  if (!draft || draft.reviewing || pendingWorkoutSet || draft.elapsedStart || (draft.restUntil ?? 0) > Date.now()) return;
+  if (!canReplaceSessionExercise(draft)) return;
+  const current = currentItem(draft);
   const choices = sessionAlternatives(draft);
-  const remaining = Math.max(1, currentItem(draft).sets - workSetCount(currentGroup(draft)));
-  openDialog("種目を変更", `<p class="form-note">${escape(T.catalog[currentItem(draft).id].name)}の残り${remaining}セットを入れ替えます。</p>
-    <ul class="strength-replacements">${choices.map(ex => {
-      const { target, weight } = sessionReplacementTarget(draft, ex.id);
-      return `<li class="strength-set-row"><span class="record-content"><strong>${escape(ex.name)}</strong>
-        <small>${escape(ex.group)} · ${escape(C.equipmentLabel(ex.id))}</small>
-        <small>${usesSides(ex) ? "片側 " : ""}${number(target)}${unit(ex)} × ${remaining}セット${ex.load ? ` · ${number(weight)}kg` : ""}</small></span>
-        ${button("選ぶ", "use-exercise", { kind: "ghost", extra: `data-id="${escape(ex.id)}" aria-label="${escape(ex.name)}に変更"` })}</li>`;
-    }).join("")}</ul>`);
+  const original = choices.find(ex => ex.id === current.replacementFor);
+  const remaining = Math.max(1, current.sets - workSetCount(currentGroup(draft)));
+  const setKey = escape(cameraSetKey(draft));
+  const choice = (ex, restore = false) => {
+    const { target, weight } = sessionReplacementTarget(draft, ex.id);
+    const label = restore ? `${ex.name}に戻す` : `${ex.name}に変更`;
+    const detailsId = `swap-details-${escape(ex.id)}`;
+    return `<li><button type="button" class="button ghost strength-swap-choice" data-action="use-exercise"
+      data-id="${escape(ex.id)}" data-key="${setKey}" aria-label="${escape(label)}" aria-describedby="${detailsId}">
+      <span class="record-content"><strong>${escape(ex.name)}</strong><small id="${detailsId}">
+        ${escape(ex.group)} · ${escape(C.equipmentLabel(ex.id))} · ${usesSides(ex) ? "片側 " : ""}${number(target)}${unit(ex)} × ${remaining}セット${ex.load ? ` · ${number(weight)} kg` : ""}</small></span>
+      <span class="strength-swap-label" aria-hidden="true">${restore ? "元に戻す" : "変更"}</span></button></li>`;
+  };
+  openDialog("種目を変更", `<p class="form-note">${escape(T.catalog[current.id].name)}の残り${remaining}セットを入れ替えます。</p>
+    <ul class="strength-replacements">${original ? choice(original, true) : ""}${choices.filter(ex => ex !== original).map(ex => choice(ex)).join("")}</ul>`);
+}
+
+function sessionOriginalPrescription(draft, item) {
+  if (!item.replacementFor) return { target: item.target, weight: item.weight ?? 0 };
+  const planned = C.planWorkoutItems(draft.plannedWork).find(entry => entry.id === item.replacementFor && entry.plannedItemId === item.plannedItemId);
+  const source = item.replacementOriginal ?? planned;
+  if (!Number.isSafeInteger(source?.target) || source.target < 0 || source.target > 9999 ||
+      !Number.isFinite(source?.weight) || source.weight < 0 || source.weight > 500) return null;
+  return { target: source.target, weight: source.weight };
 }
 
 function sessionReplacementTarget(draft, id) {
+  const current = currentItem(draft);
+  const original = current.replacementFor === id && sessionOriginalPrescription(draft, current);
+  if (original) return original;
   return T.exerciseTarget(id, { ...data.profile, equipment: draft.equipment }, draft.readiness, data.workouts);
 }
 
-async function useExercise(id) {
+async function useExercise(id, key) {
   const draft = activeDraft();
-  if (!draft || draft.reviewing || pendingWorkoutSet || draft.elapsedStart || (draft.restUntil ?? 0) > Date.now()) return;
+  if (!canReplaceSessionExercise(draft) || cameraSetKey(draft) !== key) return;
   const current = currentItem(draft);
   if (!sessionAlternatives(draft).some((ex) => ex.id === id)) return;
   const { target, weight } = sessionReplacementTarget(draft, id);
@@ -1315,8 +1383,11 @@ async function useExercise(id) {
   const working = workSetCount(currentGroup(draft));
   const plannedItemId = Object.hasOwn(current, "plannedItemId") ? current.plannedItemId :
     C.planWorkoutItems(draft.plannedWork).find(item => item.id === current.id)?.plannedItemId ?? null;
+  const restored = current.replacementFor === id;
+  const original = restored ? null : sessionOriginalPrescription(draft, current);
   const next = { id, target, weight, sets: Math.max(1, current.sets - working),
-    plannedItemId, replacementFor: current.replacementFor ?? current.id };
+    plannedItemId, ...(restored ? {} : { replacementFor: current.replacementFor ?? current.id }),
+    ...(original ? { replacementOriginal: original } : {}) };
   let index = draft.index;
   let skippedGroups = draft.skippedGroups ?? [];
   if (completed) {
@@ -1328,7 +1399,15 @@ async function useExercise(id) {
   } else {
     items[index] = next;
   }
-  if (await updateDraft({ ...nextSetInputs, items, sets, index, skippedGroups, weight, setStarted: Date.now() })) closeDialog();
+  replacingSessionExercise = true;
+  try {
+    if (await updateDraft({ ...nextSetInputs, items, sets, index, skippedGroups, weight, setStarted: Date.now() })) {
+      closeDialog();
+      announceWorkout(restored ? `${T.catalog[id].name}に戻しました。` : `${T.catalog[id].name}に変更しました。`);
+    }
+  } finally {
+    replacingSessionExercise = false;
+  }
 }
 
 function addSet() {
@@ -2441,11 +2520,13 @@ function resultView() {
   const entry = resultEntry();
   const slot = entry && linkedRecordSlot(entry, data);
   const progress = slot ? C.slotProgress(currentProgram(), slot, data.workouts, data.runs) : null;
+  const remainingSets = workout ? resultResumeSets(slot, progress) : 0;
   const association = entry && resultPlanSlot(entry, result.kind);
   const comparisons = recordComparisonRows(result.comparison, workout);
   return `${titleBlock(renewed ? "自己ベスト更新！" : "運動を記録しました", `${escape(result.title)} · ${result.subtitle}`)}
     ${resultHighlight(comparisons, entry, workout)}<div class="result-body">
-      ${progress ? `<p class="form-note">予定の実施状況　${plannedRecordLabel(progress.status)}${progress.totalSets ? ` · ${progress.completedSets}/${progress.totalSets}セット` : ""}</p>` : ""}
+      ${progress ? `<div class="result-plan-progress"><p class="form-note">予定の実施状況　${plannedRecordLabel(progress.status)}${progress.totalSets ? ` · ${progress.completedSets}/${progress.totalSets}セット` : ""}</p>
+      ${remainingSets ? button(`残り${remainingSets}セットを再開`, "resume-result-workout", { kind: "primary", glyph: "play" }) : ""}</div>` : ""}
       ${association ? `<div class="action-row">${button("今日の予定にひもづける", "associate-result-plan", { glyph: "calendar" })}</div>` : ""}
       ${entry ? resultNextMarkup(entry, workout) : ""}
       ${comparisons.length ? `<details class="result-block"><summary>${workout ? "全種目の前回・最高・今回" : "距離と時間の比較"}</summary>${workoutComparisonMarkup(comparisons)}</details>` : ""}
@@ -2458,6 +2539,24 @@ function resultView() {
 function resultEntry() {
   if (!result) return null;
   return (result.kind === "workout" ? data.workouts : data.runs).find(entry => entry.id === result.id) ?? null;
+}
+
+function resultResumeSets(slot, progress) {
+  if (!slot || slot.kind === "run" || progress?.status !== "partial" || activeDraft()) return 0;
+  const today = T.localDate();
+  const current = currentProgram()?.slots.find(item => !item.skipped && item.day === today);
+  if (current?.id !== slot.id) return 0;
+  return displayedPlan({}, slot).items.reduce((count, item) => count + item.sets, 0);
+}
+
+function resumeResultWorkout() {
+  const entry = result?.kind === "workout" ? resultEntry() : null;
+  const slot = entry && linkedRecordSlot(entry);
+  if (!slot) return paint();
+  const progress = C.slotProgress(currentProgram(), slot, data.workouts, data.runs);
+  if (resultResumeSets(slot, progress)) return startPlan();
+  selectedPlanDay = slot.day;
+  go("plans");
 }
 
 function plannedRecordState(slot, entry) {
@@ -2511,6 +2610,7 @@ function resultNextMarkup(entry, workout) {
     <p class="form-note">${chosen ? "次の目安に反映しました。" : escape(reason)}</p>
     <div class="action-row">${chosen ? "" : button("この目安を使う", "accept-result-offer", { kind: "secondary" })}
       ${button("値を調整する", "edit-result-offer", { kind: "ghost" })}
+      ${slot ? button("この日の予定を見る", "open-planned-day", { kind: "ghost", glyph: "calendar", extra: `data-day="${slot.day}"` }) : ""}
       ${chosen ? "" : button("今回は見送る", "dismiss-result-offer", { kind: "ghost" })}</div></section>`;
 }
 
@@ -3982,9 +4082,37 @@ function adjustSessionRest({ delta }) {
   if (delta !== "-15" && delta !== "15") return;
   const now = Date.now();
   const until = activeDraft()?.restUntil;
-  if (view !== "session" || !until || until <= now) return;
+  if (view !== "session" || !until || until <= now || pendingWorkoutSet || pendingWorkoutSave || switchingWorkout) return;
   const updated = Math.min(now + 3_600_000, until + Number(delta) * 1000);
-  updateDraft({ restUntil: updated > now ? updated : null });
+  return updated > now ? updateDraft({ restUntil: updated, setStarted: updated }) : finishSessionRest();
+}
+
+function restCopyOption(draft) {
+  if (draft.setKind === "warmup") return null;
+  const ex = T.catalog[currentItem(draft).id];
+  const group = currentGroup(draft);
+  const setIndex = workSetCount(group);
+  const weight = draft.weight ?? 0;
+  const fromSet = set => {
+    if (!set || !T.workingSet(set) || ex.load && (set.weight ?? 0) !== weight) return null;
+    const sides = usesSides(ex) ? { left: set.left, right: set.right } : null;
+    const count = sides ? sides.left + sides.right : ex.unit === "sec" ? set.seconds : set.reps;
+    if (!validatedSet(ex, count, weight, sides, () => {})) return null;
+    return { set, values: { count, ...sides, countEdited: true } };
+  };
+  const previous = fromSet(group.findLast(T.workingSet));
+  if (previous) return { ...previous, sameWorkout: true, source: "今回の前セット" };
+  const history = fromSet(previousWorkoutSets(ex, weight, draft.id)[setIndex]);
+  return history ? { ...history, source: "前回の記録" } : null;
+}
+
+async function finishSessionRest(copyPrevious = false) {
+  const draft = activeDraft();
+  if (view !== "session" || !draft?.restUntil || pendingWorkoutSet || pendingWorkoutSave || switchingWorkout) return;
+  const option = copyPrevious ? restCopyOption(draft) : null;
+  if (copyPrevious && !option) return;
+  if (!await updateDraft({ ...option?.values, restUntil: null, setStarted: Math.min(draft.restUntil, Date.now()) })) return;
+  announceWorkout(option ? `${option.source}を入力しました。次のセットを始められます。` : "休憩を終了しました。");
 }
 
 function changeStrengthSide(side) {
@@ -4008,6 +4136,7 @@ const actions = {
   "today-menu": () => todayMenuDialog(),
   "open-planned-day": ({ day }) => { selectedPlanDay = day; go("plans"); },
   "associate-result-plan": () => associateResultPlan(),
+  "resume-result-workout": resumeResultWorkout,
   "record-link": ({ type, id, slot: slotId }) => {
     const record = storedActivity(type, id);
     const slot = record && recordPlanCandidates(record, type).find(item => item.id === slotId);
@@ -4045,6 +4174,7 @@ const actions = {
   "start-plan-short": () => startPlan(true),
   "today-slot-results": () => openRecordDay(T.localDate()),
   "copy-last-set": copyLastWorkoutSet,
+  "copy-prior-set": copyPriorWorkoutSet,
   "defer-exercise": deferExercise,
   "request-rest-notice": () => nativeApp?.requestReminderPermissions?.(),
   "coach-setup": startCoachSetup,
@@ -4130,13 +4260,11 @@ const actions = {
   "log-set": logSet,
   "skip-exercise": skipExercise,
   "adjust-rest": adjustSessionRest,
-  "skip-rest": async () => {
-    if (!activeDraft()?.restUntil || pendingWorkoutSet || pendingWorkoutSave) return;
-    if (await updateDraft({ restUntil: null })) announceWorkout("休憩を終了しました。");
-  },
+  "skip-rest": () => finishSessionRest(),
+  "resume-rest-values": () => finishSessionRest(true),
   "undo-set": undoSet,
   "replace-exercise": replaceExercise,
-  "use-exercise": ({ id }) => useExercise(id),
+  "use-exercise": ({ id, key }) => useExercise(id, key),
   "add-set": addSet,
   "add-exercise": addExercise,
   "edit-set": ({ group, index }) => editSet(Number(group), Number(index)),
