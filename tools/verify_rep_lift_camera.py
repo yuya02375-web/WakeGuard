@@ -141,7 +141,7 @@ def capture_diagnostics():
                    "logcat", "-d", "-s", "RepCamera:D", "*:S")
 
 
-def capture_preview(name, version=331):
+def capture_preview(name, version=340):
     image = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=15)
     Path(f"replift-camera-{version}-{name}.png").write_bytes(image)
 
@@ -266,7 +266,7 @@ def verify_camera(args):
         open_camera()
         read_node("横から全身を映してください", package=TRAINING)
         read_node("計測 0 回", package=TRAINING)
-        capture_preview("empty", 330)
+        capture_preview("empty", 331)
         return
     if args.fixture_knee:
         tap_workout_action("種目を変更")

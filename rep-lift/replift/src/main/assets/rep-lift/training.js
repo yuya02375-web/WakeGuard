@@ -163,6 +163,23 @@
     ["seatedCalfRaise", "座位ダンベルカーフレイズ", "calves", ["dumbbell", "bench"], "seatedCalf", "beginner", true, "ベンチに座り、ダンベルを膝に近い腿の上で支える。", "足の付け根を床につけ、かかとだけを上げ下ろしする。"],
   ];
 
+  const mobilityExercises = [
+    ["marchInPlace", "その場で足踏み", "quads", 30, "立ったまま左右交互に足を上げ、体をゆっくり動かし始めます。",
+      ["足を腰幅に置き、片足ずつ小さく持ち上げる。", "足をそっと下ろし、腕も自然に振る。必要なら安定した場所に手を添える。"]],
+    ["shoulderRoll", "肩回し", "shoulders", 20, "腕を下ろしたまま、肩をゆっくり前後に回します。",
+      ["あごを軽く引き、腕の力を抜いて肩で小さな円を描く。", "約半分の時間で回す向きを変え、無理のない範囲で動かす。"]],
+    ["standingChestStretch", "胸を開くストレッチ", "chest", 20, "立った姿勢で胸の前を軽く伸ばします。",
+      ["ひじを軽く曲げ、両腕を体の横から少し後ろへ引く。", "腰を反らさず、胸の前に軽い伸びを感じる位置で呼吸を続ける。"]],
+    ["standingSideReach", "体側（肋骨まわり）のストレッチ", "core", 30, "立ったまま、わき腹から肋骨の横を伸ばします。",
+      ["足を腰幅に置き、片腕を斜め上に伸ばしながら上体を反対側へ少し傾ける。", "体をひねらずに呼吸を続け、約半分の時間で反対側に替える。"], true],
+    ["crossBodyShoulderStretch", "肩のクロスストレッチ", "shoulders", 30, "腕を胸の前に横切らせ、肩の後ろ側を伸ばします。",
+      ["片腕を胸の前に伸ばし、反対の腕で上腕をやさしく支える。", "肩をすくめず、約半分の時間で反対側に替える。"], true],
+    ["standingCalfStretch", "ふくらはぎのストレッチ", "calves", 30, "足を前後に開き、後ろの脚のふくらはぎを伸ばします。",
+      ["両足のつま先を前へ向け、後ろのかかとを床に置いたまま前の膝を軽く曲げる。", "必要なら壁に手を添え、約半分の時間で前後の脚を替える。"], true],
+    ["supineKneeStretch", "ひざ抱えストレッチ", "glutes", 30, "あお向けで片脚を抱え、お尻まわりを伸ばします。",
+      ["片脚を曲げて両手でももの裏を支え、胸の方へゆっくり近づける。", "頭と肩を楽にしたまま呼吸し、約半分の時間で反対側に替える。"], true],
+  ];
+
   const catalog = Object.create(null);
   for (const [id, exercise] of Object.entries(originalExercises)) {
     const [region, devices, diagram, difficulty = "regular", unilateral = false] = familiarDetails[id];
@@ -173,6 +190,10 @@
   for (const [id, name, region, devices, diagram, difficulty, load, start, move, unit = "reps", unilateral = false] of additionalExercises) {
     const exercise = exerciseDefinition(id, name, region, devices, diagram, difficulty, load, [start, move], unit, unilateral);
     catalog[id] = exercise;
+  }
+  for (const [id, name, region, base, description, cues, switchAtHalf = false] of mobilityExercises) {
+    catalog[id] = Object.freeze({ ...exerciseDefinition(id, name, region, [], null, "beginner", false, cues, "sec", false),
+      base, description, mobility: true, ...(switchAtHalf ? { switchAtHalf } : {}) });
   }
 
   function exerciseDefinition(id, name, region, devices, diagram, difficulty, load, cues, unit, unilateral, custom = false) {
@@ -467,7 +488,7 @@
 
   function available(values) {
     const { equipment } = profile(values);
-    return Object.values(catalog).filter(item => !["benchPushup", "benchPress"].includes(item.id) &&
+    return Object.values(catalog).filter(item => !item.mobility && !["benchPushup", "benchPress"].includes(item.id) &&
       (item.equipment === "body" || item.equipment === equipment || (equipment === "gym" && item.equipment === "dumbbell")));
   }
 
@@ -565,8 +586,8 @@
   }
 
   function performance(id, workouts = [], weight = 0, side) {
-    if (!Object.hasOwn(catalog, id)) return { latest: null, best: null };
     const exercise = catalog[id];
+    if (!exercise || exercise.mobility) return { latest: null, best: null };
     const chosenWeight = setWeight(exercise, { weight });
     const sessions = latestFirst(workouts).map(workout => comparableSession(workout, exercise, chosenWeight, side))
       .filter(Boolean);
@@ -585,6 +606,7 @@
   function exerciseTarget(id, values, readiness = "normal", workouts = [], options = {}) {
     if (!Object.hasOwn(catalog, id)) return null;
     const exercise = catalog[id];
+    if (exercise.mobility) return { target: exercise.base, weight: 0, reason: "無理なく動ける時間の目安です。" };
     const settings = profile(values);
     const history = latestFirst(workouts, localDate(options.now));
     const previous = history.flatMap(workout => setsFor(workout, id).slice().reverse())
@@ -774,8 +796,8 @@
     for (const workout of workouts) {
       const volumes = {};
       for (const item of workout.items || []) {
-        if (!Object.hasOwn(catalog, item.id)) continue;
         const movement = catalog[item.id];
+        if (!movement || movement.mobility) continue;
         for (const set of item.sets || []) {
           if (!workingSet(set)) continue;
           const value = setValue(set, movement);

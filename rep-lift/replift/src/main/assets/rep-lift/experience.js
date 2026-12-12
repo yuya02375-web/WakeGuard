@@ -8,7 +8,8 @@ const clockPattern = /^([01]\d|2[0-3]):[0-5]\d$/;
 let selectedPlanDay = null;
 let planDayEditor = null;
 let planExercisePicker = null;
-let libraryFilter = { region: "", device: "", level: "", favorite: false, available: false };
+const defaultLibraryFilter = { region: "", device: "", level: "", favorite: false, available: false, mobility: false };
+let libraryFilter = { ...defaultLibraryFilter };
 const defaultReminders = { enabled: false, time: "18:00", quietStart: "22:00", quietEnd: "07:00" };
 let lastNativeSurface = null;
 let lastCameraFeedback = "";
@@ -547,10 +548,17 @@ function updatePlanExercise(row, exercise) {
   row.querySelector("[data-plan-weight]").hidden = !exercise.load;
 }
 
+const mobilitySearchTerms = {
+  marchInPlace: "足ぶみ その場足踏み", shoulderRoll: "肩甲骨 肩まわり",
+  standingChestStretch: "胸郭 肋骨 胸をひらく 胸まわり", standingSideReach: "胸郭 肋骨 わき腹 横腹",
+  crossBodyShoulderStretch: "肩の後ろ", standingCalfStretch: "足首 アキレス腱", supineKneeStretch: "お尻 腰 膝抱え",
+};
+
 function matchesLibraryQuery(exercise, input) {
-  const query = input.trim().toLocaleLowerCase("ja");
-  return [exercise.name, exercise.group, C.regionNames[C.exerciseRegion(exercise.id)], C.equipmentLabel(exercise.id)]
-    .some(value => value?.toLocaleLowerCase("ja").includes(query));
+  const terms = input.trim().toLocaleLowerCase("ja").split(/\s+/u);
+  const text = [exercise.name, exercise.group, C.regionNames[C.exerciseRegion(exercise.id)], C.equipmentLabel(exercise.id),
+    exercise.mobility ? "準備運動 ウォームアップ" : "", mobilitySearchTerms[exercise.id]].join(" ").toLocaleLowerCase("ja");
+  return terms.every(term => text.includes(term));
 }
 
 function planExerciseOptions(query) {
@@ -708,8 +716,9 @@ function exerciseLibraryView() {
   const filter = libraryFilter;
   return `${titleBlock("種目図鑑", "", button("自作種目を追加", "custom-exercise", { glyph: "add" }))}
     <div class="library-filters">
-      <label class="field"><span>種目・部位を検索</span><input id="library-search" type="search" value="${escape(libraryQuery)}" placeholder="例 スクワット"></label>
+      <label class="field"><span>種目・部位を検索</span><input id="library-search" type="search" value="${escape(libraryQuery)}" placeholder="例 スクワット、肋骨"></label>
       <div class="action-row">
+        ${button("ストレッチ・準備運動", "library-toggle", { extra: `data-filter="mobility" aria-pressed="${filter.mobility}"` })}
         ${button("今の器具でできる", "library-toggle", { extra: `data-filter="available" aria-pressed="${filter.available}"` })}
         ${button("お気に入り", "library-toggle", { extra: `data-filter="favorite" aria-pressed="${filter.favorite}"` })}
       </div>
@@ -725,17 +734,17 @@ function exerciseLibraryView() {
 
 function catalogRows() {
   const available = new Set(C.availableExercises(currentProgram() ?? coachProfile(), { ...resolvedTodayOptions(), regions: [], regionMode: "prefer" }).map(ex => ex.id));
+  const filter = libraryFilter;
   const filtered = Object.values(T.catalog).filter(ex => {
     const region = C.exerciseRegion?.(ex.id) ?? ex.region;
     const devices = ex.devices ?? (ex.equipment === "dumbbell" ? ["dumbbell"] : []);
-    const filter = libraryFilter;
-    return matchesLibraryQuery(ex, libraryQuery) && (!filter.region || filter.region === region) &&
+    return (!filter.mobility || ex.mobility) && matchesLibraryQuery(ex, libraryQuery) && (!filter.region || filter.region === region) &&
       (!filter.device || (filter.device === "body" ? !devices.length : devices.includes(filter.device))) &&
-      (!filter.level || ex.difficulty === filter.level) && (!filter.available || available.has(ex.id)) &&
+      (!filter.level || ex.difficulty === filter.level) && (!filter.available || available.has(ex.id) || (ex.mobility && !devices.length)) &&
       (!filter.favorite || data.favorites.includes(ex.id));
   });
   return filtered.length ? filtered.map(ex => `<div class="library-row">
-    ${button(`<strong>${escape(ex.name)}</strong><small>${escape(ex.group)} · ${escape(C.equipmentLabel(ex.id))}</small>`,
+    ${button(`<strong>${escape(ex.name)}</strong><small>${escape(ex.group)} · ${escape(C.equipmentLabel(ex.id))}${ex.mobility ? ` · ${ex.base}秒` : ""}</small>`,
       "detail", { kind: "ghost", extra: `data-id="${escape(ex.id)}"` })}
     ${button(data.favorites.includes(ex.id) ? "★" : "☆", "favorite-exercise", { kind: "ghost",
       extra: `data-id="${escape(ex.id)}" aria-label="${escape(ex.name)}のお気に入り" aria-pressed="${data.favorites.includes(ex.id)}"` })}
@@ -1177,8 +1186,14 @@ const experienceActions = {
   },
   "today-place": chooseTodayPlace,
   "today-light": () => updateToday({ readiness: todayReadiness() === "light" ? "normal" : "light" }),
+  "open-stretch-library": () => {
+    libraryQuery = "";
+    libraryFilter = { ...defaultLibraryFilter, mobility: true };
+    returnViewPosition.delete("library");
+    go("library");
+  },
   "library-toggle": ({ filter }, control) => {
-    if (!["favorite", "available"].includes(filter)) return;
+    if (!["favorite", "available", "mobility"].includes(filter)) return;
     libraryFilter = { ...libraryFilter, [filter]: !libraryFilter[filter] };
     control?.setAttribute("aria-pressed", String(libraryFilter[filter]));
     refreshLibrary();

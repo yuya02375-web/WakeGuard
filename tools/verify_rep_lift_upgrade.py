@@ -16,8 +16,8 @@ from verify_rep_lift_link import (
     open_link_settings, save_run, shell, tap, tap_label, tap_settings_control, visible_nodes, write_test_preferences,
 )
 
-BASELINE = "test-apks/REP-LIFT-3.3.0.apk"
-RELEASE = "android-release/REP-LIFT-3.3.1.apk"
+BASELINE = "test-apks/REP-LIFT-3.3.1.apk"
+RELEASE = "android-release/REP-LIFT-3.4.0.apk"
 CHECKPOINT = f"/data/user/0/{TRAINING}/shared_prefs/gps_run.xml"
 GOAL_SECONDS = 600
 GOAL_NOTIFICATION_ID = 7331
@@ -72,7 +72,7 @@ def verify_upgrade():
         paused = pause_baseline_run()
 
         adb("install", "-r", RELEASE)
-        assert "versionName=3.3.1" in shell("dumpsys", "package", TRAINING)
+        assert "versionName=3.4.0" in shell("dumpsys", "package", TRAINING)
         launch(TRAINING)
         tap_label("筋トレを再開")
         read_node("1セット目 · 7回", exact=False, scroll=True)
@@ -232,7 +232,7 @@ def verify_mobile_actions():
             raise AssertionError("Android did not display the keyboard for the rep input")
         assert has_screen_bounds(read_node("実績の回数", exact=False, package=TRAINING))
         assert has_screen_bounds(read_node("セットを記録"))
-        with Path("replift-330-keyboard.png").open("wb") as screenshot:
+        with Path("replift-340-keyboard.png").open("wb") as screenshot:
             subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True, timeout=15)
         shell("input", "keyevent", "KEYCODE_BACK")
         tap_label("回数を1増やす")
@@ -300,6 +300,25 @@ def verify_workout_rest_notice():
     finally:
         shell("cmd", "statusbar", "collapse")
     print("Verified saved workout rest countdown and return to the same set from the Android notification", flush=True)
+
+
+def verify_stretch_entry():
+    adb("install", "-r", RELEASE)
+    shell("wm", "density", "320")
+    try:
+        launch(TRAINING)
+        tap_label("運動")
+        read_node("体をほぐす", scroll=True, package=TRAINING)
+        tap_settings_control("朝の準備運動を始める")
+        read_node("その場で足踏み", scroll=True, package=TRAINING)
+        read_node(("30秒", "30 秒", "00:30"), exact=False, package=TRAINING)
+        timer = read_node("タイマー開始", package=TRAINING)
+        assert has_screen_bounds(timer), f"Stretch timer is not visible: {timer.attrib}"
+        with Path("replift-340-stretch.png").open("wb") as screenshot:
+            subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=screenshot, check=True, timeout=15)
+    finally:
+        shell("wm", "density", "reset")
+    print("Verified the morning routine opens at its 30-second marching timer", flush=True)
 
 
 def verify_compact_week():
@@ -840,6 +859,9 @@ def verify_interval_denial():
 
 
 def main():
+    if "--stretch-only" in sys.argv:
+        verify_stretch_entry()
+        return
     if "--split-workout" in sys.argv:
         verify_split_workout()
         return
