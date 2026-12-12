@@ -61,6 +61,20 @@
 .home33-train .section-head > .button { white-space: normal; }
 .home33-train .train-start + h3 { margin-top: 14px; }
 
+.mobility-menu-list { display: grid; }
+.mobility-menu-list .button {
+  justify-content: start;
+  min-height: 64px;
+  padding: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  text-align: start;
+}
+.mobility-menu-list .button > span { display: grid; gap: 3px; width: 100%; }
+.mobility-menu-title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; }
+.mobility-menu-list small { color: var(--muted); font-size: .85rem; }
+
 .home33-wizard-steps {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

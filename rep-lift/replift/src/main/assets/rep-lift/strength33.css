@@ -235,6 +235,30 @@ body[data-screen="session"] #content:has(.strength-console) {
 
 .strength-timer .strength-number:disabled { opacity: .5; }
 
+.mobility-active { display: grid; gap: 12px; }
+.mobility-active h1 { margin: 0; font-size: clamp(1.6rem, 6.5vw, 2.5rem); }
+.mobility-position { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin: 0; color: var(--muted); }
+.mobility-clock {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  border-block: 1px solid var(--border);
+  padding-block: 12px;
+  color: var(--muted);
+}
+.mobility-clock output {
+  font: 800 clamp(3.2rem, 17vw, 5.5rem)/1.02 var(--display-font);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.mobility-clock button { margin-block-start: 5px; }
+.mobility-phase { margin: 0; font-size: .86rem; color: var(--text); text-align: center; }
+.mobility-phase:empty { display: none; }
+.mobility-next { margin: 0; font-weight: 650; }
+.mobility-active .cue-list { margin-block: 0; }
+.mobility-extra { align-items: start; }
+.mobility-extra summary { cursor: pointer; min-height: 48px; align-content: center; }
+
 .strength-rest { gap: 5px; }
 .strength-rest > span { color: var(--muted); font-size: .8rem; }
 .strength-rest .rest-next {

@@ -506,7 +506,8 @@ function todayView() {
   const day = T.localDate();
   const slot = program?.slots.find(item => item.day === day && !item.skipped);
   const progress = slot ? C.slotProgress(program, slot, data.workouts, data.runs, planDraftSnapshot()) : null;
-  const complete = progress?.status === "complete" || !program && [...data.workouts, ...data.runs].some(entry => T.activityDay(entry) === day);
+  const complete = progress?.status === "complete" || !program &&
+    [...data.workouts.filter(entry => !isMobilitySession(entry)), ...data.runs].some(entry => T.activityDay(entry) === day);
   const partial = ["partial", "unknown"].includes(progress?.status);
   const scheduledRun = slot?.kind === "run";
   const restLocked = program?.restDays?.includes(day);
@@ -575,7 +576,7 @@ function todayView() {
 function trainView() {
   const recent = data.workouts.filter(workout => T.activityDay(workout) <= T.localDate())
     .sort((left, right) => Date.parse(right.date) - Date.parse(left.date));
-  const recentIds = [...new Set(recent.flatMap(workout => workout.items.map(item => item.id)))].filter(id => T.catalog[id]).slice(0, 4);
+  const recentIds = [...new Set(recent.flatMap(workout => workout.items.map(item => item.id)))].filter(id => T.catalog[id] && !T.catalog[id].mobility).slice(0, 4);
   const starters = [...new Set([...recentIds, "pushup", "squat", "crunch", "plank"])].slice(0, 4);
   const previous = latestRoutine();
   const routine = currentRoutines()[0];
@@ -590,6 +591,7 @@ function trainView() {
       ${previous ? `<div class="home33-option"><p>${escape(previous.name)} · ${previous.items.length}種目</p>${button("前回と同じ", "routine-previous", { kind: "ghost" })}</div>` : ""}
       ${routine ? `<div class="home33-option"><p>${escape(routine.name)}</p>${button("マイメニューを開始", "routine-start", { kind: "ghost", extra: `data-id="${escape(routine.id)}"` })}</div>` : ""}
     </div>` : ""}</section>
+    ${mobilityMenu()}
     ${data.favorites.length ? `<section class="plan-day">${section("お気に入り")}
       <div class="shelf-list">${data.favorites.filter(id => T.catalog[id]).slice(0, 6).map(id => `<button type="button" class="exercise-row"
         data-action="detail" data-id="${escape(id)}"><span><strong>${escape(T.catalog[id].name)}</strong><small>${escape(C.equipmentLabel(id))}</small></span><span>開く</span></button>`).join("")}</div>
@@ -597,6 +599,31 @@ function trainView() {
     ${routinesCard()}
     ${templatesShelf()}
   </div>`;
+}
+
+const mobilityRoutines = {
+  morning: { name: "朝の準備運動", ids: ["marchInPlace", "shoulderRoll", "standingChestStretch", "standingSideReach"] },
+  cooldown: { name: "運動後のストレッチ", ids: ["crossBodyShoulderStretch", "standingCalfStretch", "supineKneeStretch"] },
+};
+
+function mobilityMenu() {
+  return `<section class="workout-entry mobility-menu" aria-labelledby="mobility-menu-heading">
+    <div class="section-head"><h2 id="mobility-menu-heading">体をほぐす</h2>${button("種目を見る", "open-stretch-library", { kind: "ghost" })}</div>
+    <div class="mobility-menu-list">${Object.entries(mobilityRoutines).map(([key, routine]) => {
+      const exercises = routine.ids.map(id => T.catalog[id]);
+      const duration = exercises.reduce((total, exercise) => total + exercise.base, 0);
+      return button(`<span class="mobility-menu-title"><strong>${routine.name}</strong><small>${compactSeconds(duration)}</small></span>
+        <small>${exercises.map(exercise => escape(exercise.name)).join("・")}</small>`, "mobility-start",
+        { kind: "ghost", extra: `data-menu="${key}" aria-label="${routine.name}を始める"` });
+    }).join("")}</div>
+  </section>`;
+}
+
+function startMobilityRoutine({ menu }) {
+  if (!Object.hasOwn(mobilityRoutines, menu)) return;
+  const routine = mobilityRoutines[menu];
+  return beginSession({ title: routine.name, readiness: "normal", equipment: "body", devices: [], rest: 0,
+    items: routine.ids.map(id => ({ id, sets: 1, target: T.catalog[id].base, weight: 0 })) });
 }
 
 let switchingWorkout = false;
@@ -614,7 +641,7 @@ function beginSession(plan, single = false) {
     return startSession(plan, single).finally(() => { switchingWorkout = false; });
   }
   const sets = loggedSets(previous);
-  return openDialog("途中の筋トレ", `<p><strong>${escape(previous.title)}</strong> · ${sets}セット</p>
+  return openDialog(isMobilitySession(previous) ? "途中のストレッチ" : "途中の筋トレ", `<p><strong>${escape(previous.title)}</strong> · ${sets}セット</p>
     <div class="dialog-actions">${button("続きを行う", "resume-session", { kind: "primary" })}
     ${button(sets ? "保存して別の運動へ" : "この下書きを閉じて始める", "replace-session")}</div>`, async () => {
     const draft = activeDraft();
@@ -666,6 +693,8 @@ async function startSession(plan, single) {
 function singleSession(id) {
   const ex = T.catalog[id];
   if (!ex) return;
+  if (ex.mobility) return beginSession({ title: ex.name, readiness: "normal", equipment: "body", devices: [], rest: 0,
+    items: [{ id, sets: 1, target: ex.base, weight: 0 }] });
   const profile = dayProfile();
   const readiness = todayReadiness();
   const { target, weight } = T.exerciseTarget(id, profile, readiness, data.workouts);
@@ -674,6 +703,8 @@ function singleSession(id) {
 }
 
 const currentItem = (draft) => draft.items[draft.index];
+const isMobilitySession = entry => Boolean(entry?.items?.length && entry.items.every(item => T.catalog[item.id]?.mobility));
+const mobilitySeconds = (draft, value = counterValue(draft)) => Math.max(0, Math.min(currentItem(draft).target, value || 0));
 const currentGroup = (draft) => draft.sets[draft.index] ?? [];
 const counterValue = (draft) => (draft.count ?? 0) + (draft.elapsedStart ? Math.max(0, Math.floor((Date.now() - draft.elapsedStart) / 1000)) : 0);
 const loggedSets = (draft) => draft.sets.reduce((sum, group) => sum + (group?.length ?? 0), 0);
@@ -876,6 +907,7 @@ function sessionView() {
   const draft = activeDraft();
   if (!draft) return trainView();
   if (draft.reviewing) return reviewView(draft);
+  if (isMobilitySession(draft) && !(draft.restUntil > Date.now())) return mobilitySessionView(draft);
 
   const recovery = workoutRecovery(draft);
   const input = recovery ? { ...draft, ...recovery.inputs } : draft;
@@ -1010,6 +1042,84 @@ function sessionView() {
     </section></div>`;
 }
 
+function mobilitySessionView(draft) {
+  const recovery = workoutRecovery(draft);
+  const input = recovery ? { ...draft, ...recovery.inputs } : draft;
+  const item = currentItem(draft);
+  const exercise = T.catalog[item.id];
+  const actual = mobilitySeconds(input);
+  const left = item.target - actual;
+  const groups = [...draft.sets];
+  groups[draft.index] = [...currentGroup(draft), { kind: "work" }];
+  const following = T.catalog[draft.items[nextSessionGroup(draft, groups)]?.id];
+  const message = recovery?.failed ? "保存できませんでした。秒数は残っています。" : "";
+  return `<div class="strength-console mobility-session">
+    <div class="work-screen-head strength-top">${button("運動に戻る", "leave-session", { kind: "ghost" })}
+      ${button("終了・保存", "review", { kind: "ghost", glyph: "check" })}</div>
+    <section aria-labelledby="mobility-active-move" class="mobility-active">
+      <p class="mobility-position">${escape(draft.title)} <span>${draft.index + 1} / ${draft.items.length}種目</span></p>
+      <h1 id="mobility-active-move">${escape(exercise.name)}</h1>
+      <div class="mobility-clock"><span>残り時間</span>
+        <output id="mobility-left" data-seconds="${left}" aria-label="残り時間" aria-live="off">${formatSetTime(left)}</output>
+        <span>目安 ${item.target}秒</span>
+        ${button(left === 0 ? "タイマー終了" : input.elapsedStart ? "タイマーを一時停止" : actual ? "タイマーを再開" : "タイマー開始",
+          "set-timer", { glyph: "clock", extra: left ? "" : "disabled" })}
+        <p class="mobility-phase" data-mobility-phase>${mobilityPhase(exercise, item.target, left)}</p>
+      </div>
+      <ol class="cue-list">${exercise.cues.map(cue => `<li>${escape(cue)}</li>`).join("")}</ol>
+      ${following ? `<p class="mobility-next">次は ${escape(following.name)}</p>` : ""}
+      <div class="action-row mobility-extra">${button("この種目を飛ばす", "skip-exercise", { kind: "ghost" })}
+        <details${recovery?.failed && !input.elapsedStart ? " open" : ""}><summary>秒数を手入力</summary>
+          <label class="field"><span>実績の秒数</span><input id="count-input" type="number" inputmode="numeric" min="0" max="${item.target}" step="1"
+            value="${escape(input.count ?? 0)}" ${input.elapsedStart ? "disabled" : ""}></label>
+        </details></div>
+      <div class="strength-dock"><p id="strength-save-message" role="status" ${message ? "" : "hidden"}>${message}</p>
+        ${button(recovery?.failed ? "もう一度記録" : following ? "記録して次へ" : "記録して終了", "log-set", { kind: "primary", glyph: "check",
+          extra: `data-key="${escape(setCommitKey(draft))}" ${actual ? "" : "disabled"}` })}</div>
+    </section></div>`;
+}
+
+function mobilityPhase(exercise, target, left) {
+  if (!left) return "時間です。記録して進めます。";
+  if (!exercise.switchAtHalf || target < 2) return "";
+  const secondHalf = Math.floor(target / 2);
+  return left > secondHalf ? `最初の側 · 残り${secondHalf}秒で左右を替える` : "反対側に替える";
+}
+
+function updateMobilityClock(draft, signal = false) {
+  const clock = $("#mobility-left");
+  if (!clock || !draft) return;
+  const recovery = workoutRecovery(draft);
+  const input = recovery ? { ...draft, ...recovery.inputs } : draft;
+  const item = currentItem(draft);
+  const exercise = T.catalog[item.id];
+  const field = $("#count-input");
+  const elapsed = input.elapsedStart ? mobilitySeconds(input) : mobilitySeconds(input, field?.valueAsNumber);
+  const previous = Number(clock.dataset.seconds);
+  const left = item.target - elapsed;
+  if (left !== previous) {
+    clock.dataset.seconds = left;
+    clock.textContent = formatSetTime(left);
+    const phase = $("[data-mobility-phase]");
+    const message = mobilityPhase(exercise, item.target, left);
+    if (phase.textContent !== message) phase.textContent = message;
+  }
+  const timer = $('[data-action="set-timer"]');
+  timer.disabled = left === 0;
+  const timerText = timer.querySelector("span");
+  const label = !left ? "タイマー終了" : input.elapsedStart ? "タイマーを一時停止" : elapsed ? "タイマーを再開" : "タイマー開始";
+  if (timerText.textContent !== label) timerText.textContent = label;
+  $('[data-action="log-set"]').disabled = !elapsed;
+  if (!signal || !input.elapsedStart || document.hidden || left === previous) return;
+  if (!left) {
+    playWorkoutFeedback(true);
+    announceWorkout("時間です。記録して進めます。");
+  } else if (exercise.switchAtHalf && previous > Math.floor(item.target / 2) && left <= Math.floor(item.target / 2)) {
+    playWorkoutFeedback(true);
+    announceWorkout("反対側に替えてください。");
+  }
+}
+
 function setLog(draft) {
   const rows = draft.items.flatMap((entry, group) => (draft.sets[group] ?? []).map((set, index) => ({
     entry, group, set, index, workIndex: workSetCount(draft.sets[group].slice(0, index + 1)),
@@ -1121,7 +1231,8 @@ async function logSet({ key }) {
   const item = currentItem(draft);
   const ex = T.catalog[item.id];
   const sides = usesSides(ex) ? { left: $("#left-input")?.valueAsNumber, right: $("#right-input")?.valueAsNumber } : null;
-  const value = sides ? sides.left + sides.right : effective.elapsedStart ? counterValue(effective) : $("#count-input")?.valueAsNumber;
+  const actual = sides ? sides.left + sides.right : effective.elapsedStart ? counterValue(effective) : $("#count-input")?.valueAsNumber;
+  const value = isMobilitySession(draft) ? mobilitySeconds(effective, actual) : actual;
   const weight = ex.load ? $("#weight-input")?.valueAsNumber : 0;
   const set = validatedSet(ex, value, weight, sides, strengthSaveMessage);
   if (!set) return;
@@ -1293,7 +1404,7 @@ function deferExercise() {
 
 function skipExercise() {
   const draft = activeDraft();
-  if (!draft) return;
+  if (!draft || pendingWorkoutSet || pendingWorkoutSave || switchingWorkout) return;
   const next = nextSessionGroup(draft, draft.sets, draft.index, true);
   const skippedGroups = [...new Set([...(draft.skippedGroups ?? []), draft.index])];
   if (next < 0) return updateDraft({ reviewing: true, elapsedStart: null, restUntil: null, skippedGroups });
@@ -1483,6 +1594,7 @@ async function saveSetEdit(form) {
 
 function reviewView(draft) {
   const count = loggedSets(draft);
+  if (isMobilitySession(draft)) return mobilityReviewView(draft, count);
   const progress = workoutProgress(draft);
   const remaining = Math.max(0, progress.total - progress.completed);
   const remainingLabel = progress.label === "今日の本番" ? "今日の予定" : "今回のメニュー";
@@ -1500,6 +1612,19 @@ function reviewView(draft) {
       <div class="action-row"><button class="button primary" type="submit">${icon("check")}保存する</button>
         ${button("直前のセットを取り消す", "undo-set", { kind: "ghost" })}${button("セットを追加", "add-set", { kind: "ghost", glyph: "add" })}${button("種目を追加", "add-exercise", { kind: "ghost", glyph: "add" })}</div></form>`
       : `<p class="form-note">1セットを記録すると、ここから保存できます。</p>${button("セッションを破棄", "discard-session", { kind: "ghost" })}`}
+    </section></div>`;
+}
+
+function mobilityReviewView(draft, count) {
+  return `<div class="strength-console strength-review">
+    <div class="work-screen-head strength-top">${button("計測に戻る", "back-session", { kind: "ghost" })}</div>
+    ${titleBlock("ストレッチを保存", escape(draft.title))}
+    <section class="strength-review-section">
+      ${count ? `${setLog(draft)}<form data-form="save-workout">
+        <p class="strength-review-message" role="status" ${workoutReviewMessage ? "" : "hidden"}>${escape(workoutReviewMessage)}</p>
+        <div class="action-row"><button class="button primary" type="submit">${icon("check")}保存する</button>
+          ${button("直前の計測を取り消す", "undo-set", { kind: "ghost" })}</div></form>` :
+        `<p class="form-note">秒数を記録すると、ここから保存できます。</p>${button("セッションを破棄", "discard-session", { kind: "ghost" })}`}
     </section></div>`;
 }
 
@@ -1556,10 +1681,12 @@ async function persistWorkout(draft, effort) {
       rest: draft.rest, mode: draft.mode ?? "straight", ...(draft.placeId ? { placeId: draft.placeId } : {}),
       items: workoutDraftItems(draft),
     };
-    const comparison = T.compareWorkout(entry, data.workouts, { ...data.profile, equipment: draft.equipment });
-    const next = adaptedData(addSharedDay({ ...data, workouts: [...data.workouts, entry], draft: null,
-      nextStrengthTarget: nextStrengthTargetAfterWorkout(entry) }, entry.activityDay));
-    const changes = next.adjustments !== data.adjustments ? next.adjustments.changes : [];
+    const mobility = isMobilitySession(entry);
+    const comparison = mobility ? [] : T.compareWorkout(entry, data.workouts, { ...data.profile, equipment: draft.equipment });
+    const withEntry = addSharedDay({ ...data, workouts: [...data.workouts, entry], draft: null,
+      nextStrengthTarget: nextStrengthTargetAfterWorkout(entry) }, entry.activityDay);
+    const next = mobility ? withEntry : adaptedData(withEntry);
+    const changes = next.adjustments !== data.adjustments ? next.adjustments?.changes ?? [] : [];
     if (!await saveData(next)) return false;
     flushSharedDays();
     activeMilliseconds = 0;
@@ -1568,7 +1695,8 @@ async function persistWorkout(draft, effort) {
     const work = recordedSets.filter(T.workingSet).length;
     const warmup = recordedSets.length - work;
     return { kind: "workout", id: entry.id, title: entry.title,
-      subtitle: `${entry.items.length}種目 · 本番${work}セット${warmup ? `・ウォームアップ${warmup}セット` : ""}`,
+      subtitle: mobility ? `${entry.items.length}種目 · ${compactSeconds(recordedSets.reduce((total, set) => total + (set.seconds ?? 0), 0))}` :
+        `${entry.items.length}種目 · 本番${work}セット${warmup ? `・ウォームアップ${warmup}セット` : ""}`,
       comparison, changes };
   } finally {
     pendingWorkoutSave = false;
@@ -2518,6 +2646,9 @@ function resultView() {
   const renewed = result.comparison.some((item) => item.delta > 0);
   const workout = result.kind === "workout";
   const entry = resultEntry();
+  if (workout && isMobilitySession(entry)) return `${titleBlock("ストレッチを記録しました", `${escape(result.title)} · ${result.subtitle}`)}
+    <div class="action-row">${button("この記録を見る", "record", { glyph: "history", extra: `data-type="workout" data-id="${escape(entry.id)}"` })}
+      ${linkButton("今日の画面へ", "today")}</div>`;
   const slot = entry && linkedRecordSlot(entry, data);
   const progress = slot ? C.slotProgress(currentProgram(), slot, data.workouts, data.runs) : null;
   const remainingSets = workout ? resultResumeSets(slot, progress) : 0;
@@ -2653,7 +2784,7 @@ function linkedRecordSlot(entry, state = data) {
 
 function recordPlanCandidates(entry, kind, day = T.activityDay(entry)) {
   const program = currentProgram();
-  if (!program || !entry) return [];
+  if (!program || !entry || kind === "workout" && isMobilitySession(entry)) return [];
   return program.slots.filter(slot => !slot.skipped && slot.day === day &&
     (slot.kind === "run") === (kind === "run") &&
     ![activeDraft()?.slotId, currentRun() ? runState?.courseSlotId : null].includes(slot.id) &&
@@ -3659,7 +3790,7 @@ function coachSkip(id) {
 
 function latestRoutine() {
   for (const workout of data.workouts.slice().sort((left, right) => Date.parse(right.date) - Date.parse(left.date))) {
-    if (T.activityDay(workout) > T.localDate()) continue;
+    if (T.activityDay(workout) > T.localDate() || isMobilitySession(workout)) continue;
     const routine = C.fromWorkout(workout, "previous");
     if (routine) return routine;
   }
@@ -4046,7 +4177,10 @@ function paint() {
     }
   }
   if (view === "run") updateRun();
-  if (view === "session") updateSetBest();
+  if (view === "session") {
+    updateSetBest();
+    updateMobilityClock(activeDraft());
+  }
 }
 
 async function updateSessionDOM() {
@@ -4076,6 +4210,7 @@ async function updateSessionDOM() {
       updateSetBest(draft);
     }
   }
+  if (draft.elapsedStart) updateMobilityClock(draft, true);
 }
 
 function adjustSessionRest({ delta }) {
@@ -4133,6 +4268,7 @@ document.addEventListener("focusin", event => {
 
 const actions = {
   ...experienceActions,
+  "mobility-start": startMobilityRoutine,
   "today-menu": () => todayMenuDialog(),
   "open-planned-day": ({ day }) => { selectedPlanDay = day; go("plans"); },
   "associate-result-plan": () => associateResultPlan(),
@@ -4254,7 +4390,8 @@ const actions = {
     if (!draft) return;
     const recovery = workoutRecovery(draft);
     const input = recovery ? { ...draft, ...recovery.inputs } : draft;
-    updateWorkoutInput(input.elapsedStart ? { count: counterValue(input), countEdited: true, elapsedStart: null } :
+    const elapsed = isMobilitySession(draft) ? mobilitySeconds(input) : counterValue(input);
+    updateWorkoutInput(input.elapsedStart ? { count: elapsed, countEdited: true, elapsedStart: null } :
       { count: Number($("#count-input")?.value) || 0, countEdited: true, elapsedStart: Date.now() }, true);
   },
   "log-set": logSet,
@@ -4273,7 +4410,8 @@ const actions = {
     if (!draft || pendingWorkoutSet || pendingWorkoutSave) return;
     const input = workoutRecovery(draft) ? { ...draft, ...workoutRecovery(draft).inputs } : draft;
     workoutReviewMessage = "";
-    updateDraft({ reviewing: true, restUntil: null, elapsedStart: null, count: counterValue(input) });
+    updateDraft({ reviewing: true, restUntil: null, elapsedStart: null,
+      count: isMobilitySession(draft) ? mobilitySeconds(input) : counterValue(input) });
   },
   "back-session": () => {
     workoutReviewMessage = "";
@@ -4397,6 +4535,7 @@ document.addEventListener("input", (event) => {
     updateWorkoutInput({ [input.id.replace("-input", "")]: count, countEdited: true });
     if (!workoutRecovery(activeDraft())?.failed) strengthSaveMessage("");
     updateSetBest();
+    updateMobilityClock(activeDraft());
   }
   if (input.id === "set-note") updateWorkoutInput({ setNote: input.value.slice(0, 500) });
   if (input.id === "weight-input") {

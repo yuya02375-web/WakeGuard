@@ -90,7 +90,7 @@
     if (!goal || !["reps", "seconds", "weight", "distance", "frequency"].includes(goal.kind)) return null;
     const value = Number(goal.value);
     const exercise = T.catalog[goal.exerciseId];
-    if (["reps", "seconds", "weight"].includes(goal.kind) && (!exercise || (goal.kind === "weight" && !exercise.load))) return null;
+    if (["reps", "seconds", "weight"].includes(goal.kind) && (!exercise || exercise.mobility || (goal.kind === "weight" && !exercise.load))) return null;
     if (goal.kind === "weight" && !validWeight(value)) return null;
     if (goal.kind === "weight" && value === 0) return null;
     if (goal.kind === "reps" && (!boundedInteger(value, 1, MAX_TARGET) || exercise.unit !== "reps")) return null;
@@ -151,7 +151,7 @@
     const settings = readCoachProfile({ ...profile, ...Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)) }, profile);
     const excluded = readChoices(options.excludedRegions ?? profile?.excludedRegions, regionNames);
     return Object.values(T.catalog).filter(exercise =>
-      exercise.devices.every(device => settings.devices.includes(device)) &&
+      !exercise.mobility && exercise.devices.every(device => settings.devices.includes(device)) &&
       !excluded.includes(exercise.region) &&
       (settings.regionMode !== "only" || settings.regions.includes(exercise.region)));
   }
@@ -162,7 +162,7 @@
 
   function substitutions(id, profile, options = {}) {
     const exercise = T.catalog[id];
-    if (!exercise) return [];
+    if (!exercise || exercise.mobility) return [];
     const settings = readCoachProfile({ ...profile, ...options }, profile);
     const rank = candidate => (candidate.unit === exercise.unit ? 8 : 0) + (candidate.unilateral === exercise.unilateral ? 4 : 0) +
       (candidate.diagram === exercise.diagram ? 3 : 0) + (levels[candidate.difficulty] <= levels[settings.level] ? 2 : 0);
@@ -980,7 +980,7 @@
       const considered = new Set();
       for (const item of workout.items ?? []) {
         const exercise = T.catalog[item.id];
-        if (!exercise || considered.has(item.id) || (evidence.get(item.id)?.length ?? 0) >= 2 ||
+        if (!exercise || exercise.mobility || considered.has(item.id) || (evidence.get(item.id)?.length ?? 0) >= 2 ||
             !Array.isArray(item.sets) || !item.sets.length) continue;
         const sets = item.sets.filter(set => setResult(exercise, set) &&
           (!course || !exercise.unilateral || exercise.unit === "sec" || (set.left != null && set.right != null)));
@@ -1229,7 +1229,8 @@
     const thisWeek = day => day >= startDay && day <= endDay;
     const relevantSlots = program?.slots.filter(slot => !slot.skipped && slot.kind !== "run" && thisWeek(slot.day)) ?? [];
     const orderedWorkouts = chronological(workouts, today).reverse();
-    const weeklyWorkouts = orderedWorkouts.filter(workout => thisWeek(T.activityDay(workout)));
+    const weeklyWorkouts = orderedWorkouts.filter(workout => thisWeek(T.activityDay(workout)) &&
+      !(workout.items?.length && workout.items.every(item => T.catalog[item.id]?.mobility)));
     const regionSets = Object.entries(regionNames).map(([id, name]) => ({ id, name, sets: 0 }));
     const previous = new Map();
     const gains = new Map();
@@ -1239,7 +1240,7 @@
       const results = new Map();
       for (const item of workout.items ?? []) {
         const exercise = T.catalog[item.id];
-        if (!exercise) continue;
+        if (!exercise || exercise.mobility) continue;
         for (const set of item.sets ?? []) {
           const result = setResult(exercise, set);
           if (!result) continue;
