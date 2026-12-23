@@ -2,9 +2,11 @@ name: Build signed standalone REP LIFT APK
 
 on:
   push:
-    tags:
-      - 'rep-lift-v*'
-  workflow_dispatch:
+    branches:
+      - codex/rep-lift-wakeguard-2.17.38
+    paths:
+      - 'rep-lift/**'
+      - '.github/workflows/build-rep-lift-release.yml'
 
 permissions:
   contents: read
