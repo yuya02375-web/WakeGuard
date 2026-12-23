@@ -434,6 +434,7 @@ function shell() {
   document.body.dataset.screen = view;
   document.body.classList.toggle("immersive", immersive);
   document.documentElement.dataset.appearance = data.appearance;
+  syncThemeColor();
   document.documentElement.dataset.handedness = data.handedness;
   $(".topbar").hidden = immersive;
   $(".bottom-nav").hidden = immersive;
@@ -445,6 +446,12 @@ function shell() {
   $(".topbar-date").innerHTML = `<a class="mobile-brand brand-lockup" href="#today" aria-label="IGNIDO REP LIFT ホーム"><span class="brand-mark" aria-hidden="true"><img src="icon-192.png" alt="" width="34" height="34"></span><span class="brand-copy"><strong class="brand-product">REP LIFT</strong><small class="brand-name">IGNIDO</small></span></a>`;
   $(".topbar-actions").innerHTML = `<a class="icon-button profile-button" href="#settings" aria-label="設定" title="設定">${icon("settings")}</a>`;
   syncTrainingScreenWake();
+}
+
+function syncThemeColor() {
+  const dark = data.appearance === "dark" || (data.appearance === "system" &&
+    Boolean(window.matchMedia?.("(prefers-color-scheme: dark)")?.matches));
+  $("meta[name='theme-color']")?.setAttribute("content", dark ? "#181013" : "#f8f5ec");
 }
 
 let trainingScreenAwake = false;
@@ -3944,7 +3951,7 @@ async function csvExport() {
     const safe = typeof value === "string" && /^[\s\uFEFF]*[=+\-@]/u.test(text) ? "'" + text : text;
     return '"' + safe.replace(/"/g, '""') + '"';
   };
-  const csv = "\uFEFF" + rows.map(row => rows[0].map((_, index) => quote(row[index])).join(",")).join("\r\n");
+  const csv = "\uFEFF" + rows.map(row => rows[0].map((_, index) => quote(row[index])).join(",")).join("\n");
   downloadDocument("text/csv", `rep-lift-${T.localDate()}.csv`, csv);
 }
 
@@ -4371,6 +4378,11 @@ const actions = {
   detail: ({ id }) => detail(id),
   "camera-reps": () => openCameraSession(false),
   "camera-workout": () => openCameraSession(true),
+  "camera-practice": ({ id }) => {
+    if (typeof nativeApp?.openCameraPractice === "function" && nativeApp.supportsCameraRepCount?.(id)) {
+      nativeApp.openCameraPractice(id, data.appearance);
+    }
+  },
   "session-mode": sessionModeDialog,
   "count-side": ({ side }) => changeStrengthSide(side),
   "adjust-count": ({ delta }) => {
@@ -4644,6 +4656,9 @@ document.addEventListener("visibilitychange", () => {
     flushSharedDays();
     refreshSchedule();
   }
+});
+window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => {
+  if (data.appearance === "system") syncThemeColor();
 });
 window.addEventListener("pagehide", () => {
   if (activeMilliseconds && activeDraft()) updateDraft({}, false);
