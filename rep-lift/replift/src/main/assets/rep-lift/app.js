@@ -575,6 +575,7 @@ function todayView() {
           ${linkButton("ランの準備", "run", "run")}</div>` : ""}
       </article>
       ${weeklyCard()}
+      ${mobilityMenu(true)}
       ${coachCard()}
       ${globalThis.RepLiftLink?.card("today") ?? ""}
     </div>`;
@@ -609,20 +610,28 @@ function trainView() {
 }
 
 const mobilityRoutines = {
-  morning: { name: "朝の準備運動", ids: ["marchInPlace", "shoulderRoll", "standingChestStretch", "standingSideReach"] },
-  cooldown: { name: "運動後のストレッチ", ids: ["crossBodyShoulderStretch", "standingCalfStretch", "supineKneeStretch"] },
+  morning: { name: "朝の準備運動", focus: "全身を少しずつ動かす", ids: ["marchInPlace", "shoulderRoll", "standingChestStretch", "standingSideReach"] },
+  upperBody: { name: "肩・胸・肋骨まわり", focus: "肩回し・胸ひらき・体側", ids: ["shoulderRoll", "standingChestStretch", "standingSideReach", "thoracicRotation"] },
+  deskBreak: { name: "座りっぱなしから動く", focus: "背中・胸・股関節", ids: ["marchInPlace", "catCow", "standingChestStretch", "standingHipFlexorStretch"] },
+  cooldown: { name: "運動後のストレッチ", focus: "もも裏・ふくらはぎ・肩", ids: ["standingHamstringStretch", "standingCalfStretch", "supineKneeStretch", "crossBodyShoulderStretch"] },
 };
 
-function mobilityMenu() {
+function mobilityMenu(compact = false) {
+  const routines = Object.entries(mobilityRoutines);
+  const visible = compact ? routines.slice(0, 2) : routines;
   return `<section class="workout-entry mobility-menu" aria-labelledby="mobility-menu-heading">
-    <div class="section-head"><h2 id="mobility-menu-heading">体をほぐす</h2>${button("種目を見る", "open-stretch-library", { kind: "ghost" })}</div>
-    <div class="mobility-menu-list">${Object.entries(mobilityRoutines).map(([key, routine]) => {
+    <div class="section-head"><h2 id="mobility-menu-heading">体をほぐす</h2>${compact
+      ? button("ストレッチを探す", "open-stretch-library", { kind: "ghost" })
+      : button("種目を見る", "open-stretch-library", { kind: "ghost" })}</div>
+    <p class="form-note">${compact ? "朝の準備や肩・胸まわりを、短い流れで。" : "動かしたい場所から選べます。"}</p>
+    <div class="mobility-menu-list">${visible.map(([key, routine]) => {
       const exercises = routine.ids.map(id => T.catalog[id]);
       const duration = exercises.reduce((total, exercise) => total + exercise.base, 0);
       return button(`<span class="mobility-menu-title"><strong>${routine.name}</strong><small>${compactSeconds(duration)}</small></span>
-        <small>${exercises.map(exercise => escape(exercise.name)).join("・")}</small>`, "mobility-start",
+        <small>${escape(routine.focus)}</small>`, "mobility-start",
         { kind: "ghost", extra: `data-menu="${key}" aria-label="${routine.name}を始める"` });
     }).join("")}</div>
+    ${compact ? button("ほかのストレッチ", "go", { kind: "ghost", extra: 'data-page="train"' }) : ""}
   </section>`;
 }
 

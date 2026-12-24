@@ -12,8 +12,8 @@ from PIL import Image, ImageChops
 
 TRAINING = "jp.replift.training"
 WAKE = "jp.wakeguard.alarm"
-REP_LIFT_APK = "android-release/REP-LIFT-3.6.0.apk"
-WAKEGUARD_APK = "test-apks/WakeGuard-2.17.57-link.apk"
+REP_LIFT_APK = "android-release/REP-LIFT-3.7.0.apk"
+WAKEGUARD_APK = "test-apks/WakeGuard-2.17.58-link.apk"
 LEGACY_WAKEGUARD_APK = "test-apks/WakeGuard-2.17.55-link.apk"
 WAKE_PROVIDER = f"{WAKE}/.RepLiftProgressProvider"
 SCATTERED_WAKE_DAYS = [*range(1, 9), *range(44, 65), *range(70, 112, 2)]
