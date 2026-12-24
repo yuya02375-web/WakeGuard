@@ -13,7 +13,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 public class MainActivity extends Activity {
+    private static final int REQUEST_ADD_ALARM_NOTIFICATIONS = 41;
     private String builtAppearanceKey;
+    private boolean openEditorAfterNotificationPermission;
     private Boolean exactAlarmsAvailable;
     private LinearLayout list;
     private LinearLayout readinessCard;
@@ -50,7 +52,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b); Ui.prepareActivity(this); builtAppearanceKey=appearanceKey(); AlarmService.ensureNotificationChannel(this);
-        buildUi(); requestRuntimePermissions();
+        buildUi();
     }
     @Override protected void onResume(){
         super.onResume();
@@ -160,7 +162,7 @@ public class MainActivity extends Activity {
         addIcon.setTint(Ui.ON_ACCENT);int addIconSize=Ui.dp(this,20);
         addIcon.setBounds(0,0,addIconSize,addIconSize);
         add.setCompoundDrawablePadding(Ui.dp(this,8));add.setCompoundDrawables(addIcon,null,null,null);
-        add.setOnClickListener(v->edit(-1));
+        add.setOnClickListener(v->onAddAlarmClicked());
         LinearLayout addAction=new LinearLayout(this);
         addAction.setBackground(Ui.navigationSurface(this));
         addAction.setPadding(Ui.dp(this,18),Ui.dp(this,6),Ui.dp(this,18),Ui.dp(this,4));
@@ -181,6 +183,29 @@ public class MainActivity extends Activity {
         Ui.launchNoAnimation(this, new Intent(this,ClockActivity.class).putExtra("mode",mode));
     }
     private void edit(long id){startActivity(new Intent(this,AlarmEditorActivity.class).putExtra("alarmId",id));}
+
+    private void onAddAlarmClicked(){
+        if(Build.VERSION.SDK_INT<33||checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED){edit(-1);return;}
+        Ui.dialogBuilder(this)
+                .setTitle(localized("アラームの通知", "Alarm notifications", "알람 알림"))
+                .setMessage(localized(
+                        "通知を許可すると、設定した時刻にアラームを知らせます。許可しなくてもアラーム設定は続けられます。",
+                        "Allow notifications so WakeGuard can alert you at the time you set. You can continue without allowing them.",
+                        "알림을 허용하면 설정한 시간에 WakeGuard가 알려줍니다. 허용하지 않아도 알람 설정은 계속할 수 있습니다."))
+                .setNegativeButton(localized("あとで", "Later", "나중에"), (dialog, which) -> edit(-1))
+                .setPositiveButton(localized("通知を許可", "Allow notifications", "알림 허용"), (dialog, which) -> {
+                    openEditorAfterNotificationPermission=true;
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},REQUEST_ADD_ALARM_NOTIFICATIONS);
+                })
+                .show();
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults);
+        if(requestCode!=REQUEST_ADD_ALARM_NOTIFICATIONS||!openEditorAfterNotificationPermission)return;
+        openEditorAfterNotificationPermission=false;
+        edit(-1);
+    }
 
     private void addReadinessCard(LinearLayout content) {
         readinessCard = Ui.card(this);
@@ -562,5 +587,4 @@ public class MainActivity extends Activity {
     private String relativeText(long ms){long mins=Math.max(1,(long)Math.ceil(ms/60000.0));long h=mins/60,m=mins%60;String duration;if(h==0)duration=m+"分";else if(m==0)duration=h+"時間";else duration=h+"時間"+m+"分";return I18n.tr(this,duration);}
     private String repeatText(int m){if(m==0)return I18n.tr(this,"1回のみ");if((m&127)==127)return I18n.tr(this,"毎日");String[]n={"月","火","水","木","金","土","日"};StringBuilder b=new StringBuilder();for(int i=0;i<7;i++)if((m&(1<<i))!=0){if(b.length()>0)b.append(" ");b.append(I18n.tr(this,n[i]));}return b.toString();}
 
-    private void requestRuntimePermissions(){try{ArrayList<String> req=new ArrayList<>();if(Build.VERSION.SDK_INT>=29&&checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION)!=PackageManager.PERMISSION_GRANTED)req.add(Manifest.permission.ACTIVITY_RECOGNITION);if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)req.add(Manifest.permission.POST_NOTIFICATIONS);if(!req.isEmpty())requestPermissions(req.toArray(new String[0]),41);}catch(Throwable ignored){}}
 }

@@ -75,6 +75,9 @@ public final class RepLiftProgressProvider extends ContentProvider {
         Bundle result = new Bundle();
         result.putInt("current", summary.current);
         result.putInt("best", summary.best);
+        int wakeCurrent = StreakTracker.displayCurrent(context);
+        result.putInt("wakeCurrent", wakeCurrent);
+        result.putInt("wakeBest", Math.max(wakeCurrent, Prefs.bestStreak(context)));
         result.putString("currentStart", isoDate(summary.currentStart));
         result.putString("currentEnd", isoDate(summary.currentEnd));
         result.putString("bestStart", isoDate(summary.bestStart));

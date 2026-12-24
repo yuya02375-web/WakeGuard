@@ -4378,11 +4378,6 @@ const actions = {
   detail: ({ id }) => detail(id),
   "camera-reps": () => openCameraSession(false),
   "camera-workout": () => openCameraSession(true),
-  "camera-practice": ({ id }) => {
-    if (typeof nativeApp?.openCameraPractice === "function" && nativeApp.supportsCameraRepCount?.(id)) {
-      nativeApp.openCameraPractice(id, data.appearance);
-    }
-  },
   "session-mode": sessionModeDialog,
   "count-side": ({ side }) => changeStrengthSide(side),
   "adjust-count": ({ delta }) => {

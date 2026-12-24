@@ -10,8 +10,8 @@ android {
         applicationId = "jp.wakeguard.alarm"
         minSdk = 29
         targetSdk = 36
-        versionCode = 264
-        versionName = "2.17.56"
+        versionCode = 265
+        versionName = "2.17.57"
     }
 
     buildFeatures {

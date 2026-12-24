@@ -18,7 +18,7 @@ import java.util.Locale;
 import java.util.Objects;
 
 public class AlarmEditorActivity extends Activity {
-    private static final int REQ_AUDIO=81,REQ_VIDEO=82;
+    private static final int REQ_AUDIO=81,REQ_VIDEO=82,REQ_STEPS_PERMISSION=83;
     private static final String STATE_DRAFT="alarmEditorDraft";
     private static final String[] MISSION_KEYS={"NONE","STEPS","MATH","TAP","CODE","SHAKE","MEMORY","TYPE","HOLD","SWIPE","ORDER","REVERSE","RANDOM"};
     private static final int[] DAY_PRESET_MASKS={0,31,96,127};
@@ -27,7 +27,7 @@ public class AlarmEditorActivity extends Activity {
     private EditText label,steps,missionCount; private Button time,sound,ringDuration,fullStopDuration,preNotify,snooze,preview,missionChange; private CheckBox[] days=new CheckBox[7]; private TextView[] dayPresetViews=new TextView[4];
     private Switch enabled,ringAutoStop,fullAutoStop,snoozeEnabled; private LinearLayout snoozeIntervalRow; private boolean renderingSnooze; private SeekBar volume; private TextView volumeText,soundStatus,stepsLabel,countLabel,missionNote,daySummary,autoStopSummary,autoStopWarning;
     private LinearLayout missionSelectionPanel,stepsControl,countControl; private TextView selectedMissionTitle; private Button[] missionTiles=new Button[MISSION_KEYS.length];
-    private RadioGroup vibration; private RadioButton[] vibrationChoices=new RadioButton[3]; private String selectedMission="NONE"; private MediaPlayer previewPlayer;
+    private RadioGroup vibration; private RadioButton[] vibrationChoices=new RadioButton[3]; private String selectedMission="NONE",pendingStepMission; private MediaPlayer previewPlayer;
     private ScrollView editorScroll;
 
     @Override protected void onCreate(Bundle b){super.onCreate(b);Ui.prepareActivity(this);alarmId=getIntent().getLongExtra("alarmId",-1L);
@@ -236,7 +236,35 @@ public class AlarmEditorActivity extends Activity {
     }
 
     private void toggleMissionPicker(){boolean show=missionSelectionPanel.getVisibility()!=View.VISIBLE;missionSelectionPanel.setVisibility(show?View.VISIBLE:View.GONE);missionChange.setText((show?editorText("選択を閉じる","Close selection","선택 닫기"):I18n.tr(this,"ミッションを選択"))+"  "+(show?"⌃":"›"));}
-    private void chooseMission(String key){if(missionIndex(key)<0)return;selectedMission=key;missionSelectionPanel.setVisibility(View.GONE);missionChange.setText(I18n.tr(this,"ミッションを選択")+"  ›");refreshMissionFields();}
+    private void chooseMission(String key){
+        if(missionIndex(key)<0)return;
+        if("STEPS".equals(key)&&checkSelfPermission(android.Manifest.permission.ACTIVITY_RECOGNITION)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+            Ui.dialogBuilder(this)
+                    .setTitle(editorText("歩数ミッション","Step mission","걸음 미션"))
+                    .setMessage(editorText(
+                            "歩数ミッションでは、起床時に歩数を読み取って目標を確認します。身体活動の許可はこの確認に使います。",
+                            "The step mission reads your steps at wake-up to check the goal. Activity Recognition permission is used for this check.",
+                            "걸음 미션은 기상 시 걸음 수를 읽어 목표를 확인합니다. 신체 활동 권한은 이 확인에 사용됩니다."))
+                    .setNegativeButton(editorText("キャンセル","Cancel","취소"),null)
+                    .setPositiveButton(editorText("許可して続ける","Allow and continue","허용하고 계속"),(dialog,which)->{
+                        pendingStepMission=key;
+                        requestPermissions(new String[]{android.Manifest.permission.ACTIVITY_RECOGNITION},REQ_STEPS_PERMISSION);
+                    }).show();
+            return;
+        }
+        applyMissionChoice(key);
+    }
+
+    private void applyMissionChoice(String key){selectedMission=key;missionSelectionPanel.setVisibility(View.GONE);missionChange.setText(I18n.tr(this,"ミッションを選択")+"  ›");refreshMissionFields();}
+
+    @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults);
+        if(requestCode!=REQ_STEPS_PERMISSION)return;
+        String mission=pendingStepMission;pendingStepMission=null;
+        if(mission==null)return;
+        if(grantResults.length>0&&grantResults[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)applyMissionChoice(mission);
+        else Toast.makeText(this,editorText("歩数ミッションを使うには身体活動の許可が必要です。","Activity Recognition permission is required for the step mission.","걸음 미션에는 신체 활동 권한이 필요합니다."),Toast.LENGTH_LONG).show();
+    }
     private int missionIndex(String t){for(int i=0;i<MISSION_KEYS.length;i++)if(MISSION_KEYS[i].equals(t))return i;return -1;}
 
     private LinearLayout buildMissionStepper(EditText value,int min,int max,int initial,String label){
