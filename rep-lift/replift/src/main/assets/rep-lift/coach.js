@@ -150,8 +150,9 @@
   function availableExercises(profile, options = {}) {
     const settings = readCoachProfile({ ...profile, ...Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)) }, profile);
     const excluded = readChoices(options.excludedRegions ?? profile?.excludedRegions, regionNames);
+    const includeMobility = options.includeMobility === true;
     return Object.values(T.catalog).filter(exercise =>
-      !exercise.mobility && exercise.devices.every(device => settings.devices.includes(device)) &&
+      (!exercise.mobility || includeMobility) && exercise.devices.every(device => settings.devices.includes(device)) &&
       !excluded.includes(exercise.region) &&
       (settings.regionMode !== "only" || settings.regions.includes(exercise.region)));
   }
@@ -190,11 +191,13 @@
   function buildToday(profile, options = {}, workouts = [], now = new Date()) {
     const settings = readCoachProfile({ ...profile, ...Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)) }, profile);
     const readiness = Object.hasOwn(T.labels.readiness, options.readiness) ? options.readiness : "normal";
-    const expanded = Boolean(settings.weeks || options.expandedCatalog);
+    const mobilityGoal = settings.primaryGoal === "mobility";
+    const expanded = Boolean(settings.weeks || options.expandedCatalog || mobilityGoal);
     const goalItemId = settings.goalTarget?.exerciseId;
     const secondaryId = settings.secondaryTarget?.exerciseId;
-    const candidates = availableExercises(settings, options).filter(exercise =>
-      (!exercise.custom || [goalItemId, secondaryId].includes(exercise.id)) && (expanded || originalIds.has(exercise.id)));
+    const candidates = availableExercises(settings, { ...options, includeMobility: mobilityGoal }).filter(exercise =>
+      (!exercise.custom || [goalItemId, secondaryId].includes(exercise.id)) &&
+      (mobilityGoal ? exercise.mobility : !exercise.mobility) && (expanded || originalIds.has(exercise.id)));
     const recipe = prescriptions[settings.primaryGoal];
     const history = chronological(workouts, T.localDate(now));
     const equipment = settings.devices.some(device => device !== "dumbbell" && device !== "bench") ? "gym" :

@@ -23,7 +23,7 @@ public class AlarmEditorActivity extends Activity {
     private static final String[] MISSION_KEYS={"NONE","STEPS","MATH","TAP","CODE","SHAKE","MEMORY","TYPE","HOLD","SWIPE","ORDER","REVERSE","RANDOM"};
     private static final int[] DAY_PRESET_MASKS={0,31,96,127};
     private static final String[] DAY_PRESET_LABELS={"一回だけ","平日","週末","毎日"};
-    private long alarmId; private AlarmStore.Entry draft;
+    private long alarmId; private AlarmStore.Entry draft,initialDraft;
     private EditText label,steps,missionCount; private Button time,sound,ringDuration,fullStopDuration,preNotify,snooze,preview,missionChange; private CheckBox[] days=new CheckBox[7]; private TextView[] dayPresetViews=new TextView[4];
     private Switch enabled,ringAutoStop,fullAutoStop,snoozeEnabled; private LinearLayout snoozeIntervalRow; private boolean renderingSnooze; private SeekBar volume; private TextView volumeText,soundStatus,stepsLabel,countLabel,missionNote,daySummary,autoStopSummary,autoStopWarning;
     private LinearLayout missionSelectionPanel,stepsControl,countControl; private TextView selectedMissionTitle; private Button[] missionTiles=new Button[MISSION_KEYS.length];
@@ -35,6 +35,7 @@ public class AlarmEditorActivity extends Activity {
         if(savedDraft!=null)alarmId=savedDraft.getLong("alarmId",alarmId);
         if(alarmId>=1000L){draft=AlarmStore.find(this,alarmId);if(draft==null){Toast.makeText(this,editorText("このアラームはすでに削除されています","This alarm has already been deleted","이 알람은 이미 삭제되었습니다"),Toast.LENGTH_LONG).show();finish();return;}}
         else draft=alarmId<0?AlarmProfiles.defaults(this):AlarmProfiles.get(this,alarmId);
+        initialDraft=copyEntry(draft);
         if(savedDraft!=null)restoreDraft(savedDraft);
         selectedMission=AlarmStore.normalizeMission(draft.missionType);
         build();
@@ -112,7 +113,7 @@ public class AlarmEditorActivity extends Activity {
     private void build(){
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackground(Ui.screenGradient(this));
         LinearLayout top=Ui.row(this);top.setPadding(Ui.dp(this,12),Ui.dp(this,14),Ui.dp(this,18),Ui.dp(this,10));
-        ImageButton back=Ui.iconButton(this,R.drawable.ic_v292_action_back,false,"戻る");back.setOnClickListener(v->finish());top.addView(back);
+        ImageButton back=Ui.iconButton(this,R.drawable.ic_v292_action_back,false,"戻る");back.setOnClickListener(v->finishWithUnsavedChangesCheck());top.addView(back);
         TextView heading=Ui.title(this,I18n.tr(this,alarmId<0?"アラームを追加":"アラームを編集"),22);heading.setPadding(Ui.dp(this,8),0,0,0);top.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         root.addView(top);
 
@@ -455,7 +456,17 @@ public class AlarmEditorActivity extends Activity {
         }
     }
 
+    private static AlarmStore.Entry copyEntry(AlarmStore.Entry source){
+        if(source==null)return null;
+        AlarmStore.Entry copy=new AlarmStore.Entry(source.id,source.hour,source.minute,source.dayMask,source.enabled,source.label,
+                source.steps,source.missionType,source.missionCount,source.volume,source.vibration,source.soundUri,source.soundName,
+                source.soundBytes,source.soundDurationMs,source.ringDurationSec,source.fullStopDurationSec,source.preNotifyMin,source.snoozeMinutes);
+        copy.fixedAt=source.fixedAt;
+        return copy;
+    }
+
     private boolean hasUnsavedChanges(AlarmStore.Entry saved){
+        if(saved==null)return false;
         return enabled.isChecked()!=saved.enabled||selectedDays()!=saved.dayMask
                 ||!label.getText().toString().trim().equals(saved.label)
                 ||draft.hour!=saved.hour||draft.minute!=saved.minute||draft.fixedAt!=saved.fixedAt
@@ -466,7 +477,25 @@ public class AlarmEditorActivity extends Activity {
                 ||!Objects.equals(draft.soundUri,saved.soundUri)
                 ||!Objects.equals(draft.soundName,saved.soundName)
                 ||draft.ringDurationSec!=saved.ringDurationSec||draft.fullStopDurationSec!=saved.fullStopDurationSec
-                ||draft.preNotifyMin!=saved.preNotifyMin||draft.snoozeMinutes!=saved.snoozeMinutes;
+                ||draft.preNotifyMin!=saved.preNotifyMin||draft.snoozeMinutes!=saved.snoozeMinutes
+                ||snoozeEnabled.isChecked()!=(saved.snoozeMinutes>0);
+    }
+
+    private void finishWithUnsavedChangesCheck(){
+        if(draft==null||initialDraft==null||!hasUnsavedChanges(initialDraft)){finish();return;}
+        Ui.dialogBuilder(this)
+                .setTitle(editorText("変更を保存しますか？","Save your changes?","변경 사항을 저장할까요?"))
+                .setMessage(editorText("アラームの設定がまだ保存されていません。","Your alarm changes have not been saved.","알람 변경 사항이 아직 저장되지 않았습니다."))
+                .setNegativeButton(editorText("編集を続ける","Keep editing","계속 편집"),null)
+                .setNeutralButton(editorText("破棄して戻る","Discard and go back","버리고 돌아가기"),(dialog,which)->finish())
+                .setPositiveButton(editorText("保存して戻る","Save and go back","저장하고 돌아가기"),(dialog,which)->{
+                    if(saveDraft(true)!=null)finish();
+                })
+                .show();
+    }
+
+    @Override public void onBackPressed(){
+        finishWithUnsavedChangesCheck();
     }
 
     private AlarmStore.Entry saveDraft(boolean toast){

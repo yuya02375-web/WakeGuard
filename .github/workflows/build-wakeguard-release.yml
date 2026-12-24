@@ -70,7 +70,7 @@ jobs:
           SIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
           KEY="$RUNNER_TEMP/wakeguard-release.p12"
-          APK="android-release/IGNIDO-Wake-2.17.57.apk"
+          APK="android-release/IGNIDO-Wake-2.17.58.apk"
           trap 'rm -f "$KEY"' EXIT
           mkdir -p android-release
           "$SIGNER" sign --ks "$KEY" --ks-type PKCS12 \
@@ -82,14 +82,14 @@ jobs:
           EXPECTED="DB95A00E32A6B4C3F54D43B91CF67155DCA7057C2C0EE145F5FB98178F311C2E"
           ACTUAL="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/wakeguard-signature.txt" | tr '[:lower:]' '[:upper:]')"
           test "$ACTUAL" = "$EXPECTED"
-          "$AAPT" dump badging "$APK" | grep -F "package: name='jp.wakeguard.alarm' versionCode='265' versionName='2.17.57'"
+          "$AAPT" dump badging "$APK" | grep -F "package: name='jp.wakeguard.alarm' versionCode='266' versionName='2.17.58'"
           unzip -Z1 "$APK" | grep -Fx 'classes.dex'
           sha256sum "$APK" | tee "$APK.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: IGNIDO-Wake-2.17.57-Android-APK
+          name: IGNIDO-Wake-2.17.58-Android-APK
           path: |
-            android-release/IGNIDO-Wake-2.17.57.apk
-            android-release/IGNIDO-Wake-2.17.57.apk.sha256
+            android-release/IGNIDO-Wake-2.17.58.apk
+            android-release/IGNIDO-Wake-2.17.58.apk.sha256
           if-no-files-found: error
