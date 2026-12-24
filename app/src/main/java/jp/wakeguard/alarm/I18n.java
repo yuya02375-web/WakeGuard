@@ -114,6 +114,10 @@ public final class I18n {
         put("次のアラームはありません","No upcoming alarms","다음 알람이 없습니다"); put("毎日","Every day","매일"); put("1回のみ","Once","한 번만");
         put("ストリーク","Streak","스트릭"); put("カレンダー","Calendar","캘린더");
         put("起床・運動の共通ストリーク","Shared streak","기상·운동 공유 스트릭");
+        put("共通活動日（暦日）","Shared activity days (calendar days)","공유 활동일(달력 날짜)");
+        put("起床成功日または運動日の連続した暦日です。同じ日は1日と数えます。",
+            "Shared count is consecutive calendar days with a successful wake-up or recorded workout. Each date counts once.",
+            "기상 성공일 또는 운동일이 이어진 달력 날짜입니다. 같은 날짜는 한 번만 계산합니다.");
         put("現在の連続 %d日","Current %d days","현재 %d일");
         put("現在の連続 1日","Current 1 day","현재 1일");
         put("過去最長 %d日","Best %d days","최고 %d일");

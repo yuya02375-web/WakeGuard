@@ -42,6 +42,11 @@
 }
 .link-personal h3 { margin: 0 0 8px; font-size: 1rem; }
 .link-personal .link-note { margin-top: 9px; }
+.link-wake-streak { margin: 0 0 10px; padding: 10px; border: 1px solid var(--link-edge); border-radius: 10px; background: #341b22; }
+.link-wake-streak h3 { margin: 0 0 7px; font-size: .94rem; }
+.link-wake-streak .link-metric { padding: 7px; border: 1px solid var(--border); border-radius: 8px; }
+.link-wake-streak .link-count strong { color: #ffd7a9; }
+.link-wake-streak .link-note { margin: 7px 0 0; }
 .link-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin: 0; }
 .link-metric { min-width: 0; }
 .link-metric dt { color: var(--muted); font-size: .81rem; font-weight: 700; }

@@ -25,7 +25,7 @@
   const details = { today: null, settings: null };
   const detailLimit = 31;
   const dayMs = 86_400_000;
-  const metricLabels = { current: "共有の現在", best: "共有の最長" };
+  const metricLabels = { current: "共有の現在（暦日）", best: "共有の最長（暦日）" };
   const sourceLabels = ["", "起床成功", "REP LIFTから共有された運動", "両方"];
   let detailSequence = 0;
 
@@ -226,6 +226,21 @@
     </section>`;
   }
 
+  function wakeStreakSummary(placement) {
+    if (!Number.isSafeInteger(snapshot.wakeCurrent) || !Number.isSafeInteger(snapshot.wakeBest)) return "";
+    const current = asCount(snapshot.wakeCurrent);
+    const best = Math.max(current, asCount(snapshot.wakeBest));
+    const headingId = `wakeguard-wake-streak-title-${placement}`;
+    return `<section class="link-wake-streak" aria-labelledby="${headingId}">
+      <h3 id="${headingId}">WakeGuardの起床ストリーク</h3>
+      <dl class="link-metrics">
+        <div class="link-metric"><dt>現在</dt><dd><span class="link-count"><strong>${current}</strong>日</span></dd></div>
+        <div class="link-metric"><dt>過去最長</dt><dd><span class="link-count"><strong>${best}</strong>日</span></dd></div>
+      </dl>
+      <p class="link-note">設定した曜日の起床成功回数です。休みの日は数えず、保護日は連続数を維持します。</p>
+    </section>`;
+  }
+
   function linkedContent(settings) {
     const placement = settings ? "settings" : "today";
     const form = forms[asCount(snapshot.stage)] ?? forms[0];
@@ -246,13 +261,14 @@
         <details class="link-shared" data-link-accordion ${expanded[settings ? "settings" : "today"] ? "open" : ""}>
           <summary>WakeGuardとの共有ストリーク</summary>
           <div class="link-shared-content">
+          ${wakeStreakSummary(placement)}
           <div class="link-metrics">
             ${sharedMetric("current", streak, placement)}
             ${sharedMetric("best", best, placement)}
           </div>
           ${detailMarkup(placement)}
           ${deliveryList(placement)}
-          <p class="link-note">WakeGuardの起床成功日と、連携で共有された運動日を集計します。同じ日は1日と数えます。</p>
+          <p class="link-note">WakeGuardの起床成功日とREP LIFTの運動日を合わせた、連続した暦日です。同じ日は1日として数えます。</p>
           </div>
         </details>
       ${settings ? `${lastSync ? `<p class="link-note">最終確認 <time datetime="${lastSync.toISOString()}">${new Intl.DateTimeFormat("ja-JP", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }).format(lastSync)}</time></p>` : ""}

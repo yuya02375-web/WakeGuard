@@ -92,14 +92,21 @@ final class SharedStreak {
     static String displayText(Context context, Summary summary) {
         Locale locale = I18n.locale(context);
         int year = LocalDate.now().getYear();
+        int wakeCurrent = StreakTracker.displayCurrent(context);
+        int wakeBest = Math.max(wakeCurrent, Prefs.bestStreak(context));
         String currentLabel = summary.current == 1 ? "現在の連続 1日" : "現在の連続 %d日";
         String bestLabel = summary.best == 1 ? "過去最長 1日" : "過去最長 %d日";
-        return I18n.tr(context, "起床・運動の共通ストリーク") + "\n" +
+        String wakeLine = I18n.tr(context, "起床ストリーク") + " · " +
+                String.format(locale, I18n.tr(context, "現在の連続 %d日"), wakeCurrent) + " / " +
+                String.format(locale, I18n.tr(context, "過去最長 %d日"), wakeBest);
+        return wakeLine + "\n" +
+                I18n.tr(context, "設定した曜日の起床が対象です。保護日はストリークを維持します。") + "\n" +
+                I18n.tr(context, "共通活動日（暦日）") + "\n" +
                 displayLine(String.format(locale, I18n.tr(context, currentLabel), summary.current),
                         summary.currentStart, summary.currentEnd, locale, year) + "\n" +
                 displayLine(String.format(locale, I18n.tr(context, bestLabel), summary.best),
                         summary.bestStart, summary.bestEnd, locale, year) + "\n" +
-                I18n.tr(context, "起床成功または運動を記録した連続日数です。同じ日は1日と数えます。");
+                I18n.tr(context, "起床成功日または運動日の連続した暦日です。同じ日は1日と数えます。");
     }
 
     private static String displayLine(String value, LocalDate start, LocalDate end, Locale locale, int year) {

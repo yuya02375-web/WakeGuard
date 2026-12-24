@@ -17,7 +17,7 @@ from verify_rep_lift_link import (
 )
 
 BASELINE = "test-apks/REP-LIFT-3.3.1.apk"
-RELEASE = "android-release/REP-LIFT-3.5.0.apk"
+RELEASE = "android-release/REP-LIFT-3.6.0.apk"
 CHECKPOINT = f"/data/user/0/{TRAINING}/shared_prefs/gps_run.xml"
 GOAL_SECONDS = 600
 GOAL_NOTIFICATION_ID = 7331
@@ -40,7 +40,7 @@ def verify_upgrade():
     root_test_emulator()
     shell("wm", "density", "320")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
-    adb("install", "-r", "test-apks/WakeGuard-2.17.56-link.apk")
+    adb("install", "-r", "test-apks/WakeGuard-2.17.57-link.apk")
     adb("install", BASELINE)
     launch(TRAINING)
     save_run(10)
@@ -72,7 +72,7 @@ def verify_upgrade():
         paused = pause_baseline_run()
 
         adb("install", "-r", RELEASE)
-        assert "versionName=3.5.0" in shell("dumpsys", "package", TRAINING)
+        assert "versionName=3.6.0" in shell("dumpsys", "package", TRAINING)
         launch(TRAINING)
         tap_label("筋トレを再開")
         read_node("1セット目 · 7回", exact=False, scroll=True)
