@@ -111,7 +111,7 @@ public final class AlarmScheduler {
         try {
             AlarmManager am=c.getSystemService(AlarmManager.class); if(am==null)return;
             ZoneId zone=ZoneId.systemDefault(); LocalDate today=LocalDate.now(zone);
-            for(int i=-2;i<=120;i++) cancelPair(c,am,alarmId,today.plusDays(i));
+            cancelForRebuild(c,am,alarmId,today,System.currentTimeMillis(),false);
         } catch(Throwable ignored) {}
     }
 
@@ -139,7 +139,7 @@ public final class AlarmScheduler {
             LocalDate d=today.plusDays(i);
             if(mask!=0 && !selected(d,mask))continue;
             ZonedDateTime when=d.atTime(hour,minute).atZone(zone);
-            if(!when.toInstant().isAfter(now.plusSeconds(2)))continue;
+            if(!when.toInstant().isAfter(now))continue;
 
             long expectedAt=when.toInstant().toEpochMilli();
             PendingIntent fire=scheduledActivityPi(c,id,d,expectedAt,PendingIntent.FLAG_UPDATE_CURRENT);
@@ -209,7 +209,7 @@ public final class AlarmScheduler {
         return at > 0 && now - FIRE_GRACE_MS <= at && at <= now + 2000L;
     }
 
-    private static void cancelForRebuild(Context c, AlarmManager manager, long id, LocalDate today, long now) {
+    private static void cancelForRebuild(Context c, AlarmManager manager, long id, LocalDate today, long now, boolean preserveInFlight) {
         // Explicit dates can lie beyond the rolling schedule, even after deletion.
         android.content.SharedPreferences dates=c.getSharedPreferences("calendar_schedule",Context.MODE_PRIVATE);
         long day=dates.getLong(String.valueOf(id),0L);
@@ -221,11 +221,11 @@ public final class AlarmScheduler {
         }
         for (int i=-2; i<=120; i++) {
             LocalDate date = today.plusDays(i);
-            if (!isInFlight(c,id,date,today,now)) cancelPair(c,manager,id,date);
+            if (!preserveInFlight || !isInFlight(c,id,date,today,now)) cancelPair(c,manager,id,date);
         }
     }
 
-    public static void reschedule(Context c) {
+    public static synchronized void reschedule(Context c) {
         try {
             AlarmManager manager=c.getSystemService(AlarmManager.class);
             if(manager!=null&&canScheduleExact(c)) {
@@ -233,8 +233,8 @@ public final class AlarmScheduler {
                 LocalDate today=LocalDate.now(zone);
                 Instant now=Instant.now();
                 cancelLegacyPrimary(c,manager,today);
-                cancelForRebuild(c,manager,PRIMARY_ALARM_ID,today,now.toEpochMilli());
-                for(long id:AlarmStore.knownIds(c)) cancelForRebuild(c,manager,id,today,now.toEpochMilli());
+                cancelForRebuild(c,manager,PRIMARY_ALARM_ID,today,now.toEpochMilli(),true);
+                for(long id:AlarmStore.knownIds(c)) cancelForRebuild(c,manager,id,today,now.toEpochMilli(),true);
                 if(Prefs.primaryConfigured(c)) scheduleAlarm(c,manager,PRIMARY_ALARM_ID,zone,today,now);
                 for(AlarmStore.Entry e:AlarmStore.all(c)) scheduleEntry(c,manager,e,zone,today,now);
             }
@@ -244,7 +244,7 @@ public final class AlarmScheduler {
         refreshWidgets(c);
     }
 
-    static void completeRegularDelivery(Context c, long id) {
+    static synchronized void completeRegularDelivery(Context c, long id) {
         try {
             if (id == PRIMARY_ALARM_ID && Prefs.dayMask(c) == 0) Prefs.enabled(c,false);
             else AlarmStore.markFiredIfOneShot(c,id);

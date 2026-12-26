@@ -163,11 +163,11 @@
 
   function substitutions(id, profile, options = {}) {
     const exercise = T.catalog[id];
-    if (!exercise || exercise.mobility) return [];
+    if (!exercise) return [];
     const settings = readCoachProfile({ ...profile, ...options }, profile);
     const rank = candidate => (candidate.unit === exercise.unit ? 8 : 0) + (candidate.unilateral === exercise.unilateral ? 4 : 0) +
       (candidate.diagram === exercise.diagram ? 3 : 0) + (levels[candidate.difficulty] <= levels[settings.level] ? 2 : 0);
-    return availableExercises(profile, options).filter(candidate => candidate.id !== id && candidate.region === exercise.region)
+    return availableExercises(profile, options).filter(candidate => candidate.id !== id && candidate.region === exercise.region && Boolean(candidate.mobility) === Boolean(exercise.mobility))
       .sort((a, b) => rank(b) - rank(a));
   }
 
@@ -203,8 +203,8 @@
     const equipment = settings.devices.some(device => device !== "dumbbell" && device !== "bench") ? "gym" :
       settings.devices.includes("dumbbell") ? "dumbbell" : "body";
     const levelBonus = { beginner: 0, regular: 1, advanced: 2 }[settings.level];
-    const rest = readiness === "light" ? Math.min(recipe.rest, 60) : recipe.rest;
-    const sets = readiness === "light" ? Math.max(1, recipe.sets - 1) :
+    const rest = mobilityGoal ? 0 : readiness === "light" ? Math.min(recipe.rest, 60) : recipe.rest;
+    const sets = mobilityGoal ? 1 : readiness === "light" ? Math.max(1, recipe.sets - 1) :
       settings.level === "beginner" ? Math.max(1, recipe.sets - 1) : recipe.sets;
     const secondary = secondaryChoices[settings.secondaryGoal] ?? [];
     const preferred = new Set(settings.regions);
@@ -236,12 +236,16 @@
       }
     }
     // Keep each selected region ahead of general work, even with a short time suggestion.
-    const focus = Math.min(9, settings.regions.length);
+    const focusItems = ordered.filter(exercise => preferred.has(exercise.region));
+    const focus = focusItems.length;
     const count = settings.regionMode === "only" ? Math.max(focus, settings.level === "beginner" ? 2 : 3) :
       Math.max(focus, settings.level === "beginner" ? 4 : 5);
     const goals = [goalItemId, secondaryId].filter(Boolean);
     const goalItems = goals.map(id => ranked.find(exercise => exercise.id === id)).filter(Boolean);
-    const items = [...new Set([...goalItems, ...ordered, ...repeats])].slice(0, count).map(exercise => {
+    const requiredItems = [...new Set([...goalItems, ...focusItems.filter(exercise =>
+      !goalItems.some(goal => goal.region === exercise.region))])];
+    const items = [...new Set([...requiredItems, ...ordered, ...repeats])]
+      .slice(0, Math.max(count, requiredItems.length)).map(exercise => {
       const timed = exercise.unit === "sec";
       const startingTarget = timed ? recipe.hold + (exercise.base - 15) + levelBonus * 5 :
         recipe.reps + Math.max(-3, Math.min(3, exercise.base - 8)) + levelBonus;
@@ -255,7 +259,8 @@
       const recentRecord = recentItem?.sets?.findLast(set => T.workingSet(set) && (set.weight ?? 0) === weight);
       const provenTarget = recentRecord && (!exercise.unilateral || exercise.unit === "sec" || (recentRecord.left != null && recentRecord.right != null)) ?
         T.setValue(recentRecord, exercise) : 0;
-      const target = Math.max(timed ? 5 : 1, Math.round((provenTarget || startingTarget) * (readiness === "light" ? 0.8 : 1)));
+      const baseTarget = exercise.mobility ? exercise.base : provenTarget || startingTarget;
+      const target = Math.min(MAX_TARGET, Math.max(timed ? 5 : 1, Math.round(baseTarget * (readiness === "light" ? 0.8 : 1))));
       return { id: exercise.id, sets, target, weight, ...(expanded ? {
         targetMin: target, targetMax: Math.min(MAX_TARGET, target + (timed ? 10 : 2)),
         ...(exercise.unilateral ? { unilateral: true } : {}),
@@ -264,7 +269,7 @@
 
     if (settings.minutes && items.length) {
       const budget = settings.minutes * 60;
-      const required = Math.max(1, Math.min(focus, items.length));
+      const required = Math.max(1, Math.min(requiredItems.length, items.length));
       while (T.estimatedSeconds(items, rest) > budget) {
         const reducible = items.findLast(item => item.sets > 1);
         if (reducible) reducible.sets -= 1;
@@ -273,7 +278,7 @@
       }
     }
     const estimatedSeconds = items.length ? T.estimatedSeconds(items, rest) : 0;
-    const title = settings.regions.length === 1 ? `${regionNames[settings.regions[0]]}のトレーニング` :
+    const title = mobilityGoal ? "ストレッチ・準備運動" : settings.regions.length === 1 ? `${regionNames[settings.regions[0]]}のトレーニング` :
       settings.regions.length ? "部位別トレーニング" : "全身トレーニング";
     const reason = items.length ?
       (settings.regionMode === "only" ? "選んだ部位の種目を組みました。" : `${goalNames[settings.primaryGoal]}を目的に種目を組みました。`) :
@@ -877,12 +882,21 @@
     const variant = effectiveStrengthVariant(program, slot, workouts);
     const plan = modern ? buildToday(program, { ...options, variant, goalTarget: program.goalTarget ?? program.autoGoal }, workouts, now) :
       T.plan({ ...program, ...options }, options?.readiness, workouts, now, slot.variant);
-    const allowed = new Set(availableExercises(program, options ?? {}).map(exercise => exercise.id));
+    const equipmentOptions = { ...options, includeMobility: true };
+    const allowed = new Set(availableExercises(program, equipmentOptions).map(exercise => exercise.id));
+    const reserved = new Set(slot.items?.filter(item => allowed.has(item.id)).map(item => item.id));
+    const history = chronological(workouts, T.localDate(now));
     const fixedItems = slot.items?.flatMap(item => {
       if (allowed.has(item.id)) return [item];
-      const substitute = substitutions(item.id, program, options ?? {}).find(candidate => candidate.unit === T.catalog[item.id].unit);
-      return substitute ? [{ ...item, id: substitute.id, weight: completedWeight(substitute, chronological(workouts, T.localDate(now))),
-        unilateral: substitute.unilateral }] : [];
+      const original = T.catalog[item.id];
+      if (!original) return [];
+      const substitute = substitutions(item.id, program, equipmentOptions)
+        .find(candidate => !reserved.has(candidate.id) && candidate.unit === original.unit);
+      if (!substitute) return [];
+      reserved.add(substitute.id);
+      const weight = completedWeight(substitute, history);
+      const { target } = T.exerciseTarget(substitute.id, program, "normal", history, { weight, now });
+      return [{ id: substitute.id, sets: item.sets, target, weight, unilateral: substitute.unilateral }];
     });
     const items = (fixedItems ?? plan.items).map(item => {
       let sets = slot.week === 4 ? Math.max(1, item.sets - 1) : item.sets;

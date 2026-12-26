@@ -63,6 +63,7 @@ public class MainActivity extends Activity {
         if (exactAlarmsAvailable == null || exactAlarmsAvailable != canSchedule) {
             exactAlarmsAvailable = canSchedule;
             AlarmScheduler.reschedule(this);
+            if (canSchedule) SnoozeScheduler.restoreAll(this);
         }
         for(TimerStore.Entry e:TimerStore.all(this))if(e.running&&e.remaining()>1500L)TimerReceiver.schedule(this,e.id,e.endMs);
         render();countdownHandler.removeCallbacks(countdownTick);countdownHandler.postDelayed(countdownTick,30000L);
@@ -265,8 +266,14 @@ public class MainActivity extends Activity {
         List<AlarmStore.Entry> alarms=AlarmProfiles.all(this);
         renderedAlarmStates = alarmStates(alarms);
         renderedSnoozes = SnoozeScheduler.active(this);
-        alarms.sort(Comparator.comparingInt((AlarmStore.Entry e)->e.hour).thenComparingInt(e->e.minute));
-        int enabled=0;for(AlarmStore.Entry e:alarms)if(e.enabled)enabled++;
+        Map<Long, Long> upcoming = new HashMap<>();
+        for (AlarmStore.Entry alarm : alarms) {
+            long next = alarm.enabled ? AlarmScheduler.nextTriggerMillis(this, alarm) : -1;
+            upcoming.put(alarm.id, next > 0 ? next : Long.MAX_VALUE);
+        }
+        alarms.sort(Comparator.comparingLong((AlarmStore.Entry e) -> upcoming.get(e.id))
+                .thenComparingInt(e -> e.hour).thenComparingInt(e -> e.minute));
+        int enabled=0;for(AlarmStore.Entry e:alarms)if(upcoming.get(e.id)!=Long.MAX_VALUE)enabled++;
         refreshOverview();
         refreshReadiness();
         refreshDragonGrowth();
@@ -448,7 +455,7 @@ public class MainActivity extends Activity {
     private void bindCountdown(TextView countdown, AlarmStore.Entry alarm) {
         Runnable update = () -> {
             long now = System.currentTimeMillis();
-            long next = alarm.enabled ? AlarmScheduler.nextTriggerMillis(this, alarm) : -1L;
+            long next = alarm.enabled && AlarmScheduler.canScheduleExact(this) ? AlarmScheduler.nextTriggerMillis(this, alarm) : -1L;
             countdown.setVisibility(next > now ? View.VISIBLE : View.GONE);
             if (next > now) {
                 String text = String.format(I18n.locale(this), I18n.tr(this,"あと %s"),relativeText(next-now));
@@ -575,7 +582,8 @@ public class MainActivity extends Activity {
     }
 
     private boolean refreshNext(){
-        long regular=AlarmScheduler.nextTriggerMillis(this),snooze=SnoozeScheduler.nextAt(this);long ms=regular;if(snooze>0&&(ms<=0||snooze<ms))ms=snooze;
+        long regular=AlarmScheduler.canScheduleExact(this)?AlarmScheduler.nextTriggerMillis(this):-1;
+        long snooze=SnoozeScheduler.nextAt(this);long ms=regular;if(snooze>0&&(ms<=0||snooze<ms))ms=snooze;
         if(ms<=0){nextText.setText("--:--");nextMeta.setText(I18n.tr(this,"次のアラームはありません"));horizonDot.setVisibility(View.INVISIBLE);return false;}
         ZonedDateTime z=Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault());nextText.setText(z.format(DateTimeFormatter.ofPattern("HH:mm",I18n.locale(this))));
         horizonDot.setVisibility(View.VISIBLE);
@@ -597,8 +605,10 @@ public class MainActivity extends Activity {
     private String relativeText(long ms){long mins=Math.max(1,(long)Math.ceil(ms/60000.0));long h=mins/60,m=mins%60;String duration;if(h==0)duration=m+"分";else if(m==0)duration=h+"時間";else duration=h+"時間"+m+"分";return I18n.tr(this,duration);}
     private String scheduleLabel(AlarmStore.Entry alarm){
         if(alarm.calendarDay==0)return repeatText(alarm.dayMask);
+        String status = alarm.fixedAt <= System.currentTimeMillis() ?
+                localized(" · 期限切れ", " · Past", " · 지난 일정") : "";
         return java.time.LocalDate.ofEpochDay(alarm.calendarDay).format(
-                java.time.format.DateTimeFormatter.ofPattern("yyyy/M/d (EEE)",I18n.locale(this)));
+                java.time.format.DateTimeFormatter.ofPattern("yyyy/M/d (EEE)",I18n.locale(this))) + status;
     }
 
     private String repeatText(int m){if(m==0)return I18n.tr(this,"1回のみ");if((m&127)==127)return I18n.tr(this,"毎日");String[]n={"月","火","水","木","金","土","日"};StringBuilder b=new StringBuilder();for(int i=0;i<7;i++)if((m&(1<<i))!=0){if(b.length()>0)b.append(" ");b.append(I18n.tr(this,n[i]));}return b.toString();}

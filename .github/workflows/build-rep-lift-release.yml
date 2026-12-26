@@ -70,7 +70,7 @@ jobs:
           SIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
           KEY="$RUNNER_TEMP/replift-release.p12"
-          APK="android-release/REP-LIFT-3.7.0.apk"
+          APK="android-release/REP-LIFT-3.8.0.apk"
           trap 'rm -f "$KEY"' EXIT
           mkdir -p android-release
           "$SIGNER" sign --ks "$KEY" --ks-type PKCS12 \
@@ -82,7 +82,7 @@ jobs:
           EXPECTED="DB95A00E32A6B4C3F54D43B91CF67155DCA7057C2C0EE145F5FB98178F311C2E"
           ACTUAL="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/replift-signature.txt" | tr '[:lower:]' '[:upper:]')"
           test "$ACTUAL" = "$EXPECTED"
-          "$AAPT" dump badging "$APK" | grep -F "package: name='jp.replift.training' versionCode='20' versionName='3.7.0'"
+          "$AAPT" dump badging "$APK" | grep -F "package: name='jp.replift.training' versionCode='21' versionName='3.8.0'"
           "$AAPT" dump permissions "$APK" > "$RUNNER_TEMP/replift-permissions.txt"
           grep -F 'android.permission.CAMERA' "$RUNNER_TEMP/replift-permissions.txt"
           if grep -Fq 'android.permission.INTERNET' "$RUNNER_TEMP/replift-permissions.txt"; then exit 1; fi
@@ -92,8 +92,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: REP-LIFT-3.7.0-Android-APK
+          name: REP-LIFT-3.8.0-Android-APK
           path: |
-            android-release/REP-LIFT-3.7.0.apk
-            android-release/REP-LIFT-3.7.0.apk.sha256
+            android-release/REP-LIFT-3.8.0.apk
+            android-release/REP-LIFT-3.8.0.apk.sha256
           if-no-files-found: error

@@ -1043,9 +1043,21 @@
     return [{ label, previous: previous || null, value, delta, unit }];
   }
 
+  function historyBefore(entries, record) {
+    const day = activityDay(record);
+    const time = Date.parse(record.date);
+    return latestFirst(entries.filter(entry => {
+      if (entry === record || record.id && entry.id === record.id) return false;
+      const previousDay = activityDay(entry);
+      if (day && previousDay && previousDay !== day) return previousDay < day;
+      const previousTime = Date.parse(entry.date);
+      return !Number.isFinite(time) || !Number.isFinite(previousTime) || previousTime <= time;
+    }));
+  }
+
   function compareWorkout(workout, priorWorkouts = [], settings) {
     const results = movementBests([workout]);
-    const history = latestFirst(priorWorkouts.filter(entry => entry !== workout && (!workout.id || entry.id !== workout.id)));
+    const history = historyBefore(priorWorkouts, workout);
     const records = movementBests(history);
     const nextHistory = [workout, ...history];
     return Object.entries(results).flatMap(([id, result]) => {
@@ -1081,7 +1093,7 @@
   }
 
   function compareRun(run, priorRuns = []) {
-    const history = latestFirst(priorRuns.filter(entry => entry !== run && (!run.id || entry.id !== run.id)));
+    const history = historyBefore(priorRuns, run);
     const previous = runningBests(history);
     const value = runningBests([run]);
     const latest = history[0];

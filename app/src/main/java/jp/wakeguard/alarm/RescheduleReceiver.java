@@ -12,7 +12,11 @@ public class RescheduleReceiver extends BroadcastReceiver {
         String action=intent==null?null:intent.getAction();
         if(Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)||Intent.ACTION_BOOT_COMPLETED.equals(action)){
             restoreRunningTimers(context);
+        }
+        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action) || Intent.ACTION_BOOT_COMPLETED.equals(action)
+                || "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED".equals(action)) {
             SnoozeScheduler.restoreAll(context);
+
         }
     }
 

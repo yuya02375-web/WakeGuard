@@ -584,7 +584,14 @@ public class AlarmEditorActivity extends Activity {
             initialDraft=copyEntry(draft);
             if(!draft.enabled||draft.snoozeMinutes<=0)SnoozeScheduler.cancel(this,alarmId);
             AlarmScheduler.reschedule(this);
-            if(toast)Toast.makeText(this,I18n.tr(this,"保存しました"),Toast.LENGTH_SHORT).show();
+            if(toast){
+                boolean waitingForPermission=draft.enabled&&!AlarmScheduler.canScheduleExact(this);
+                String message=waitingForPermission
+                        ? editorText("保存しました。鳴らすには正確なアラームを許可してください。",
+                        "Saved. Allow exact alarms for this alarm to ring.", "저장했습니다. 정확한 알람 권한을 허용하세요.")
+                        : I18n.tr(this,"保存しました");
+                Toast.makeText(this,message,waitingForPermission?Toast.LENGTH_LONG:Toast.LENGTH_SHORT).show();
+            }
             return draft;
         }catch(RuntimeException failure){
             Toast.makeText(this,I18n.tr(this,"設定値を確認してください"),Toast.LENGTH_LONG).show();
