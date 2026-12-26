@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Check calendar and recurring alarm registration, reboot, snooze and stop in CI."""
+
+import json
+import re
+import subprocess
+import time
+from datetime import datetime, date, timedelta
+from xml.etree import ElementTree
+
+from verify_rep_lift_link import (
+    WAKE, WAKEGUARD_APK, adb, launch, root_test_emulator, shell, tap_label,
+    write_test_preferences,
+)
+
+
+def await_condition(probe, message, seconds=120):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            if probe():
+                return
+        except subprocess.SubprocessError:
+            pass
+        time.sleep(2)
+    raise AssertionError(message)
+
+
+def upcoming_action(identifier):
+    active = shell("dumpsys", "alarm").split("Alarm Stats:")[0]
+    for line in active.splitlines():
+        if "operation=PendingIntent" in line and identifier in line:
+            return True
+    registered = shell("dumpsys", "activity", "intents")
+    blocks = re.split(r"(?=PendingIntentRecord\{)", registered)
+    return any(identifier in block and (token := re.match(r"PendingIntentRecord\{([0-9a-f]+)", block))
+               and f"PendingIntentRecord{{{token[1]} " in active for block in blocks)
+
+
+def alarm_preferences():
+    now = datetime.strptime(shell("date", "+%Y-%m-%dT%H:%M:%S"), "%Y-%m-%dT%H:%M:%S")
+    first = now.replace(second=0) + timedelta(minutes=4)
+    day = (first.date() - date(1970, 1, 1)).days
+    alarms = [
+        dict(id=1000, hour=first.hour, minute=first.minute, days=0,
+             enabled=True, calendarDay=day, missionType="NONE", label="Calendar check", preNotifyMin=0, snoozeMinutes=1),
+        dict(id=1001, hour=first.hour, minute=(first.minute+8)%60, days=127,
+             enabled=True, missionType="NONE", label="Repeat check", preNotifyMin=0),
+    ]
+    # Keep the repeating fixture behind the calendar fixture, even across midnight.
+    repeat = first + timedelta(minutes=8)
+    alarms[1].update(hour=repeat.hour, minute=repeat.minute)
+    prefs = ElementTree.Element("map")
+    ElementTree.SubElement(prefs, "string", name="alarms_json").text = json.dumps(alarms)
+    known = ElementTree.SubElement(prefs, "set", name="known_ids")
+    for alarm in alarms:
+        ElementTree.SubElement(known, "string").text = str(alarm["id"])
+    write_test_preferences(WAKE, "wake_guard_multi_alarms", prefs)
+    return f"wakeguard://alarm/1000/{day}/fire"
+
+
+def main():
+    root_test_emulator()
+    adb("install", "-r", "-g", WAKEGUARD_APK)
+    calendar = alarm_preferences()
+    launch(WAKE)
+    await_condition(lambda: upcoming_action(calendar), "Calendar alarm was not registered", 30)
+    await_condition(lambda: upcoming_action("wakeguard://alarm/1001/"), "Repeating alarm was not registered", 30)
+    adb("reboot")
+    adb("wait-for-device")
+    await_condition(lambda: shell("getprop", "sys.boot_completed") == "1", "Emulator reboot did not complete")
+    shell("input", "keyevent", "KEYCODE_WAKEUP")
+    shell("wm", "dismiss-keyguard")
+    await_condition(lambda: upcoming_action(calendar), "Calendar alarm was not restored after reboot", 45)
+    await_condition(lambda: upcoming_action("wakeguard://alarm/1001/"), "Repeating alarm was not restored after reboot", 45)
+    await_condition(lambda: ".AlarmService" in shell("dumpsys", "activity", "services", WAKE),
+                    "Scheduled calendar alarm did not start the ringing service", 270)
+    tap_label(("スヌーズ 1分", "Snooze 1 min"), scroll=True)
+    await_condition(lambda: upcoming_action("jp.wakeguard.alarm.SNOOZE_FIRE"), "Snooze was not registered", 30)
+    await_condition(lambda: ".AlarmService" in shell("dumpsys", "activity", "services", WAKE),
+                    "Snooze did not start the ringing service", 82)
+    tap_label(("アラームを停止", "Stop alarm"), scroll=True)
+    await_condition(lambda: ".AlarmService" not in shell("dumpsys", "activity", "services", WAKE),
+                    "Alarm service still running after Stop", 35)
+    launch(WAKE)
+    if upcoming_action(calendar):
+        raise AssertionError("The one-time alarm was registered again after Stop")
+    print("Calendar and repeat registered and restored after reboot. Calendar and snooze fired and stopped.", flush=True)
+
+
+if __name__ == "__main__":
+    main()

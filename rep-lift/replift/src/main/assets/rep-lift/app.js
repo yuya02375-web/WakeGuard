@@ -619,7 +619,7 @@ const mobilityRoutines = {
 function mobilityMenu(compact = false) {
   const routines = Object.entries(mobilityRoutines);
   const visible = compact ? routines.slice(0, 2) : routines;
-  return `<section class="workout-entry mobility-menu" aria-labelledby="mobility-menu-heading">
+  return `<section id="mobility-menu" class="workout-entry mobility-menu" aria-labelledby="mobility-menu-heading">
     <div class="section-head"><h2 id="mobility-menu-heading">体をほぐす</h2>${compact
       ? button("ストレッチを探す", "open-stretch-library", { kind: "ghost" })
       : button("種目を見る", "open-stretch-library", { kind: "ghost" })}</div>
@@ -631,7 +631,7 @@ function mobilityMenu(compact = false) {
         <small>${escape(routine.focus)}</small>`, "mobility-start",
         { kind: "ghost", extra: `data-menu="${key}" aria-label="${routine.name}を始める"` });
     }).join("")}</div>
-    ${compact ? button("ほかのストレッチ", "go", { kind: "ghost", extra: 'data-page="train"' }) : ""}
+    ${compact ? button("すべてのストレッチメニュー", "open-mobility-menu", { kind: "ghost" }) : ""}
   </section>`;
 }
 
@@ -2021,7 +2021,7 @@ function runView() {
   return `<section class="active-run-screen" data-phase="${phase}">
     <header class="active-run-head">
       <div><h1>${escape(runState.practice || "ラン")}</h1><p class="run-status" role="status" id="run-status"></p></div>
-      ${moving ? button("終了・保存", "finish-run", { kind: "ghost", glyph: "check" }) : ""}
+      ${phase === "running" ? button("終了・保存", "finish-run", { kind: "ghost", glyph: "check" }) : ""}
     </header>
     <div class="run-live-time"><span id="run-focus-label">${metric.label}</span><div class="run-metric-number"><strong id="run-focus-value">${metric.value}</strong><small id="run-focus-unit" ${metric.unit ? "" : "hidden"}>${metric.unit}</small></div></div>
     ${runState.interval ? runIntervalPanel() : ""}
@@ -2044,7 +2044,8 @@ function runView() {
         : phase === "running" ? button("一時停止", "pause-run", { kind: "primary", glyph: "clock" })
         : phase === "paused" ? button("計測を再開", "resume-run", { kind: "primary", glyph: "play" })
         : button("記録を確認する", "review-run", { kind: "primary", glyph: "check" })}
-      ${moving ? button("ラップ", "mark-run-lap", { glyph: "clock", extra: phase === "paused" ? "disabled" : "" }) : ""}
+      ${phase === "running" ? button("ラップ", "mark-run-lap", { glyph: "clock" }) : ""}
+      ${phase === "paused" ? button("終了・保存", "finish-run", { glyph: "check" }) : ""}
       ${phase === "finished" ? button("この計測を破棄", "discard-run", { kind: "ghost" }) : ""}
     </div>
   </section>`;
@@ -4285,6 +4286,10 @@ document.addEventListener("focusin", event => {
 const actions = {
   ...experienceActions,
   "mobility-start": startMobilityRoutine,
+  "open-mobility-menu": () => {
+    go("train");
+    requestAnimationFrame(() => $("#mobility-menu")?.scrollIntoView({ block: "start" }));
+  },
   "today-menu": () => todayMenuDialog(),
   "open-planned-day": ({ day }) => { selectedPlanDay = day; go("plans"); },
   "associate-result-plan": () => associateResultPlan(),
