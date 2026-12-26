@@ -37,9 +37,9 @@ def upcoming_action(identifier):
                and f"PendingIntentRecord{{{token[1]} " in active for block in blocks)
 
 
-def alarm_preferences():
+def alarm_preferences(minutes=4):
     now = datetime.strptime(shell("date", "+%Y-%m-%dT%H:%M:%S"), "%Y-%m-%dT%H:%M:%S")
-    first = now.replace(second=0) + timedelta(minutes=4)
+    first = now.replace(second=0) + timedelta(minutes=minutes)
     day = (first.date() - date(1970, 1, 1)).days
     alarms = [
         dict(id=1000, hour=first.hour, minute=first.minute, days=0,
@@ -56,13 +56,13 @@ def alarm_preferences():
     for alarm in alarms:
         ElementTree.SubElement(known, "string").text = str(alarm["id"])
     write_test_preferences(WAKE, "wake_guard_multi_alarms", prefs)
-    return f"wakeguard://alarm/1000/{day}/fire"
+    return f"wakeguard://alarm/1000/{day}/fire", first
 
 
 def main():
     root_test_emulator()
     adb("install", "-r", "-g", WAKEGUARD_APK)
-    calendar = alarm_preferences()
+    calendar, first = alarm_preferences()
     launch(WAKE)
     await_condition(lambda: upcoming_action(calendar), "Calendar alarm was not registered", 30)
     await_condition(lambda: upcoming_action("wakeguard://alarm/1001/"), "Repeating alarm was not registered", 30)
@@ -82,8 +82,37 @@ def main():
         for command in [("dumpsys", "alarm"), ("dumpsys", "activity", "broadcasts"), ("logcat", "-d", "-t", "1200")]:
             lines = shell(*command).splitlines()
             print("\n".join(line for line in lines if WAKE in line or "BOOT_COMPLETED" in line)[-6000:], flush=True)
-        raise
-    await_condition(lambda: upcoming_action("wakeguard://alarm/1001/"), "Repeating alarm was not restored after reboot", 45)
+        print(shell("pm", "path", WAKE), flush=True)
+        print("\n".join(line for line in shell("dumpsys", "package", WAKE).splitlines()
+                        if "stopped=" in line or "RECEIVE_BOOT_COMPLETED" in line), flush=True)
+        boot_restored = False
+    else:
+        boot_restored = upcoming_action("wakeguard://alarm/1001/")
+    print(f"Boot restored before launch: {boot_restored}", flush=True)
+    if not boot_restored:
+        # Keep testing independent behavior even if boot delivery failed.
+        if not shell("pm", "path", WAKE).startswith("package:"):
+            adb("install", "-r", "-g", WAKEGUARD_APK)
+            calendar, first = alarm_preferences()
+        launch(WAKE)
+    await_condition(lambda: upcoming_action(calendar), "Calendar alarm missing after start", 25)
+    await_condition(lambda: upcoming_action("wakeguard://alarm/1001/"), "Repeating alarm missing after start", 25)
+    shell("settings", "put", "global", "auto_time_zone", "0")
+    shell("settings", "put", "global", "auto_time", "0")
+    zone = shell("getprop", "persist.sys.timezone") or "Etc/UTC"
+    target = shell("date", "+%z")
+    shifted = "Etc/GMT+1" if target == "+0000" else "Etc/UTC"
+    shell("cmd", "alarm", "set-timezone", shifted)
+    await_condition(lambda: shell("getprop", "persist.sys.timezone") == shifted, "Timezone didn't change", 15)
+    shell("cmd", "alarm", "set-timezone", zone)
+    await_condition(lambda: upcoming_action(calendar), "Calendar alarm missing after timezone restored", 25)
+    # Advance close to the configured minute without skipping the scheduled trigger.
+    device_now = datetime.strptime(shell("date", "+%Y-%m-%dT%H:%M:%S"), "%Y-%m-%dT%H:%M:%S")
+    delta = int((first - device_now).total_seconds())
+    if delta > 30:
+        epoch = int(shell("date", "+%s"))
+        shell("cmd", "alarm", "set-time", str((epoch + delta - 28) * 1000))
+    print("Testing alarm and snooze after clock and timezone changes", flush=True)
     await_condition(lambda: ".AlarmService" in shell("dumpsys", "activity", "services", WAKE),
                     "Scheduled calendar alarm did not start the ringing service", 270)
     tap_label(("スヌーズ 1分", "Snooze for 1 min"), scroll=True)
@@ -96,7 +125,9 @@ def main():
     launch(WAKE)
     if upcoming_action(calendar):
         raise AssertionError("The one-time alarm was registered again after Stop")
-    print("Calendar and repeat registered and restored after reboot. Calendar and snooze fired and stopped.", flush=True)
+    print("Calendar and snooze started and stopped. Repeat remained registered.", flush=True)
+    if not boot_restored:
+        raise AssertionError("The emulator did not confirm automatic boot restoration")
 
 
 if __name__ == "__main__":
