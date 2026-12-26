@@ -66,20 +66,31 @@ def main():
     launch(WAKE)
     await_condition(lambda: upcoming_action(calendar), "Calendar alarm was not registered", 30)
     await_condition(lambda: upcoming_action("wakeguard://alarm/1001/"), "Repeating alarm was not registered", 30)
-    adb("reboot")
-    adb("wait-for-device")
+    with subprocess.Popen(["adb", "wait-for-disconnect"]) as disconnect:
+        adb("reboot")
+        disconnect.wait(timeout=45)
+    subprocess.run(["adb", "wait-for-device"], check=True, timeout=90)
     await_condition(lambda: shell("getprop", "sys.boot_completed") == "1", "Emulator reboot did not complete")
     shell("input", "keyevent", "KEYCODE_WAKEUP")
+    shell("input", "keyevent", "82")
     shell("wm", "dismiss-keyguard")
-    await_condition(lambda: upcoming_action(calendar), "Calendar alarm was not restored after reboot", 45)
+    await_condition(lambda: "RUNNING_UNLOCKED" in shell("am", "get-started-user-state", "0"),
+                    "Android user storage did not unlock", 35)
+    try:
+        await_condition(lambda: upcoming_action(calendar), "Calendar alarm was not restored after reboot", 60)
+    except AssertionError:
+        for command in [("dumpsys", "alarm"), ("dumpsys", "activity", "broadcasts"), ("logcat", "-d", "-t", "1200")]:
+            lines = shell(*command).splitlines()
+            print("\n".join(line for line in lines if WAKE in line or "BOOT_COMPLETED" in line)[-6000:], flush=True)
+        raise
     await_condition(lambda: upcoming_action("wakeguard://alarm/1001/"), "Repeating alarm was not restored after reboot", 45)
     await_condition(lambda: ".AlarmService" in shell("dumpsys", "activity", "services", WAKE),
                     "Scheduled calendar alarm did not start the ringing service", 270)
-    tap_label(("スヌーズ 1分", "Snooze 1 min"), scroll=True)
+    tap_label(("スヌーズ 1分", "Snooze for 1 min"), scroll=True)
     await_condition(lambda: upcoming_action("jp.wakeguard.alarm.SNOOZE_FIRE"), "Snooze was not registered", 30)
     await_condition(lambda: ".AlarmService" in shell("dumpsys", "activity", "services", WAKE),
                     "Snooze did not start the ringing service", 82)
-    tap_label(("アラームを停止", "Stop alarm"), scroll=True)
+    tap_label(("アラームを停止", "Stop alarm", "Dismiss alarm"), scroll=True)
     await_condition(lambda: ".AlarmService" not in shell("dumpsys", "activity", "services", WAKE),
                     "Alarm service still running after Stop", 35)
     launch(WAKE)
