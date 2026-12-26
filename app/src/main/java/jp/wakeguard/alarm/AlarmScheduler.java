@@ -119,8 +119,10 @@ public final class AlarmScheduler {
         if(!enabled)return 0;
         if(fixedAt>0L&&mask==0){
             Instant target=Instant.ofEpochMilli(fixedAt);
-            if(!target.isAfter(now.plusSeconds(2)))return 0;
+            if(!target.isAfter(now))return 0;
             ZonedDateTime when=target.atZone(zone);LocalDate d=when.toLocalDate();long expectedAt=fixedAt;
+            c.getSharedPreferences("calendar_schedule",Context.MODE_PRIVATE).edit()
+                    .putLong(String.valueOf(id),d.toEpochDay()).apply();
             PendingIntent fire=scheduledActivityPi(c,id,d,expectedAt,PendingIntent.FLAG_UPDATE_CURRENT);
             Intent open=new Intent(c, primary?MainActivity.class:MultiAlarmActivity.class);open.setData(data(id,d,"open"));
             PendingIntent showPi=activityPi(c,code(id,d,4),open,PendingIntent.FLAG_UPDATE_CURRENT);
@@ -167,6 +169,7 @@ public final class AlarmScheduler {
             if(alarmId==PRIMARY_ALARM_ID){
                 if(!Prefs.primaryConfigured(c))return -1L;
                 hour=Prefs.hour(c);minute=Prefs.minute(c);mask=Prefs.dayMask(c);enabled=Prefs.enabled(c);
+                if(mask==0 && Prefs.calendarDay(c)>0 && date.toEpochDay()!=Prefs.calendarDay(c))return -1L;
             }else{
                 AlarmStore.Entry e=AlarmStore.find(c,alarmId);if(e==null)return -1L;
                 hour=e.hour;minute=e.minute;mask=e.dayMask;enabled=e.enabled;
@@ -207,6 +210,15 @@ public final class AlarmScheduler {
     }
 
     private static void cancelForRebuild(Context c, AlarmManager manager, long id, LocalDate today, long now) {
+        // Explicit dates can lie beyond the rolling schedule, even after deletion.
+        android.content.SharedPreferences dates=c.getSharedPreferences("calendar_schedule",Context.MODE_PRIVATE);
+        long day=dates.getLong(String.valueOf(id),0L);
+        if(day>0){
+            LocalDate previous=LocalDate.ofEpochDay(day);
+            if(previous.isAfter(today.plusDays(120))||previous.isBefore(today.minusDays(2)))
+                cancelPair(c,manager,id,previous);
+            dates.edit().remove(String.valueOf(id)).apply();
+        }
         for (int i=-2; i<=120; i++) {
             LocalDate date = today.plusDays(i);
             if (!isInFlight(c,id,date,today,now)) cancelPair(c,manager,id,date);
@@ -253,7 +265,7 @@ public final class AlarmScheduler {
     private static void scheduleAlarm(Context c, AlarmManager manager, long id, ZoneId zone, LocalDate today, Instant now) {
         if (id == PRIMARY_ALARM_ID) {
             if (Prefs.primaryConfigured(c)) {
-                scheduleSpec(c,manager,id,Prefs.hour(c),Prefs.minute(c),Prefs.dayMask(c),Prefs.enabled(c),true,Prefs.preNotifyMin(c),0L,zone,today,now);
+                scheduleSpec(c,manager,id,Prefs.hour(c),Prefs.minute(c),Prefs.dayMask(c),Prefs.enabled(c),true,Prefs.preNotifyMin(c),AlarmProfiles.primary(c).fixedAt,zone,today,now);
             }
         } else {
             AlarmStore.Entry entry = AlarmStore.find(c,id);
@@ -301,7 +313,7 @@ public final class AlarmScheduler {
 
     public static long nextTriggerMillis(Context c) {
         ZoneId zone=ZoneId.systemDefault(); LocalDate today=LocalDate.now(zone); Instant now=Instant.now(); long best=-1;
-        if(Prefs.primaryConfigured(c)){long p=nextFor(Prefs.hour(c),Prefs.minute(c),Prefs.dayMask(c),Prefs.enabled(c),0L,zone,today,now); if(p>0)best=p;}
+        if(Prefs.primaryConfigured(c)){long p=nextFor(Prefs.hour(c),Prefs.minute(c),Prefs.dayMask(c),Prefs.enabled(c),AlarmProfiles.primary(c).fixedAt,zone,today,now); if(p>0)best=p;}
         for(AlarmStore.Entry e:AlarmStore.all(c)) {
             long x=nextFor(e.hour,e.minute,e.dayMask,e.enabled,e.fixedAt,zone,today,now); if(x>0&&(best<0||x<best))best=x;
         }

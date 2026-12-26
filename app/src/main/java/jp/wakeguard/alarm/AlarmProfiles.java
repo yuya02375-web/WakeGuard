@@ -8,11 +8,13 @@ public final class AlarmProfiles {
     private AlarmProfiles() {}
 
     public static AlarmStore.Entry primary(Context c) {
-        return new AlarmStore.Entry(
+        AlarmStore.Entry entry=new AlarmStore.Entry(
                 AlarmScheduler.PRIMARY_ALARM_ID,
                 Prefs.hour(c), Prefs.minute(c), Prefs.dayMask(c), Prefs.enabled(c),
                 Prefs.primaryLabel(c), Prefs.steps(c), Prefs.primaryMissionType(c), Prefs.primaryMissionCount(c),
                 Prefs.volume(c), Prefs.vibration(c), Prefs.soundUri(c), Prefs.soundName(c), Prefs.soundBytes(c), Prefs.soundDurationMs(c), Prefs.ringDurationSec(c), Prefs.fullStopDurationSec(c), Prefs.preNotifyMin(c), Prefs.snoozeMinutes(c));
+        if(entry.oneShot())entry.setDate(Prefs.calendarDay(c));
+        return entry;
     }
 
     public static AlarmStore.Entry defaults(Context c) {
@@ -35,7 +37,7 @@ public final class AlarmProfiles {
 
     public static AlarmStore.Entry save(Context c, AlarmStore.Entry e) {
         if (e.id == AlarmScheduler.PRIMARY_ALARM_ID) {
-            Prefs.enabled(c,e.enabled); Prefs.time(c,e.hour,e.minute); Prefs.dayMask(c,e.dayMask);
+            Prefs.enabled(c,e.enabled); Prefs.time(c,e.hour,e.minute); Prefs.dayMask(c,e.dayMask); Prefs.calendarDay(c,e.calendarDay);
             Prefs.primaryLabel(c,e.label); Prefs.steps(c,e.steps); Prefs.primaryMissionType(c,e.missionType); Prefs.primaryMissionCount(c,e.missionCount);
             Prefs.volume(c,e.volume); Prefs.vibration(c,e.vibration); Prefs.soundUri(c,e.soundUri); Prefs.soundName(c,e.soundName);
             Prefs.soundBytes(c,e.soundBytes); Prefs.soundDurationMs(c,e.soundDurationMs); Prefs.ringDurationSec(c,e.ringDurationSec); Prefs.fullStopDurationSec(c,e.fullStopDurationSec); Prefs.preNotifyMin(c,e.preNotifyMin); Prefs.snoozeMinutes(c,e.snoozeMinutes);

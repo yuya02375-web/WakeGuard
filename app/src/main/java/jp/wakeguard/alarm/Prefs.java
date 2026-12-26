@@ -19,6 +19,8 @@ public final class Prefs {
     public static int hour(Context c) { return p(c).getInt("hour", 7); }
     public static int minute(Context c) { return p(c).getInt("minute", 0); }
     public static void time(Context c, int h, int m) { p(c).edit().putInt("hour", h).putInt("minute", m).apply(); }
+    static long calendarDay(Context c){return p(c).getLong("primaryCalendarDay",0L);}
+    static void calendarDay(Context c,long day){p(c).edit().putLong("primaryCalendarDay",day).apply();}
     public static int dayMask(Context c) { return p(c).getInt("days", 0); }
     public static void dayMask(Context c, int v) { p(c).edit().putInt("days", v).apply(); }
     /** True only when the legacy primary alarm was actually configured by an older build.
