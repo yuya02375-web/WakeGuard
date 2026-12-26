@@ -40,7 +40,7 @@ def verify_upgrade():
     root_test_emulator()
     shell("wm", "density", "320")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
-    adb("install", "-r", "test-apks/WakeGuard-2.17.58-link.apk")
+    adb("install", "-r", "test-apks/WakeGuard-2.17.59-link.apk")
     adb("install", BASELINE)
     launch(TRAINING)
     save_run(10)

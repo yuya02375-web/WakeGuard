@@ -23,6 +23,7 @@ public class AlarmEditorActivity extends Activity {
     private static final String[] MISSION_KEYS={"NONE","STEPS","MATH","TAP","CODE","SHAKE","MEMORY","TYPE","HOLD","SWIPE","ORDER","REVERSE","RANDOM"};
     private static final int[] DAY_PRESET_MASKS={0,31,96,127};
     private static final String[] DAY_PRESET_LABELS={"一回だけ","平日","週末","毎日"};
+    private Button dateButton,clearDate;
     private long alarmId; private AlarmStore.Entry draft,initialDraft;
     private EditText label,steps,missionCount; private Button time,sound,ringDuration,fullStopDuration,preNotify,snooze,preview,missionChange; private CheckBox[] days=new CheckBox[7]; private TextView[] dayPresetViews=new TextView[4];
     private Switch enabled,ringAutoStop,fullAutoStop,snoozeEnabled; private LinearLayout snoozeIntervalRow; private boolean renderingSnooze; private SeekBar volume; private TextView volumeText,soundStatus,stepsLabel,countLabel,missionNote,daySummary,autoStopSummary,autoStopWarning;
@@ -57,6 +58,7 @@ public class AlarmEditorActivity extends Activity {
         state.putInt("hour",draft.hour);
         state.putInt("minute",draft.minute);
         state.putLong("fixedAt",draft.fixedAt);
+        state.putLong("calendarDay",draft.calendarDay);
         state.putInt("days",selectedDays());
         state.putBoolean("enabled",enabled.isChecked());
         state.putString("label",label.getText().toString());
@@ -81,6 +83,7 @@ public class AlarmEditorActivity extends Activity {
     private void restoreDraft(Bundle state){
         draft.hour=state.getInt("hour",draft.hour);
         draft.minute=state.getInt("minute",draft.minute);
+        draft.calendarDay=state.getLong("calendarDay",draft.calendarDay);
         draft.fixedAt=state.getLong("fixedAt",draft.fixedAt);
         draft.dayMask=state.getInt("days",draft.dayMask);
         draft.enabled=state.getBoolean("enabled",draft.enabled);
@@ -120,12 +123,23 @@ public class AlarmEditorActivity extends Activity {
         ScrollView sv=new ScrollView(this);editorScroll=sv;sv.setFillViewport(false);sv.setClipToPadding(false);LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(Ui.dp(this,18),Ui.dp(this,10),Ui.dp(this,18),Ui.dp(this,18));sv.addView(body);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
 
         LinearLayout timeHero=Ui.card(this);timeHero.setBackground(Ui.round(Ui.HERO_START,26,this));timeHero.setPadding(Ui.dp(this,20),Ui.dp(this,16),Ui.dp(this,20),Ui.dp(this,16));
-        TextView timeHeader=Ui.sectionHeader(this,I18n.tr(this,"時刻と曜日"));timeHeader.setTextColor(Ui.HERO_TEXT);timeHero.addView(timeHeader);
+        TextView timeHeader=Ui.sectionHeader(this,editorText("時刻と日付","Time and date","시간 및 날짜"));timeHeader.setTextColor(Ui.HERO_TEXT);timeHero.addView(timeHeader);
         LinearLayout timeControls=Ui.row(this);timeControls.setPadding(0,Ui.dp(this,2),0,0);
         TextView timeLabel=Ui.overline(this,I18n.tr(this,"アラーム時刻"));timeLabel.setTextColor(Ui.HERO_TEXT);timeControls.addView(timeLabel,new LinearLayout.LayoutParams(0,-2,1));
         enabled=new Switch(this);enabled.setText(I18n.tr(this,"アラームを有効にする"));enabled.setTextSize(13);enabled.setTextColor(Ui.HERO_TEXT);Ui.styleSwitch(enabled,this);timeControls.addView(enabled);timeHero.addView(timeControls);
-        time=Ui.ghostButton(this,"07:00");time.setTextSize(58);time.setTextColor(Ui.HERO_TEXT);time.setBackgroundColor(android.graphics.Color.TRANSPARENT);time.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));time.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);time.setPadding(0,0,0,0);time.setOnClickListener(v->new TimePickerDialog(this,(x,h,m)->{draft.fixedAt=0L;draft.hour=h;draft.minute=m;time.setText(String.format(Locale.JAPAN,"%02d:%02d",h,m));},draft.hour,draft.minute,true).show());timeHero.addView(time,new LinearLayout.LayoutParams(-1,Ui.dp(this,80)));
+        time=Ui.ghostButton(this,"07:00");time.setTextSize(58);time.setTextColor(Ui.HERO_TEXT);time.setBackgroundColor(android.graphics.Color.TRANSPARENT);time.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));time.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);time.setPadding(0,0,0,0);time.setOnClickListener(v->new TimePickerDialog(this,(x,h,m)->{draft.hour=h;draft.minute=m;draft.setDate(draft.calendarDay);refreshDaySummary();time.setText(String.format(Locale.JAPAN,"%02d:%02d",h,m));},draft.hour,draft.minute,true).show());timeHero.addView(time,new LinearLayout.LayoutParams(-1,Ui.dp(this,80)));
         TextView timeHint=Ui.text(this,I18n.tr(this,"タップして時刻を変更"),13,Ui.HERO_TEXT);timeHero.addView(timeHint);
+        dateButton=Ui.ghostButton(this,"");
+        dateButton.setBackground(Ui.round(Ui.SURFACE_2,14,this));
+        dateButton.setTextColor(Ui.TEXT);
+        dateButton.setMinHeight(Ui.dp(this,50));
+        dateButton.setOnClickListener(v->pickDate());
+        timeHero.addView(dateButton,Ui.gapTop(this,10));
+        clearDate=Ui.ghostButton(this,editorText("日付指定を解除","Clear date","날짜 지정 해제"));
+        clearDate.setTextColor(Ui.HERO_TEXT);
+        clearDate.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        clearDate.setOnClickListener(v->applyDayPreset(0));
+        timeHero.addView(clearDate);
         TextView repeat=Ui.text(this,I18n.tr(this,"繰り返す曜日"),13,Ui.HERO_TEXT);timeHero.addView(repeat,Ui.gapTop(this,10));
         LinearLayout dayRow=new LinearLayout(this);String[]dn={"月","火","水","木","金","土","日"};for(int i=0;i<7;i++){
             CheckBox day=new CheckBox(this);days[i]=day;
@@ -135,6 +149,7 @@ public class AlarmEditorActivity extends Activity {
             day.setTextColor(Ui.TEXT);
             day.setBackground(Ui.roundStroke(Ui.SURFACE_2,Ui.BORDER,14,this));
             day.setOnCheckedChangeListener((v,checked)->{
+                if(checked)draft.setDate(0);
                 day.setTextColor(checked?Ui.readableTextColor(Ui.ON_ACCENT,Ui.ACCENT_2):Ui.TEXT);
                 day.setBackground(checked?Ui.round(Ui.ACCENT_2,14,this):Ui.roundStroke(Ui.SURFACE_2,Ui.BORDER,14,this));
                 refreshDaySummary();
@@ -208,8 +223,44 @@ public class AlarmEditorActivity extends Activity {
         Ui.applySystemBarInsets(this, root);
     }
 
+    private void pickDate(){
+        LocalDate today=LocalDate.now();
+        LocalDate start=draft.calendarDay>0?LocalDate.ofEpochDay(draft.calendarDay):today;
+        if(start.isBefore(today))start=today;
+        DatePickerDialog picker=new DatePickerDialog(this,(view,y,m,d)->{
+            applyDayPreset(0);
+            draft.setDate(LocalDate.of(y,m+1,d).toEpochDay());
+            enabled.setChecked(true);
+            refreshDaySummary();
+            if(draft.fixedAt<=System.currentTimeMillis())time.performClick();
+        },start.getYear(),start.getMonthValue()-1,start.getDayOfMonth());
+        picker.getDatePicker().setMinDate(today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli());
+        picker.show();
+    }
+
+    private String dateError(){
+        if(draft.calendarDay==0)return null;
+        LocalDateTime local=LocalDate.ofEpochDay(draft.calendarDay).atTime(draft.hour,draft.minute);
+        if(ZoneId.systemDefault().getRules().getValidOffsets(local).isEmpty())
+            return editorText("この日はその時刻がありません。時刻を変更してください","Choose a valid local time","다른 시간을 선택하세요");
+        if(draft.fixedAt<=System.currentTimeMillis()+2000L)
+            return editorText("これからの日時を選んでください","Choose a future date and time","미래 날짜와 시간을 선택하세요");
+        return null;
+    }
+
     private void refreshDaySummary(){
         if(daySummary==null)return;
+        boolean dated=draft.calendarDay>0;
+        clearDate.setVisibility(dated?View.VISIBLE:View.GONE);
+        dateButton.setText(dated?LocalDate.ofEpochDay(draft.calendarDay).format(
+                java.time.format.DateTimeFormatter.ofPattern("yyyy/M/d (EEE)",I18n.locale(this)))+"   ›":
+                editorText("カレンダーから日付を指定","Choose a date","날짜 선택")+"   ›");
+        if(dated){
+            String problem=dateError();
+            daySummary.setText(problem!=null?problem:editorText("指定日に1回だけ鳴ります。曜日を選ぶと日付指定が解除されます。","Once on this date. Selecting weekdays clears the date.","지정일에 한 번 울립니다. 요일을 선택하면 날짜 지정이 해제됩니다."));
+            updateDayPresetStyles();
+            return;
+        }
         StringBuilder selected=new StringBuilder();String[]labels={"月","火","水","木","金","土","日"};
         for(int i=0;i<days.length;i++)if(days[i]!=null&&days[i].isChecked()){if(selected.length()>0)selected.append("  ");selected.append(I18n.tr(this,labels[i]));}
         daySummary.setText(selected.length()==0?I18n.tr(this,"曜日を選ばなければ1回だけ鳴ります"):selected.toString());
@@ -217,6 +268,7 @@ public class AlarmEditorActivity extends Activity {
     }
 
     private void applyDayPreset(int mask){
+        draft.setDate(0);
         for(int i=0;i<days.length;i++)if(days[i]!=null)days[i].setChecked((mask&(1<<i))!=0);
         refreshDaySummary();
     }
@@ -228,7 +280,7 @@ public class AlarmEditorActivity extends Activity {
     private void updateDayPresetStyles(){
         if(dayPresetViews==null)return;int current=currentDayMask();
         for(int i=0;i<dayPresetViews.length;i++){
-            TextView preset=dayPresetViews[i];if(preset==null)continue;boolean selected=current==DAY_PRESET_MASKS[i];
+            TextView preset=dayPresetViews[i];if(preset==null)continue;boolean selected=draft.calendarDay==0&&current==DAY_PRESET_MASKS[i];
             int fill=selected?Ui.ACCENT_2:Ui.SURFACE_2;int ink=selected?Ui.readableTextColor(Ui.ON_ACCENT,fill):Ui.TEXT;
             preset.setTextColor(ink);android.graphics.drawable.Drawable shape=selected?Ui.round(fill,14,this):Ui.roundStroke(fill,Ui.BORDER,14,this);
             preset.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(Ui.withAlpha(Ui.TEXT,0x1A)),shape,Ui.round(Ui.TEXT,14,this)));
@@ -461,7 +513,7 @@ public class AlarmEditorActivity extends Activity {
         AlarmStore.Entry copy=new AlarmStore.Entry(source.id,source.hour,source.minute,source.dayMask,source.enabled,source.label,
                 source.steps,source.missionType,source.missionCount,source.volume,source.vibration,source.soundUri,source.soundName,
                 source.soundBytes,source.soundDurationMs,source.ringDurationSec,source.fullStopDurationSec,source.preNotifyMin,source.snoozeMinutes);
-        copy.fixedAt=source.fixedAt;
+        copy.calendarDay=source.calendarDay;copy.fixedAt=source.fixedAt;
         return copy;
     }
 
@@ -469,7 +521,7 @@ public class AlarmEditorActivity extends Activity {
         if(saved==null)return false;
         return enabled.isChecked()!=saved.enabled||selectedDays()!=saved.dayMask
                 ||!label.getText().toString().trim().equals(saved.label)
-                ||draft.hour!=saved.hour||draft.minute!=saved.minute||draft.fixedAt!=saved.fixedAt
+                ||draft.hour!=saved.hour||draft.minute!=saved.minute||draft.fixedAt!=saved.fixedAt||draft.calendarDay!=saved.calendarDay
                 ||!selectedMission.equals(saved.missionType)
                 ||!steps.getText().toString().trim().equals(String.valueOf(saved.steps))
                 ||!missionCount.getText().toString().trim().equals(String.valueOf(saved.missionCount))
@@ -507,7 +559,15 @@ public class AlarmEditorActivity extends Activity {
             draft.enabled=enabled.isChecked();
             draft.label=label.getText().toString().trim();
             draft.dayMask=selectedDays();
-            if(draft.dayMask!=0||draft.fixedAt<=System.currentTimeMillis()+1000L)draft.fixedAt=0L;
+            if(draft.dayMask!=0)draft.setDate(0);
+            if(draft.calendarDay>0)draft.setDate(draft.calendarDay);
+            String problem=dateError();
+            if(problem!=null&&draft.enabled){
+                Toast.makeText(this,problem,Toast.LENGTH_LONG).show();
+                pickDate();
+                return null;
+            }
+            if(draft.calendarDay==0&&draft.fixedAt<=System.currentTimeMillis()+1000L)draft.fixedAt=0L;
             if(draft.fixedAt>0L){
                 ZonedDateTime fixedTime=Instant.ofEpochMilli(draft.fixedAt).atZone(ZoneId.systemDefault());
                 draft.hour=fixedTime.getHour();
@@ -521,6 +581,7 @@ public class AlarmEditorActivity extends Activity {
             draft.vibration=selectedVibration();
             draft=AlarmProfiles.save(this,draft);
             alarmId=draft.id;
+            initialDraft=copyEntry(draft);
             if(!draft.enabled||draft.snoozeMinutes<=0)SnoozeScheduler.cancel(this,alarmId);
             AlarmScheduler.reschedule(this);
             if(toast)Toast.makeText(this,I18n.tr(this,"保存しました"),Toast.LENGTH_SHORT).show();

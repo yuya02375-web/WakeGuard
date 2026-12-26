@@ -330,7 +330,7 @@ public class MainActivity extends Activity {
         Switch on=new Switch(this);on.setChecked(e.enabled);Ui.styleSwitch(on,this);head.addView(on);tile.addView(head);
         String label=(e.label==null||e.label.trim().isEmpty())?I18n.tr(this,"アラーム"):e.label.trim();
         TextView name=Ui.title(this,label,15);name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.END);tile.addView(name);
-        TextView schedule=Ui.text(this,repeatText(e.dayMask),12,e.enabled?Ui.ACCENT:Ui.MUTED);schedule.setSingleLine(true);schedule.setEllipsize(android.text.TextUtils.TruncateAt.END);schedule.setPadding(0,Ui.dp(this,4),0,0);tile.addView(schedule);
+        TextView schedule=Ui.text(this,scheduleLabel(e),12,e.enabled?Ui.ACCENT:Ui.MUTED);schedule.setSingleLine(true);schedule.setEllipsize(android.text.TextUtils.TruncateAt.END);schedule.setPadding(0,Ui.dp(this,4),0,0);tile.addView(schedule);
         TextView countdown=Ui.text(this,"",13,Ui.readableTextColor(Ui.ACCENT_2, Ui.SURFACE));
         countdown.setPadding(0,Ui.dp(this,3),0,0);
         tile.addView(countdown);
@@ -338,7 +338,12 @@ public class MainActivity extends Activity {
         TextView mission=Ui.text(this,AlarmProfiles.missionIcon(e.missionType)+"  "+I18n.tr(this,AlarmProfiles.missionName(e.missionType)),12,Ui.MUTED);mission.setSingleLine(true);mission.setEllipsize(android.text.TextUtils.TruncateAt.END);mission.setPadding(0,Ui.dp(this,6),0,0);tile.addView(mission);
         addSnoozeActions(tile, e);
         on.setContentDescription(I18n.tr(this,label)+"  "+I18n.tr(this,"アラーム"));
-        on.setOnClickListener(v->{e.enabled=on.isChecked();AlarmProfiles.save(this,e);if(!e.enabled){SnoozeScheduler.cancel(this,e.id);if(e.id>=1000)AlarmScheduler.cancelExtraAlarm(this,e.id);}AlarmScheduler.reschedule(this);render();});
+        on.setOnClickListener(v->{if(on.isChecked()&&e.calendarDay>0&&e.fixedAt<=System.currentTimeMillis()+2000L){
+                on.setChecked(false);
+                edit(e.id);
+                return;
+            }
+            e.enabled=on.isChecked();AlarmProfiles.save(this,e);if(!e.enabled){SnoozeScheduler.cancel(this,e.id);if(e.id>=1000)AlarmScheduler.cancelExtraAlarm(this,e.id);}AlarmScheduler.reschedule(this);render();});
         android.widget.GridLayout.LayoutParams lp=new android.widget.GridLayout.LayoutParams(
                 android.widget.GridLayout.spec(index/Math.max(1,tileColumnCount)),android.widget.GridLayout.spec(index%Math.max(1,tileColumnCount),1f));
         lp.width=0;lp.height=-2;lp.setMargins(Ui.dp(this,3),Ui.dp(this,3),Ui.dp(this,3),Ui.dp(this,8));tileGrid.addView(tile,lp);
@@ -370,7 +375,7 @@ public class MainActivity extends Activity {
         name.setTextColor(e.enabled?Ui.TEXT:Ui.MUTED);
         name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         details.addView(name);
-        String scheduleText=repeatText(e.dayMask);
+        String scheduleText=scheduleLabel(e);
         TextView countdown=Ui.text(this,"",13,Ui.readableTextColor(Ui.ACCENT_2, Ui.SURFACE));
         details.addView(countdown, Ui.gapTop(this,2));
         bindCountdown(countdown, e);
@@ -416,6 +421,11 @@ public class MainActivity extends Activity {
 
         addSnoozeActions(row, e);
         on.setOnClickListener(v->{
+            if(on.isChecked()&&e.calendarDay>0&&e.fixedAt<=System.currentTimeMillis()+2000L){
+                on.setChecked(false);
+                edit(e.id);
+                return;
+            }
             e.enabled=on.isChecked();AlarmProfiles.save(this,e);
             if(!e.enabled){SnoozeScheduler.cancel(this,e.id);if(e.id>=1000)AlarmScheduler.cancelExtraAlarm(this,e.id);}
             AlarmScheduler.reschedule(this);render();
@@ -585,6 +595,12 @@ public class MainActivity extends Activity {
         return true;
     }
     private String relativeText(long ms){long mins=Math.max(1,(long)Math.ceil(ms/60000.0));long h=mins/60,m=mins%60;String duration;if(h==0)duration=m+"分";else if(m==0)duration=h+"時間";else duration=h+"時間"+m+"分";return I18n.tr(this,duration);}
+    private String scheduleLabel(AlarmStore.Entry alarm){
+        if(alarm.calendarDay==0)return repeatText(alarm.dayMask);
+        return java.time.LocalDate.ofEpochDay(alarm.calendarDay).format(
+                java.time.format.DateTimeFormatter.ofPattern("yyyy/M/d (EEE)",I18n.locale(this)));
+    }
+
     private String repeatText(int m){if(m==0)return I18n.tr(this,"1回のみ");if((m&127)==127)return I18n.tr(this,"毎日");String[]n={"月","火","水","木","金","土","日"};StringBuilder b=new StringBuilder();for(int i=0;i<7;i++)if((m&(1<<i))!=0){if(b.length()>0)b.append(" ");b.append(I18n.tr(this,n[i]));}return b.toString();}
 
 }
