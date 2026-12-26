@@ -233,7 +233,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [wake-schedule, link, upgrade, gps, compact-ui, split-workout, stretch, surfaces, talkback, camera-empty, camera-video, camera-knee]
+        scenario: ${{ fromJSON(contains(github.event.head_commit.message, '[alarm-link-qa]') && '["wake-schedule", "wake-permission", "link"]' || '["wake-schedule", "wake-permission", "link", "upgrade", "gps", "compact-ui", "split-workout", "stretch", "surfaces", "talkback", "camera-empty", "camera-video", "camera-knee"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -241,7 +241,7 @@ jobs:
           name: REP-LIFT-Android-APKs
           path: android-release
       - uses: actions/download-artifact@v4
-        if: matrix.scenario == 'wake-schedule' || matrix.scenario == 'upgrade' || matrix.scenario == 'link' || matrix.scenario == 'camera-empty'
+        if: startsWith(matrix.scenario, 'wake-') || matrix.scenario == 'upgrade' || matrix.scenario == 'link' || matrix.scenario == 'camera-empty'
         with:
           name: REP-LIFT-Upgrade-Baseline
           path: test-apks
@@ -288,13 +288,14 @@ jobs:
         if: ${{ !startsWith(matrix.scenario, 'camera-') }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: ${{ matrix.scenario == 'wake-permission' && '32' || '34' }}
           target: default
           arch: x86_64
           profile: pixel_5
           disable-animations: false
           script: >-
             ${{ matrix.scenario == 'wake-schedule' && '/usr/bin/python3 tools/verify_wake_schedule.py'
+            || matrix.scenario == 'wake-permission' && '/usr/bin/python3 tools/verify_wake_schedule.py --permission'
             || matrix.scenario == 'talkback' && '/usr/bin/python3 tools/verify_rep_lift_talkback.py --apk android-release/REP-LIFT-3.8.0.apk'
             || matrix.scenario == 'surfaces' && '/usr/bin/python3 tools/verify_rep_lift_surfaces.py android-release/REP-LIFT-3.8.0.apk'
             || matrix.scenario == 'compact-ui' && '/usr/bin/python3 tools/verify_rep_lift_upgrade.py --ui-only'
