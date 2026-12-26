@@ -337,7 +337,7 @@ def main():
     # The shared summary must also be visible in WakeGuard before the first workout.
     launch(WAKE)
     verify_portrait_motion(read_node(", Lv.51", exact=False), "wakeguard-original-dragon")
-    read_node(("共通ストリーク", "Shared streak", "shared streak"), exact=False, scroll=True)
+    read_node(("共通活動日（暦日）", "Shared activity days (calendar days)", "共通ストリーク", "Shared streak"), exact=False, scroll=True)
     read_node(("現在の連続 8日", "Current 8 days"), exact=False, scroll=True)
 
     launch_link_settings()

@@ -4,12 +4,13 @@
 import json
 import re
 import subprocess
+import sys
 import time
 from datetime import datetime, date, timedelta
 from xml.etree import ElementTree
 
 from verify_rep_lift_link import (
-    WAKE, WAKEGUARD_APK, adb, launch, root_test_emulator, shell, tap_label,
+    WAKE, WAKEGUARD_APK, adb, launch, read_node, root_test_emulator, shell, tap_label,
     write_test_preferences,
 )
 
@@ -66,6 +67,9 @@ def main():
     launch(WAKE)
     await_condition(lambda: upcoming_action(calendar), "Calendar alarm was not registered", 30)
     await_condition(lambda: upcoming_action("wakeguard://alarm/1001/"), "Repeating alarm was not registered", 30)
+    # PackageManager persists the cleared force-stop state asynchronously.
+    time.sleep(15)
+    shell("sync")
     with subprocess.Popen(["adb", "wait-for-disconnect"]) as disconnect:
         adb("reboot")
         disconnect.wait(timeout=45)
@@ -130,5 +134,21 @@ def main():
         raise AssertionError("The emulator did not confirm automatic boot restoration")
 
 
+def verify_permission_recovery():
+    root_test_emulator()
+    adb("install", "-r", "-g", WAKEGUARD_APK)
+    calendar, _ = alarm_preferences()
+    shell("appops", "set", WAKE, "SCHEDULE_EXACT_ALARM", "deny")
+    launch(WAKE)
+    read_node(("正確なアラームが許可されていません。", "Exact alarms are disabled."), exact=False, scroll=True)
+    assert not upcoming_action(calendar), "An exact calendar alarm was registered while permission was denied"
+    shell("appops", "set", WAKE, "SCHEDULE_EXACT_ALARM", "allow")
+    await_condition(lambda: upcoming_action(calendar), "Calendar alarm was not restored when permission was granted", 40)
+    print("API 32 displayed the permission warning and restored the schedule once access returned.", flush=True)
+
+
 if __name__ == "__main__":
-    main()
+    if "--permission" in sys.argv:
+        verify_permission_recovery()
+    else:
+        main()
