@@ -180,16 +180,17 @@ public class AlarmActivity extends Activity {
 
         LinearLayout timeCard=new LinearLayout(this);timeCard.setOrientation(LinearLayout.VERTICAL);timeCard.setGravity(Gravity.CENTER);
         timeCard.setPadding(Ui.dp(this,18),Ui.dp(this,16),Ui.dp(this,18),Ui.dp(this,16));
-        if(!alarmVideoMode)timeCard.setBackground(Ui.roundStroke(Ui.SURFACE,Ui.BORDER,24,this));
+        if(!alarmVideoMode)timeCard.setBackground(Ui.gradientRound(this,18,Ui.HERO_START,Ui.HERO_END));
         else timeCard.setBackground(Ui.roundStroke(0xB30D1118,0x77FFFFFF,24,this));
         TextView now = Ui.title(this, java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")), alarmVideoMode?52:64);
+        if(!alarmVideoMode)now.setTextColor(Ui.HERO_TEXT);
         if(alarmVideoMode){now.setTextColor(Color.WHITE);now.setShadowLayer(10f,0,2,Color.BLACK);}
         else now.setTextColor(Ui.TEXT);
-        now.setTypeface(android.graphics.Typeface.create("sans-serif-light",android.graphics.Typeface.NORMAL));
+        now.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
         now.setGravity(Gravity.CENTER);now.setIncludeFontPadding(false);
         if(android.os.Build.VERSION.SDK_INT>=21)now.setLetterSpacing(-0.025f);
         timeCard.addView(now,new LinearLayout.LayoutParams(-1,-2));
-        TextView title = Ui.text(this, AlarmProfiles.label(this, Prefs.activeAlarmId(this)), 15, alarmVideoMode?Color.WHITE:Ui.MUTED);
+        TextView title = Ui.text(this, AlarmProfiles.label(this, Prefs.activeAlarmId(this)), 15, alarmVideoMode?Color.WHITE:Ui.HERO_TEXT);
         if(alarmVideoMode)title.setShadowLayer(8f,0,2,Color.BLACK);
         title.setGravity(Gravity.CENTER);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         timeCard.addView(title,Ui.gapTop(this,4));

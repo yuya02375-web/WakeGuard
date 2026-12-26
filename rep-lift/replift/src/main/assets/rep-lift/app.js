@@ -524,7 +524,7 @@ function todayView() {
   const next = restDay ? program.slots.filter(item => !item.skipped && item.day > day)
     .sort((first, second) => first.day.localeCompare(second.day))[0] : null;
   const runCommand = (kind = "primary") => button(runState.phase === "finished" ? "ランの結果を保存" : "ランの続きを開く", "resume-existing-run", { kind, glyph: "run" });
-  const workoutCommand = (kind = "primary") => button("筋トレを再開", "resume-session", { kind, glyph: "play" });
+  const workoutCommand = (kind = "primary") => button(isMobilitySession(draft) ? "ストレッチを再開" : "筋トレを再開", "resume-session", { kind, glyph: "play" });
   const command = runFirst ? runCommand() : draft ? workoutCommand()
     : complete ? button("結果を見る", "today-slot-results", { kind: "primary", glyph: "history" })
     : restDay ? button(next ? "次の予定を見る" : "予定を見る", "open-planned-day", { kind: "primary", glyph: "calendar", extra: `data-day="${next?.day ?? day}"` })
@@ -545,7 +545,7 @@ function todayView() {
     : next ? `次は${displayDay(next.day)} · ${next.kind === "run" ? "ラン" : "筋トレ"}`
     : scheduledRun ? describeCourseRun(slot.run)
     : partial ? (progress.status === "unknown" ? "記録を確認して続きから再開できます" : `本番 ${progress.completedSets}／${progress.totalSets}セット実施 · 残り${plannedSets}セット`)
-    : plan?.items.length ? `${plan.items.length}種目 · ${plannedSets}セット` : plan ? "この部位でできる種目がありません" : "";
+    : plan?.items.length ? `${plan.items.length}種目 · ${plannedSets}セット${plan.estimatedSeconds > 0 ? ` · 約${compactSeconds(plan.estimatedSeconds)}` : ""}` : plan ? "この部位でできる種目がありません" : "";
   const menu = plan?.items.map(item => {
     const exercise = T.catalog[item.id];
     return `<li><strong>${escape(exercise.name)}${item.replacementFor ? `<small> ${escape(T.catalog[item.replacementFor].name)}の代わり</small>` : ""}</strong><span>${usesSides(exercise) ? "片側 " : ""}${item.target}${unit(exercise)} × ${item.sets}${item.weight ? ` · ${number(item.weight)} kg` : ""}</span></li>`;
@@ -2356,7 +2356,7 @@ function historyView() {
     </section>
     <div class="stack">${weeklyCard()}<section class="card">${section("ランの自己ベスト")}${runBests(records.run)}</section></div>
   </div>`;
-  return `${titleBlock("進捗", "")}${goalProgressSummary()}${data.recordUndo ? `<div class="action-row">${button("直前の記録変更を取り消す", "record-undo", { kind: "ghost" })}</div>` : ""}
+  return `${titleBlock("進捗", "")}${historyTab === "weekly" ? goalProgressSummary() : ""}${data.recordUndo ? `<div class="action-row">${button("直前の記録変更を取り消す", "record-undo", { kind: "ghost" })}</div>` : ""}
     <div class="records-workspace">${tabs}${body}</div>`;
 }
 
@@ -2500,10 +2500,15 @@ function lapMarkup(entry) {
   const gaps = T.runGpsGaps(entry);
   const proof = T.readRunEvidence(entry.runEvidence);
   const elapsed = time => R.formatTime(Math.floor(time / 1000));
+  const gps = entry.source === "gps" || entry.mode === "outdoor" && proof?.trustedMillis > 0;
   const timing = proof ? `<section class="run-timing"><h3>計測時の内訳</h3><dl class="form-grid">${[
-    ["経過時間", elapsed(proof.elapsedMillis)], ["移動時間", proof.trustedMillis ? elapsed(proof.movingMillis) : "不明"],
-    ["停止時間", proof.trustedMillis ? elapsed(proof.trustedMillis - proof.movingMillis) : "不明"],
-    ["手動一時停止", elapsed(proof.manualPausedMillis)], ["GPSで判断できない時間", elapsed(proof.activeMillis - proof.trustedMillis)],
+    ["経過時間", elapsed(proof.elapsedMillis)],
+    ...(gps ? [
+      ["移動時間", proof.trustedMillis ? elapsed(proof.movingMillis) : "不明"],
+      ["停止時間", proof.trustedMillis ? elapsed(proof.trustedMillis - proof.movingMillis) : "不明"],
+      ["GPSで判断できない時間", elapsed(proof.activeMillis - proof.trustedMillis)],
+    ] : [["計測時間", elapsed(proof.activeMillis)]]),
+    ["手動一時停止", elapsed(proof.manualPausedMillis)],
   ].map(([label, time]) => `<div><dt>${label}</dt><dd>${time}</dd></div>`).join("")}</dl></section>` : "";
   const manualRows = manual.map(([seconds, meters], index) => {
     const [beforeTime, beforeDistance] = manual[index - 1] ?? [0, 0];
@@ -2678,7 +2683,7 @@ function resultView() {
       ${association ? `<div class="action-row">${button("今日の予定にひもづける", "associate-result-plan", { glyph: "calendar" })}</div>` : ""}
       ${entry ? resultNextMarkup(entry, workout) : ""}
       ${comparisons.length ? `<details class="result-block"><summary>${workout ? "全種目の前回・最高・今回" : "距離と時間の比較"}</summary>${workoutComparisonMarkup(comparisons)}</details>` : ""}
-      ${!workout ? recordRunGoal(result) + lapMarkup(result) + runRouteMarkup(result) : ""}
+      ${!workout ? recordRunGoal(result) + lapMarkup(entry ?? result) + runRouteMarkup(result) : ""}
       ${result.changes?.length ? `<div class="plan-section"><h2>次の予定の変更</h2>${adaptationRows(result.changes)}</div>` : ""}
       <div class="action-row">${entry ? button("この記録を見る", "record", { glyph: "history", extra: `data-type="${workout ? "workout" : "run"}" data-id="${escape(entry.id)}"` }) : linkButton("記録を見る", "history", "history")}${linkButton("今日の画面へ", "today")}</div>
     </div>`;

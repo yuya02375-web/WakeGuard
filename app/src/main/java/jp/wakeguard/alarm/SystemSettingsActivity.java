@@ -76,9 +76,9 @@ public class SystemSettingsActivity extends Activity {
         intro.addView(subtitle, Ui.gapTop(this, 4));
         body.addView(intro, Ui.cardParams(this));
 
+        addPermissionsCard();
         addAppCard();
         addBackupCard();
-        addPermissionsCard();
         addOtherSettingsCard();
         appearanceKey = appearanceKey();
     }

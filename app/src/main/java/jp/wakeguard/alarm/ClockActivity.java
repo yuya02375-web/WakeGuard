@@ -236,7 +236,7 @@ public class ClockActivity extends Activity {
         outer.addView(top);
 
         LinearLayout segmentRail=new LinearLayout(this);segmentRail.setGravity(Gravity.CENTER);segmentRail.setPadding(Ui.dp(this,4),Ui.dp(this,4),Ui.dp(this,4),Ui.dp(this,4));
-        segmentRail.setBackground(Ui.roundStroke(Ui.BG_2,Ui.BORDER,18,this));
+        segmentRail.setBackground(Ui.roundStroke(Ui.SURFACE,Ui.BORDER,14,this));
         addModeTab(segmentRail,"world","世界");
         addModeTab(segmentRail,"timer","タイマー");
         addModeTab(segmentRail,"stopwatch","計測");
@@ -304,7 +304,7 @@ public class ClockActivity extends Activity {
             tab.setSelected(selected);
             tab.setTextColor(Ui.readableTextColor(selected ? Ui.ACCENT_2 : Ui.MUTED, selected ? Ui.SURFACE : Ui.BG_2));
             tab.setTypeface(Ui.designTypeface(selected ? Typeface.BOLD : Typeface.NORMAL));
-            tab.setBackground(selected?Ui.roundStroke(Ui.SURFACE,Ui.withAlpha(Ui.ACCENT_2,0x55),14,this):Ui.round(android.graphics.Color.TRANSPARENT,14,this));
+            tab.setBackground(selected?Ui.roundStroke(Ui.SURFACE_2,Ui.ACCENT_2,10,this):Ui.round(android.graphics.Color.TRANSPARENT,10,this));
             if(Build.VERSION.SDK_INT>=21)tab.setElevation(selected?Ui.dp(this,1):0);
             String label=entry.getKey().equals("world")?"世界":entry.getKey().equals("timer")?"タイマー":"計測";
             tab.setContentDescription(I18n.tr(this,label)+(selected?"、"+I18n.tr(this,"選択中"):""));

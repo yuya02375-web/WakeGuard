@@ -30,8 +30,8 @@ public class MainActivity extends Activity {
     private FrameLayout dragonProgressTrack;
     private View dragonProgressFill;
 
-    private FrameLayout horizonTrack;
-    private View horizonDot;
+    private Button nextEdit;
+    private long nextEditableId = -1;
     private final Handler countdownHandler=new Handler(Looper.getMainLooper());
     private final List<Runnable> alarmCountdowns = new ArrayList<>();
     private Map<Long, Boolean> renderedAlarmStates = Collections.emptyMap();
@@ -122,7 +122,7 @@ public class MainActivity extends Activity {
         heroContent=new LinearLayout(this);heroContent.setOrientation(LinearLayout.VERTICAL);
         schedule.addView(heroContent, new LinearLayout.LayoutParams(-1, -2));
         nextText=Ui.title(this,"",HomeMetrics.HERO_TIME_SP);nextText.setTextColor(Ui.HERO_TEXT);
-        nextText.setTypeface(android.graphics.Typeface.create("sans-serif-light",android.graphics.Typeface.NORMAL));
+        nextText.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
         nextText.setIncludeFontPadding(false);
         nextText.setSingleLine(true);
         nextText.setAutoSizeTextTypeUniformWithConfiguration(24,HomeMetrics.HERO_TIME_SP,1,android.util.TypedValue.COMPLEX_UNIT_SP);
@@ -130,15 +130,7 @@ public class MainActivity extends Activity {
         heroContent.addView(nextText,new LinearLayout.LayoutParams(-1,-2));
         nextMeta=Ui.text(this,"",14,Ui.HERO_TEXT);
         heroContent.addView(nextMeta);
-        horizonTrack=new FrameLayout(this);horizonTrack.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        View horizonLine=new View(this);horizonLine.setBackgroundColor(Ui.HORIZON_LINE);
-        FrameLayout.LayoutParams lineLp=new FrameLayout.LayoutParams(-1,Ui.dp(this,1),Gravity.CENTER_VERTICAL);
-        horizonTrack.addView(horizonLine,lineLp);
-        horizonDot=new View(this);horizonDot.setBackground(Ui.round(Ui.HERO_TEXT,8,this));
-        FrameLayout.LayoutParams dotLp=new FrameLayout.LayoutParams(Ui.dp(this,8),Ui.dp(this,8),Gravity.START|Gravity.CENTER_VERTICAL);
-        horizonTrack.addView(horizonDot,dotLp);
-        LinearLayout.LayoutParams trackLp=new LinearLayout.LayoutParams(-1,Ui.dp(this,10));
-        trackLp.topMargin=Ui.dp(this,4);heroContent.addView(horizonTrack,trackLp);
+
         emptyHeading=Ui.title(this,"",19);
         emptyHeading.setTextColor(Ui.HERO_TEXT);
         schedule.addView(emptyHeading, Ui.gapTop(this, 6));
@@ -148,6 +140,9 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams dragonLp = new LinearLayout.LayoutParams(Ui.dp(this,artworkSize), Ui.dp(this,artworkSize));
         dragonLp.setMarginStart(Ui.dp(this,8));
         overview.addView(dragonCompanion, dragonLp);
+        nextEdit=Ui.ghostButton(this,localized("次のアラームを編集","Edit next alarm","다음 알람 편집"));
+        nextEdit.setOnClickListener(v->{if(nextEditableId>0)edit(nextEditableId);});
+        nextCard.addView(nextEdit,Ui.gapTop(this,8));
         addDragonGrowthSummary(nextCard);
         LinearLayout.LayoutParams nextLp=new LinearLayout.LayoutParams(-1,-2);
         nextLp.setMargins(Ui.dp(this,16),Ui.dp(this,6),Ui.dp(this,16),Ui.dp(this,5));
@@ -582,23 +577,28 @@ public class MainActivity extends Activity {
     }
 
     private boolean refreshNext(){
-        long regular=AlarmScheduler.canScheduleExact(this)?AlarmScheduler.nextTriggerMillis(this):-1;
-        long snooze=SnoozeScheduler.nextAt(this);long ms=regular;if(snooze>0&&(ms<=0||snooze<ms))ms=snooze;
-        if(ms<=0){nextText.setText("--:--");nextMeta.setText(I18n.tr(this,"次のアラームはありません"));horizonDot.setVisibility(View.INVISIBLE);return false;}
-        ZonedDateTime z=Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault());nextText.setText(z.format(DateTimeFormatter.ofPattern("HH:mm",I18n.locale(this))));
-        horizonDot.setVisibility(View.VISIBLE);
-        int minuteOfDay=z.getHour()*60+z.getMinute();
-        horizonTrack.post(()->{
-            int usable=Math.max(0,horizonTrack.getWidth()-horizonDot.getWidth());
-            android.widget.FrameLayout.LayoutParams params=(android.widget.FrameLayout.LayoutParams)horizonDot.getLayoutParams();
-            int offset = Math.round(usable*(minuteOfDay/1440f));
-            if (params.getMarginStart() != offset) {
-                params.setMarginStart(offset);
-                horizonDot.setLayoutParams(params);
+        long regular = -1;
+        long alarmId = -1;
+        if (AlarmScheduler.canScheduleExact(this)) {
+            for (AlarmStore.Entry alarm : AlarmProfiles.all(this)) {
+                if (!alarm.enabled) continue;
+                long trigger = AlarmScheduler.nextTriggerMillis(this, alarm);
+                if (trigger > 0 && (regular < 0 || trigger < regular)) {
+                    regular = trigger;
+                    alarmId = alarm.id;
+                }
             }
-        });
+        }
+        long snooze = SnoozeScheduler.nextAt(this);
+        boolean nextIsSnooze = snooze > 0 && (regular < 0 || snooze <= regular);
+        long ms = nextIsSnooze ? snooze : regular;
+        nextEditableId = nextIsSnooze ? -1 : alarmId;
+        nextEdit.setVisibility(nextEditableId > 0 ? View.VISIBLE : View.GONE);
+        if (ms <= 0) return false;
+        ZonedDateTime z = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault());
+        nextText.setText(z.format(DateTimeFormatter.ofPattern("HH:mm", I18n.locale(this))));
         String when=z.format(DateTimeFormatter.ofPattern(I18n.datePattern(this,"short"),I18n.locale(this)));
-        String prefix=(snooze>0&&ms==snooze)?I18n.tr(this,"スヌーズ中")+"  ·  ":"";
+        String prefix=nextIsSnooze?I18n.tr(this,"スヌーズ中")+"  ·  ":"";
         String remaining=String.format(I18n.locale(this),I18n.tr(this,"あと %s"),relativeText(ms-System.currentTimeMillis()));nextMeta.setText(when+"  ·  "+prefix+remaining);
         return true;
     }

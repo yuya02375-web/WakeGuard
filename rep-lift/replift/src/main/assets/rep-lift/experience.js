@@ -162,13 +162,15 @@ function weekPlanView() {
   const start = weekAnchor(day);
   const rows = orderedWeek(program, start);
   const row = rows.find(item => item.day === day);
+  const todayInPlan = today >= program.startDay && today <= end;
   const prev = C.offset(start, -7);
   const next = C.offset(start, 7);
   const moveWeek = (target) => target < program.startDay ? program.startDay : target > end ? end : target;
   return `${titleBlock("予定", `${program.weeks ?? 4}週間 · ${courseModes[program.mode ?? "strength"]}`)}
     <div class="week-toolbar">
       ${button("前の週", "plan-day", { kind: "ghost", extra: `data-day="${moveWeek(prev)}" ${start === weekAnchor(program.startDay) ? "disabled" : ""}` })}
-      <strong>${displayDay(start)}〜${displayDay(C.offset(start, 6))}</strong>
+      <div class="week-toolbar-center"><strong>${displayDay(start)}〜${displayDay(C.offset(start, 6))}</strong>
+        ${todayInPlan && day !== today ? button("今日へ戻る", "plan-day", { kind: "ghost", extra: `data-day="${today}"` }) : ""}</div>
       ${button("次の週", "plan-day", { kind: "ghost", extra: `data-day="${moveWeek(next)}" ${start === weekAnchor(end) ? "disabled" : ""}` })}
     </div>
     <div class="schedule-strip" role="group" aria-label="表示する日">${rows.map((entry, index) => {

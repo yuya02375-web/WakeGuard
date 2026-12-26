@@ -491,7 +491,7 @@ public final class Ui {
         TextView v = new TextView(a);
         v.setText(I18n.tr(a,s)); v.setTextSize(sp); v.setTextColor(color);
         v.setIncludeFontPadding(false);
-        v.setLineSpacing(0, 1.12f);
+        v.setLineSpacing(0, 1.18f);
         v.setTypeface(designTypeface(Typeface.NORMAL));
         if (Build.VERSION.SDK_INT >= 21) v.setLetterSpacing(DESIGN_LETTER_SPACING);
         return v;
@@ -519,14 +519,14 @@ public final class Ui {
         b.setTextColor(accent ? readableTextColor(ON_ACCENT, ACCENT_2) : readableTextColor(TEXT, SURFACE_2));
         Drawable shape;
         if (accent) {
-            GradientDrawable primary = round(ACCENT_2, 17, a);
+            GradientDrawable primary = round(ACCENT_2, 13, a);
             primary.setStroke(dp(a, 1), withAlpha(ON_ACCENT, 0x30));
             shape = primary;
         } else {
-            shape = roundStroke(SURFACE_2, BORDER, 17, a);
+            shape = roundStroke(SURFACE_2, BORDER, 13, a);
         }
         b.setBackground(new android.graphics.drawable.RippleDrawable(
-                ColorStateList.valueOf(withAlpha(TEXT, 0x1A)), shape, round(Color.WHITE, 17, a)));
+                ColorStateList.valueOf(withAlpha(TEXT, 0x1A)), shape, round(Color.WHITE, 13, a)));
         b.setMinHeight(touchDp(a, 56));
         b.setPadding(dp(a,16),0,dp(a,16),0);
         if (Build.VERSION.SDK_INT >= 21) b.setElevation(accent ? dp(a, 1) : 0);
@@ -551,18 +551,18 @@ public final class Ui {
     public static LinearLayout card(Activity a) {
         LinearLayout l = new LinearLayout(a);
         l.setOrientation(LinearLayout.VERTICAL);
-        l.setPadding(dp(a,20),dp(a,18),dp(a,20),dp(a,18));
-        GradientDrawable surface = cardSurface(a, SURFACE, SURFACE_2, 20);
+        l.setPadding(dp(a,18),dp(a,15),dp(a,18),dp(a,15));
+        GradientDrawable surface = cardSurface(a, SURFACE, SURFACE_2, 16);
         if ("flat".equals(UI_CARD_MODE) && "flat".equals(DESIGN_CARD)) surface.setStroke(0, Color.TRANSPARENT);
         else surface.setStroke(dp(a, 1), BORDER);
-        l.setBackground(patterned(a, surface, true, 20f * CORNER_SCALE));
+        l.setBackground(patterned(a, surface, true, 16f * CORNER_SCALE));
         if (Build.VERSION.SDK_INT >= 21) l.setElevation(cardElevationPx(a));
         return l;
     }
 
     public static LinearLayout.LayoutParams cardParams(Activity a) {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1,-2);
-        p.setMargins(0,0,0,dp(a,12)); return p;
+        p.setMargins(0,0,0,dp(a,10)); return p;
     }
 
     public static LinearLayout.LayoutParams gapTop(Activity a, int top) {
@@ -607,7 +607,8 @@ public final class Ui {
     }
 
     public static TextView sectionHeader(Activity a, String s) {
-        TextView v = text(a, s, 16, TEXT);
+        TextView v = text(a, s, 17, TEXT);
+        if (Build.VERSION.SDK_INT >= 28) v.setAccessibilityHeading(true);
         v.setTypeface(designTypeface(Typeface.BOLD));
         if (Build.VERSION.SDK_INT >= 21) v.setLetterSpacing(0.01f);
         v.setPadding(0, dp(a,10), 0, dp(a,8));

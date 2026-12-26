@@ -122,6 +122,11 @@ public class AlarmEditorActivity extends Activity {
 
         ScrollView sv=new ScrollView(this);editorScroll=sv;sv.setFillViewport(false);sv.setClipToPadding(false);LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(Ui.dp(this,18),Ui.dp(this,10),Ui.dp(this,18),Ui.dp(this,18));sv.addView(body);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
 
+        HorizontalScrollView editorSections=new HorizontalScrollView(this);
+        editorSections.setHorizontalScrollBarEnabled(false);
+        LinearLayout sectionLinks=new LinearLayout(this);
+        editorSections.addView(sectionLinks);
+        body.addView(editorSections,Ui.cardParams(this));
         LinearLayout timeHero=Ui.card(this);timeHero.setBackground(Ui.round(Ui.HERO_START,26,this));timeHero.setPadding(Ui.dp(this,20),Ui.dp(this,16),Ui.dp(this,20),Ui.dp(this,16));
         TextView timeHeader=Ui.sectionHeader(this,editorText("時刻と日付","Time and date","시간 및 날짜"));timeHeader.setTextColor(Ui.HERO_TEXT);timeHero.addView(timeHeader);
         LinearLayout timeControls=Ui.row(this);timeControls.setPadding(0,Ui.dp(this,2),0,0);
@@ -216,11 +221,24 @@ public class AlarmEditorActivity extends Activity {
         LinearLayout actionCard=Ui.card(this);
         Button test=Ui.ghostButton(this,I18n.tr(this,"このアラームをテスト"));test.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);test.setOnClickListener(v->showAlarmTest());actionCard.addView(test);
         if(alarmId>=1000){Button del=Ui.ghostButton(this,I18n.tr(this,"アラームを削除"));del.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);del.setTextColor(Ui.DANGER);del.setOnClickListener(v->Ui.dialogBuilder(this).setTitle(I18n.tr(this,"アラームを削除")).setMessage(I18n.tr(this,"このアラームだけ削除します。")).setNegativeButton(I18n.tr(this,"キャンセル"),null).setPositiveButton(I18n.tr(this,"削除"),(d,w)->{AlarmScheduler.cancelExtraAlarm(this,alarmId);AlarmProfiles.delete(this,alarmId);AlarmScheduler.reschedule(this);finish();}).show());actionCard.addView(del,Ui.gapTop(this,4));}body.addView(actionCard,Ui.cardParams(this));
+        addSectionLink(sectionLinks,timeHero,editorText("時刻","Time","시간"));
+        addSectionLink(sectionLinks,missionCard,editorText("解除方法","Dismissal","해제 방법"));
+        addSectionLink(sectionLinks,soundCard,editorText("音と振動","Sound","소리"));
+        addSectionLink(sectionLinks,notifyCard,editorText("通知","Alerts","알림"));
+        addSectionLink(sectionLinks,stopCard,editorText("自動停止","Auto stop","자동 중지"));
         LinearLayout saveBar=new LinearLayout(this);saveBar.setOrientation(LinearLayout.VERTICAL);saveBar.setBackgroundColor(Ui.BG);saveBar.setPadding(0,0,0,Ui.dp(this,10));saveBar.addView(Ui.divider(this));
         View saveGap=new View(this);saveBar.addView(saveGap,new LinearLayout.LayoutParams(-1,Ui.dp(this,8)));
         Button save=Ui.button(this,I18n.tr(this,"保存"),true);save.setMinHeight(Ui.dp(this,54));save.setOnClickListener(v->{if(saveDraft(true)!=null)finish();});LinearLayout.LayoutParams saveLp=new LinearLayout.LayoutParams(-1,Ui.dp(this,54));saveLp.setMargins(Ui.dp(this,18),0,Ui.dp(this,18),0);saveBar.addView(save,saveLp);root.addView(saveBar,new LinearLayout.LayoutParams(-1,-2));
         setContentView(root);
         Ui.applySystemBarInsets(this, root);
+    }
+
+    private void addSectionLink(LinearLayout links, View section, String title){
+        Button shortcut=Ui.ghostButton(this,title);
+        shortcut.setOnClickListener(v->editorScroll.smoothScrollTo(0,section.getTop()));
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-2,-2);
+        params.setMarginEnd(Ui.dp(this,6));
+        links.addView(shortcut,params);
     }
 
     private void pickDate(){
