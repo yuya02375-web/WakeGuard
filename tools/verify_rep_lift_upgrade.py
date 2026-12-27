@@ -605,8 +605,8 @@ def verify_background_run():
     open_run_screen()
     read_node("GPSで距離を、画面を閉じている間も計測します。", scroll=True, package=TRAINING)
     tap_label("屋外 GPS", scroll=True)
-    tap_label("今回の経路を端末に保存する", scroll=True)
-    tap_label("10分", scroll=True)
+    tap_settings_control("今回の経路を端末に保存する")
+    select_ten_minute_run_goal()
     tap_run_start()
     try:
         started = await_checkpoint(lambda value: value["phase"] == "running", "GPS never started")
@@ -725,6 +725,12 @@ def scroll_run_to_top():
         shell("input", "swipe", str(width // 2), str(height // 3), str(width // 2), str(height * 3 // 4), "250")
 
 
+def select_ten_minute_run_goal():
+    tap_settings_control("10分")
+    scroll_run_to_top()
+    read_node("屋外 GPS · 10分", package=TRAINING)
+
+
 def tap_run_start():
     scroll_run_to_top()
     tap_label("計測を始める", scroll=True)
@@ -737,7 +743,7 @@ def verify_location_denial():
         shell("pm", "clear-permission-flags", TRAINING, permission, "user-set", "user-fixed")
     launch(TRAINING)
     open_run_screen()
-    tap_label("10分", scroll=True)
+    select_ten_minute_run_goal()
     tap_run_start()
     tap(read_node(("DON'T ALLOW", "DON’T ALLOW", "Don't allow", "Don’t allow", "許可しない")))
     read_node("時間を計測中", exact=False, scroll=True)

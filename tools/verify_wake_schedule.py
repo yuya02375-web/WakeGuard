@@ -69,7 +69,7 @@ def main():
     await_condition(lambda: upcoming_action("wakeguard://alarm/1001/"), "Repeating alarm was not registered", 30)
     tap_label(("次のアラームを編集", "Edit next alarm"))
     read_node(("時刻と日付", "Time and date"))
-    tap_label(("解除方法", "Dismissal"))
+    tap_label(("解除方法", "Dismiss method"))
     read_node(("ミッションを選択", "Choose mission"), exact=False)
     shell("input", "keyevent", "KEYCODE_BACK")
     read_node(("次のアラームを編集", "Edit next alarm"))
