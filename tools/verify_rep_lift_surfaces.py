@@ -154,7 +154,7 @@ def verify_shortcuts():
     registered = shell("dumpsys", "shortcut")
     assert TRAINING in registered and "id=workout" in registered and "id=run" in registered, registered
     invoke_surface("OPEN_WORKOUT")
-    tap_label("始める", scroll=True)
+    tap_settings_control("始める")
     read_node("実績の回数", exact=False, package=TRAINING)
     invoke_surface("OPEN_RUN")
     read_node("計測を始める", package=TRAINING)

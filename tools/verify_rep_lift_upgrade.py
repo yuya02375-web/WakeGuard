@@ -733,7 +733,7 @@ def select_ten_minute_run_goal():
 
 def tap_run_start():
     scroll_run_to_top()
-    tap_label("計測を始める", scroll=True)
+    tap_settings_control("計測を始める")
 
 
 def verify_location_denial():
@@ -765,11 +765,10 @@ def verify_location_denial():
 def verify_background_intervals():
     launch(TRAINING)
     open_run_screen()
-    tap_label("区間を組む", scroll=True)
-    field = read_node("区間 1の秒数", exact=False, scroll=True)
-    assert field.get("class") == "android.widget.EditText", field.attrib
-    tap(field)
-    shell("input", "keyevent", "KEYCODE_MOVE_END", "KEYCODE_DEL", "KEYCODE_DEL")
+    tap_settings_control("区間を組む")
+    tap_settings_control("区間 1の秒数", exact=False)
+    assert "mInputShown=true" in shell("dumpsys", "input_method"), "Android keyboard did not open for interval duration"
+    shell("input", "keyevent", "KEYCODE_MOVE_END", *("KEYCODE_DEL",) * 5)
     shell("input", "text", "24")
     shell("input", "keyevent", "KEYCODE_BACK")
     tap_run_start()
@@ -802,7 +801,7 @@ def verify_background_intervals():
 def verify_distance_goal():
     launch(TRAINING)
     open_run_screen()
-    tap_label("3 km", scroll=True)
+    tap_settings_control("3 km")
     tap_run_start()
     started = await_checkpoint(lambda value: value["phase"] == "running", "Distance goal GPS never started")
     assert started["goalMeters"] == 3000 and not started["goalNotified"]
@@ -849,7 +848,7 @@ def verify_interval_denial():
         shell("pm", "clear-permission-flags", TRAINING, f"android.permission.{name}", "user-set", "user-fixed")
     launch(TRAINING)
     open_run_screen()
-    tap_label("ウォーク＆ラン", scroll=True)
+    tap_settings_control("ウォーク＆ラン")
     tap_run_start()
     tap(read_node(("DON'T ALLOW", "DON’T ALLOW", "Don't allow", "Don’t allow", "許可しない")))
     read_node("時間を計測中", exact=False, scroll=True)
