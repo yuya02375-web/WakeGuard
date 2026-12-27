@@ -36,11 +36,20 @@ public class AlarmEditorActivity extends Activity {
         if(savedDraft!=null)alarmId=savedDraft.getLong("alarmId",alarmId);
         if(alarmId>=1000L){draft=AlarmStore.find(this,alarmId);if(draft==null){Toast.makeText(this,editorText("このアラームはすでに削除されています","This alarm has already been deleted","이 알람은 이미 삭제되었습니다"),Toast.LENGTH_LONG).show();finish();return;}}
         else draft=alarmId<0?AlarmProfiles.defaults(this):AlarmProfiles.get(this,alarmId);
+        long requestedDay = getIntent().getLongExtra("newAlarmDay",0);
+        if (alarmId < 0 && requestedDay >= LocalDate.now().toEpochDay() && requestedDay <= 2932896L) {
+            draft.dayMask = 0;
+            draft.enabled = true;
+            draft.setDate(requestedDay);
+        }
         initialDraft=copyEntry(draft);
         if(savedDraft!=null)restoreDraft(savedDraft);
         selectedMission=AlarmStore.normalizeMission(draft.missionType);
         build();
         render();
+        if (savedDraft == null && alarmId < 0 && draft.calendarDay > 0) {
+            time.post(() -> time.performClick());
+        }
         if(savedDraft!=null){
             steps.setText(savedDraft.getString("stepsInput", ""));
             missionCount.setText(savedDraft.getString("countInput", ""));
@@ -144,6 +153,16 @@ public class AlarmEditorActivity extends Activity {
         clearDate.setTextColor(Ui.HERO_TEXT);
         clearDate.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         clearDate.setOnClickListener(v->applyDayPreset(0));
+        LinearLayout quickDates = Ui.row(this);
+        Button today = Ui.ghostButton(this, editorText("今日", "Today", "오늘"));
+        Button tomorrow = Ui.ghostButton(this, editorText("明日", "Tomorrow", "내일"));
+        today.setOnClickListener(v -> selectDate(LocalDate.now()));
+        tomorrow.setOnClickListener(v -> selectDate(LocalDate.now().plusDays(1)));
+        quickDates.addView(today, new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams tomorrowParams = new LinearLayout.LayoutParams(0,-2,1);
+        tomorrowParams.setMarginStart(Ui.dp(this,8));
+        quickDates.addView(tomorrow, tomorrowParams);
+        timeHero.addView(quickDates,Ui.gapTop(this,6));
         timeHero.addView(clearDate);
         TextView repeat=Ui.text(this,I18n.tr(this,"繰り返す曜日"),13,Ui.HERO_TEXT);timeHero.addView(repeat,Ui.gapTop(this,10));
         LinearLayout dayRow=new LinearLayout(this);String[]dn={"月","火","水","木","金","土","日"};for(int i=0;i<7;i++){
@@ -221,6 +240,7 @@ public class AlarmEditorActivity extends Activity {
         LinearLayout actionCard=Ui.card(this);
         Button test=Ui.ghostButton(this,I18n.tr(this,"このアラームをテスト"));test.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);test.setOnClickListener(v->showAlarmTest());actionCard.addView(test);
         if(alarmId>=1000){Button del=Ui.ghostButton(this,I18n.tr(this,"アラームを削除"));del.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);del.setTextColor(Ui.DANGER);del.setOnClickListener(v->Ui.dialogBuilder(this).setTitle(I18n.tr(this,"アラームを削除")).setMessage(I18n.tr(this,"このアラームだけ削除します。")).setNegativeButton(I18n.tr(this,"キャンセル"),null).setPositiveButton(I18n.tr(this,"削除"),(d,w)->{AlarmScheduler.cancelExtraAlarm(this,alarmId);AlarmProfiles.delete(this,alarmId);AlarmScheduler.reschedule(this);finish();}).show());actionCard.addView(del,Ui.gapTop(this,4));}body.addView(actionCard,Ui.cardParams(this));
+        enabled.setOnCheckedChangeListener((v,checked) -> refreshDaySummary());
         addSectionLink(sectionLinks,timeHero,editorText("時刻","Time","시간"));
         addSectionLink(sectionLinks,missionCard,editorText("解除方法","Dismissal","해제 방법"));
         addSectionLink(sectionLinks,soundCard,editorText("音と振動","Sound","소리"));
@@ -245,15 +265,18 @@ public class AlarmEditorActivity extends Activity {
         LocalDate today=LocalDate.now();
         LocalDate start=draft.calendarDay>0?LocalDate.ofEpochDay(draft.calendarDay):today;
         if(start.isBefore(today))start=today;
-        DatePickerDialog picker=new DatePickerDialog(this,(view,y,m,d)->{
-            applyDayPreset(0);
-            draft.setDate(LocalDate.of(y,m+1,d).toEpochDay());
-            enabled.setChecked(true);
-            refreshDaySummary();
-            if(draft.fixedAt<=System.currentTimeMillis())time.performClick();
-        },start.getYear(),start.getMonthValue()-1,start.getDayOfMonth());
+        DatePickerDialog picker=new DatePickerDialog(this,(view,y,m,d)->
+                selectDate(LocalDate.of(y,m+1,d)),start.getYear(),start.getMonthValue()-1,start.getDayOfMonth());
         picker.getDatePicker().setMinDate(today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli());
         picker.show();
+    }
+
+    private void selectDate(LocalDate day) {
+        applyDayPreset(0);
+        draft.setDate(day.toEpochDay());
+        enabled.setChecked(true);
+        refreshDaySummary();
+        if (dateError() != null) time.performClick();
     }
 
     private String dateError(){
@@ -279,9 +302,16 @@ public class AlarmEditorActivity extends Activity {
             updateDayPresetStyles();
             return;
         }
-        StringBuilder selected=new StringBuilder();String[]labels={"月","火","水","木","金","土","日"};
-        for(int i=0;i<days.length;i++)if(days[i]!=null&&days[i].isChecked()){if(selected.length()>0)selected.append("  ");selected.append(I18n.tr(this,labels[i]));}
-        daySummary.setText(selected.length()==0?I18n.tr(this,"曜日を選ばなければ1回だけ鳴ります"):selected.toString());
+        AlarmStore.Entry preview = copyEntry(draft);
+        preview.dayMask = currentDayMask();
+        preview.enabled = true;
+        preview.setDate(0);
+        long at = AlarmScheduler.nextTriggerMillis(this,preview);
+        String date = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).format(
+                java.time.format.DateTimeFormatter.ofPattern("M/d (EEE) HH:mm",I18n.locale(this)));
+        String caption = preview.oneShot() ? editorText("1回のみ", "Once", "한 번") :
+                editorText("次の予定", "Next", "다음 일정");
+        daySummary.setText(enabled.isChecked() ? caption + "   " + date : editorText("オフ", "Off", "꺼짐"));
         updateDayPresetStyles();
     }
 

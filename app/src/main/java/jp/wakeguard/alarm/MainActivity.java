@@ -52,6 +52,10 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b); Ui.prepareActivity(this); builtAppearanceKey=appearanceKey(); AlarmService.ensureNotificationChannel(this);
+        if (b != null) {
+            pendingDay = b.getLong("pendingDay");
+            openEditorAfterNotificationPermission = b.getBoolean("addingAlarm");
+        }
         buildUi();
     }
     @Override protected void onResume(){
@@ -158,11 +162,16 @@ public class MainActivity extends Activity {
         addIcon.setTint(Ui.ON_ACCENT);int addIconSize=Ui.dp(this,20);
         addIcon.setBounds(0,0,addIconSize,addIconSize);
         add.setCompoundDrawablePadding(Ui.dp(this,8));add.setCompoundDrawables(addIcon,null,null,null);
-        add.setOnClickListener(v->onAddAlarmClicked());
+        add.setOnClickListener(v->{ pendingDay=0; onAddAlarmClicked(); });
         LinearLayout addAction=new LinearLayout(this);
         addAction.setBackground(Ui.navigationSurface(this));
         addAction.setPadding(Ui.dp(this,18),Ui.dp(this,6),Ui.dp(this,18),Ui.dp(this,4));
-        addAction.addView(add,new LinearLayout.LayoutParams(-1,-2));root.addView(addAction);
+        Button agenda=Ui.ghostButton(this,localized("日付別","By date","날짜별"));
+        agenda.setOnClickListener(v->showAgenda(LocalDate.now()));
+        LinearLayout.LayoutParams agendaParams=new LinearLayout.LayoutParams(-2,-2);
+        agendaParams.setMarginEnd(Ui.dp(this,8));
+        addAction.addView(agenda,agendaParams);
+        addAction.addView(add,new LinearLayout.LayoutParams(0,-2,1));root.addView(addAction);
         root.addView(bottomNav());
         setContentView(root);
         Ui.applySystemBarInsets(this,root);
@@ -178,7 +187,78 @@ public class MainActivity extends Activity {
     private void openClock(String mode){
         Ui.launchNoAnimation(this, new Intent(this,ClockActivity.class).putExtra("mode",mode));
     }
-    private void edit(long id){startActivity(new Intent(this,AlarmEditorActivity.class).putExtra("alarmId",id));}
+    private long pendingDay;
+
+    private void edit(long id) {
+        Intent intent = new Intent(this, AlarmEditorActivity.class).putExtra("alarmId", id);
+        if (id < 0 && pendingDay > 0) intent.putExtra("newAlarmDay", pendingDay);
+        pendingDay = 0;
+        startActivity(intent);
+    }
+
+    private void showAgenda(LocalDate day) {
+        LocalDate today = LocalDate.now();
+        if (day.isBefore(today)) { showAgenda(today); return; }
+        Locale locale = I18n.locale(this);
+        String title = day.format(DateTimeFormatter.ofPattern("yyyy/M/d (EEE)", locale));
+        LinearLayout body = Ui.card(this);
+        LinearLayout nav = Ui.row(this);
+        Button previous = Ui.ghostButton(this, localized("前日", "Prev", "전날"));
+        previous.setEnabled(day.isAfter(today));
+        Button pick = Ui.ghostButton(this, localized("日付を選ぶ", "Pick date", "날짜 선택"));
+        Button next = Ui.ghostButton(this, localized("翌日", "Next", "다음 날"));
+        nav.addView(previous, new LinearLayout.LayoutParams(0,-2,1));
+        nav.addView(pick, new LinearLayout.LayoutParams(0,-2,1.6f));
+        nav.addView(next, new LinearLayout.LayoutParams(0,-2,1));
+        body.addView(nav);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        AlertDialog dialog = Ui.dialogBuilder(this).setTitle(title).setView(scroll)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(localized("この日に追加", "Add on this date", "이 날짜에 추가"), (d, which) -> {
+                    pendingDay = day.toEpochDay();
+                    onAddAlarmClicked();
+                }).create();
+        previous.setOnClickListener(v -> { dialog.dismiss(); showAgenda(day.minusDays(1)); });
+        next.setOnClickListener(v -> { dialog.dismiss(); showAgenda(day.plusDays(1)); });
+        pick.setOnClickListener(v -> {
+            DatePickerDialog picker = new DatePickerDialog(this, (view, year, month, date) -> {
+                dialog.dismiss();
+                showAgenda(LocalDate.of(year, month + 1, date));
+            }, day.getYear(), day.getMonthValue() - 1, day.getDayOfMonth());
+            picker.getDatePicker().setMinDate(today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli());
+            picker.show();
+        });
+        if (!AlarmScheduler.canScheduleExact(this)) {
+            body.addView(Ui.text(this, localized("正確なアラームの許可が必要です", "Exact alarm permission required", "정확한 알람 권한이 필요합니다"), 14, Ui.DANGER), Ui.gapTop(this,12));
+        }
+        TreeMap<Long, List<Button>> rows = new TreeMap<>();
+        for (AlarmStore.Entry alarm : AlarmProfiles.all(this)) {
+            if (!alarm.enabled) continue;
+            long at = AlarmScheduler.upcomingOn(this, alarm, day);
+            if (at <= 0) continue;
+            String time = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm", locale));
+            String name = alarm.label.trim();
+            Button row = Ui.ghostButton(this, time + (name.isEmpty() ? "" : "   " + name) + "\n" + scheduleLabel(alarm) + "   ›");
+            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            row.setOnClickListener(v -> { dialog.dismiss(); edit(alarm.id); });
+            rows.computeIfAbsent(at, k -> new ArrayList<>()).add(row);
+        }
+        if (rows.isEmpty()) {
+            body.addView(Ui.text(this, localized("この日の残りの通常アラームはありません", "No upcoming regular alarms on this date", "이 날짜에 남은 일반 알람이 없습니다"), 15, Ui.TEXT), Ui.gapTop(this,16));
+        }
+        for (List<Button> group : rows.values()) {
+            if (group.size() > 1) body.addView(Ui.text(this, localized("同じ時刻に複数の設定があります", "Multiple alarms at this time", "같은 시각에 여러 알람이 있습니다"), 13, Ui.ACCENT), Ui.gapTop(this,10));
+            for (Button row : group) body.addView(row, Ui.gapTop(this,8));
+        }
+        dialog.show();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putLong("pendingDay", pendingDay);
+        state.putBoolean("addingAlarm", openEditorAfterNotificationPermission);
+        super.onSaveInstanceState(state);
+    }
 
     private void onAddAlarmClicked(){
         if(Build.VERSION.SDK_INT<33||checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED){edit(-1);return;}

@@ -305,6 +305,17 @@ public final class AlarmScheduler {
         return -1L;
     }
 
+    static long upcomingOn(Context context, AlarmStore.Entry alarm, LocalDate day) {
+        if (!alarm.enabled) return -1L;
+        if (alarm.oneShot()) {
+            long at = nextTriggerMillis(context, alarm);
+            return at > 0 && Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().equals(day) ? at : -1L;
+        }
+        if (!selected(day, alarm.dayMask)) return -1L;
+        long at = day.atTime(alarm.hour, alarm.minute).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        return at > System.currentTimeMillis() ? at : -1L;
+    }
+
     public static long nextTriggerMillis(Context c, AlarmStore.Entry e) {
         if(e==null)return -1L; ZoneId zone=ZoneId.systemDefault(); Instant now=Instant.now();
         // Display-only calculation: OFF alarms still show when their configured time next arrives.

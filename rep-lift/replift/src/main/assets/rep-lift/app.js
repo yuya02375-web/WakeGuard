@@ -475,7 +475,7 @@ function weeklyCard() {
     <div class="week-core"><div class="week-ring" style="--progress:${Math.min(100, 100 * week.count / target)}%"><span><strong>${week.count}</strong><small> / ${target}日</small></span></div>
     <p>${week.count >= target ? "今週の目標を達成" : `あと <strong>${target - week.count}日</strong> で達成`}<small>${week.minutes}分の運動${week.distance > 0 ? ` · ${number(week.distance, 2)} km` : ""}</small></p></div>
     <div class="week-days" aria-label="今週の運動日">${week.sessions.map((day, index) =>
-      `<div class="week-day ${day.count ? "done" : ""} ${day.date === today ? "current" : ""}" aria-label="${days[index]}曜日 ${day.count ? "運動あり" : "運動なし"}"><span>${days[index]}</span><b aria-hidden="true">${day.count ? icon("check") : "·"}</b></div>`).join("")}</div>
+      `<${day.count ? `button type="button" data-action="history-day" data-day="${day.date}"` : "div"} class="week-day ${day.count ? "done" : ""} ${day.date === today ? "current" : ""}" aria-label="${days[index]}曜日 ${day.count ? "運動あり" : "運動なし"}"><span>${days[index]}</span><b aria-hidden="true">${day.count ? icon("check") : "·"}</b></${day.count ? "button" : "div"}>`).join("")}</div>
   </section>`;
 }
 
@@ -2009,6 +2009,7 @@ function runView() {
         <input type="checkbox" id="save-run-route" ${saveRunRoute ? "checked" : ""}>今回の経路を端末に保存する</label>` : ""}
       </section>
       ${runOptions()}
+      ${selectedRunGoal || selectedRunDistance || runPractice !== "free" ? button(selectedRunMode === "manual" ? "この内容で入力" : "この内容で計測開始", "start-run", { kind: "primary", glyph: "play" }) : ""}
       ${runSavedOptions()}
     </div>`;
   }
@@ -2270,10 +2271,43 @@ function runBests(run) {
     run.rollingTimes?.[distance] ? R.formatTime(run.rollingTimes[distance]) : "—")).join("")}</div>`;
 }
 
+function historyPeriod(days) {
+  if (!days) return { from: "", to: "" };
+  const start = new Date();
+  const to = localDay(start);
+  start.setDate(start.getDate() - days + 1);
+  return { from: localDay(start), to };
+}
+
+function historyRanges() {
+  const ranges = [[7, "直近7日"], [30, "30日"], [90, "90日"], [0, "全期間"]];
+  return `<div class="history-range" role="group" aria-label="集計期間">${ranges.map(([days, label]) => {
+    const range = historyPeriod(days);
+    const active = range.from === (historyDetails.from || "") && range.to === (historyDetails.to || "");
+    return button(label, "history-range", { kind: "ghost", extra: `data-days="${days}" aria-pressed="${active}"` });
+  }).join("")}</div>`;
+}
+
+function historyTotals(entries) {
+  const days = new Set(entries.map(entry => T.activityDay(entry)).filter(Boolean));
+  let seconds = 0, sets = 0, distance = 0;
+  for (const entry of entries) {
+    seconds += entry.duration || 0;
+    if (entry.type === "run") distance += entry.distance || 0;
+    else for (const item of entry.items) sets += item.sets.length;
+  }
+  const values = [["運動日", days.size + "日"], ["合計時間", R.formatTime(seconds)]];
+  if (historyFilter !== "runs") values.push(["セット", number(sets)]);
+  if (["all", "runs"].includes(historyFilter)) values.push(["距離", number(distance, 2) + " km"]);
+  return `<section class="history-totals" aria-live="polite"><h3>該当する記録 ${entries.length}件の合計</h3>
+    <dl>${values.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("")}</dl></section>`;
+}
+
 function entryList() {
   const entries = [
-    ...(historyFilter !== "runs" ? data.workouts.map((item) => ({ ...item, type: "workout" })) : []),
-    ...(historyFilter !== "workouts" ? data.runs.map((item) => ({ ...item, type: "run" })) : []),
+    ...(historyFilter !== "runs" ? data.workouts.filter(item => historyFilter === "all" ||
+      (historyFilter === "stretch" ? isMobilitySession(item) : !isMobilitySession(item))).map((item) => ({ ...item, type: "workout" })) : []),
+    ...(["all", "runs"].includes(historyFilter) ? data.runs.map((item) => ({ ...item, type: "run" })) : []),
   ].filter(entry => {
     const day = T.activityDay(entry);
     if (historyDetails.from && (!day || day < historyDetails.from) || historyDetails.to && (!day || day > historyDetails.to)) return false;
@@ -2297,14 +2331,14 @@ function entryList() {
     list.push(entry);
     byDay.set(day, list);
   }
-  return [...byDay].map(([day, records]) => `<section class="record-date-section">
+  return historyTotals(entries) + [...byDay].map(([day, records]) => `<section class="record-date-section">
     <h3 class="record-date-heading">${day ? displayDay(day) : "日付不明"}</h3>
     <div class="record-date-group">${recordRows(records)}</div></section>`).join("");
 }
 
 function historyFilters() {
   const fields = historyDetails;
-  return `<details class="history-filters" ${Object.values(fields).some(Boolean) ? "open" : ""}><summary>種目・器具・場所・期間で絞る</summary>
+  return `<details class="history-filters" ${[fields.exercise, fields.device, fields.place].some(Boolean) ? "open" : ""}><summary>種目・器具・場所・期間で絞る${fields.from || fields.to ? `<small>${escape(fields.from || "開始日なし")} 〜 ${escape(fields.to || "終了日なし")}</small>` : ""}</summary>
     <form data-form="history-details" class="setup-form"><div class="form-grid">
       ${select("exercise", "種目", { "": "すべて", ...Object.fromEntries(Object.values(T.catalog).map(ex => [ex.id, escape(ex.name)])) }, fields.exercise ?? "")}
       ${select("device", "器具", { "": "すべて", body: "器具なし", ...C.deviceNames, treadmill: "ランニングマシン" }, fields.device ?? "")}
@@ -2351,8 +2385,8 @@ function historyView() {
   const body = historyTab === "weekly" ? weeklyReportView() : historyTab === "trends" ? historyTrendsView() : `<div class="subgrid history-grid">
     <section class="card">
       ${section(historyTab === "activity" ? "運動の履歴" : "筋トレの自己ベスト")}
-      ${historyTab === "activity" ? historyFilters() : ""}
-      ${historyTab === "activity" ? `<div class="filter-row" role="group" aria-label="運動の種類">${[["all", "すべて"], ["workouts", "筋トレ"], ["runs", "ラン"]].map(([value, label]) => `<button class="chip ${historyFilter === value ? "active" : ""}" data-action="history-filter" data-value="${value}" aria-pressed="${historyFilter === value}">${label}</button>`).join("")}</div><div>${entryList()}</div>` : `<div>${exercisesBests(records.exercises)}</div>`}
+      ${historyTab === "activity" ? historyRanges() + historyFilters() : ""}
+      ${historyTab === "activity" ? `<div class="filter-row" role="group" aria-label="運動の種類">${[["all", "すべて"], ["workouts", "筋トレ"], ["runs", "ラン"], ["stretch", "ストレッチ"]].map(([value, label]) => `<button class="chip ${historyFilter === value ? "active" : ""}" data-action="history-filter" data-value="${value}" aria-pressed="${historyFilter === value}">${label}</button>`).join("")}</div><div>${entryList()}</div>` : `<div>${exercisesBests(records.exercises)}</div>`}
     </section>
     <div class="stack">${weeklyCard()}<section class="card">${section("ランの自己ベスト")}${runBests(records.run)}</section></div>
   </div>`;
@@ -2878,6 +2912,40 @@ function savedWorkoutReplacement(entry, item) {
   return original && original !== item.id && Object.hasOwn(T.catalog, original) ? `${escape(T.catalog[original].name)}の代わり` : "";
 }
 
+function repeatRecord({ type, id }) {
+  const entry = storedActivity(type, id);
+  if (!entry) return;
+  if (type === "run") {
+    closeDialog();
+    if (currentRun()) {
+      go("run");
+      notify("計測中のランを開きました。");
+      return;
+    }
+    startPlannedRun({ ...entry, name: entry.practice || "", courseSlotId: "",
+      mode: entry.mode || (entry.source === "gps" ? "outdoor" : "treadmill") });
+    return;
+  }
+  const routine = C.fromWorkout({ ...entry, items: entry.items.map(item => ({
+    ...item, sets: item.sets.filter(set => T.workingSet(set)),
+  })) }, "replay");
+  if (!routine) return notify("再利用できる本セットがありません。");
+  const available = new Set(C.availableExercises(currentProgram() ?? coachProfile(),
+    { ...resolvedTodayOptions(), includeMobility: true }).map(ex => ex.id));
+  const session = C.routineSession(routine);
+  const excluded = session.items.filter(item => !available.has(item.id));
+  const items = session.items.filter(item => available.has(item.id));
+  const plan = withNextStrengthTarget({ ...session, routineId: undefined, items, readiness: todayReadiness() });
+  const omitted = excluded.map(item => escape(T.catalog[item.id].name)).join("、");
+  openDialog("今日の内容を確認", `<p>${escape(session.title)}</p>
+    ${omitted ? `<p class="form-note">今日の器具・部位設定で外した種目　${omitted}</p>` : ""}
+    ${items.length ? `<p class="form-note">本セットをもとにした目安です。実績は新しく記録します。</p>
+      <div class="exercise-list">${workoutList(plan.items)}</div>` : "<p>今日の設定でできる種目がありません。</p>"}
+    <div class="dialog-actions">${items.length ? button("この内容で始める", "confirm", { kind: "primary" }) : ""}
+    ${button("記録に戻る", "record", { extra: `data-type="workout" data-id="${escape(id)}"` })}</div>`,
+    () => beginSession(plan));
+}
+
 function openRecord(type, id, evidence = null) {
   const entries = type === "run" ? data.runs : data.workouts;
   const entry = entries.find((item) => item.id === id);
@@ -2907,6 +2975,7 @@ function openRecord(type, id, evidence = null) {
   openDialog(type === "run" ? escape(entry.practice || "ラン") : escape(entry.title), time + content +
     (type === "run" ? recordRunGoal(entry) + comparisonMarkup(T.compareRun(entry, prior)) + lapMarkup(entry) + runRouteMarkup(entry) : workoutComparisonMarkup(T.compareWorkout(entry, prior))) +
     `${plan ? `<p class="form-note">${displayDay(plan.day)}の予定にひもづけ済み</p>` : ""}
+    <div class="action-row">${button(type === "run" ? "この設定でランを準備" : "このメニューでもう一度", "repeat-record", { kind: "primary", glyph: "play", extra: reference })}</div>
     <div class="action-row">${button("記録を修正", "edit-record", { glyph: "edit", extra: reference })}
       ${association ? button("予定にひもづける", "record-link", { kind: "ghost", extra: `${reference} data-slot="${escape(association.id)}"` }) : ""}
       ${button("記録を削除", "record-delete", { kind: "ghost", extra: reference })}
@@ -4505,6 +4574,11 @@ const actions = {
   "discard-run": () => openDialog("この計測を破棄しますか？", `<div class="dialog-actions">${button("破棄する", "confirm")}${button("計測を残す", "close", { kind: "primary" })}</div>`, () => { tracker.reset(); selectedCourseSlotId = ""; closeDialog(); paint(); }),
   "history-tab": ({ value }) => { historyTab = value; paint(); },
   "history-plan-scale": ({ value }) => { if (value === "week" || value === "month") { historyPlanScale = value; paint(); } },
+  "history-range": ({ days }) => {
+    historyDetails = { ...historyDetails, ...historyPeriod(Number(days)) };
+    paint();
+  },
+  "repeat-record": repeatRecord,
   "clear-history-details": () => { historyDetails = {}; paint(); },
   "history-filter": ({ value }) => { historyFilter = value; paint(); },
   "history-weeks": ({ weeks }) => { historyWeeks = Number(weeks) === 12 ? 12 : 4; paint(); },
