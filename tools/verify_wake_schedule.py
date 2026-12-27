@@ -68,7 +68,7 @@ def main():
     await_condition(lambda: upcoming_action(calendar), "Calendar alarm was not registered", 30)
     await_condition(lambda: upcoming_action("wakeguard://alarm/1001/"), "Repeating alarm was not registered", 30)
     tap_label(("日付別", "By date"))
-    read_node(("この日に追加", "Add on this date"))
+    read_node(("この日に追加", "Add on this date", "ADD ON THIS DATE"))
     tap_label(("翌日", "Next"))
     read_node("Repeat check", exact=False)
     shell("input", "keyevent", "KEYCODE_BACK")
