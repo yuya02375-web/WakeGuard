@@ -3355,11 +3355,14 @@ function todayMenuDialog() {
   todayMenuDraft = todayMenuOptions();
   const { settings, plan } = todayMenuDraft;
   openDialog("今日のメニューを変更", `<form data-form="today-menu-save" class="setup-form today-menu-edit">
-    <div class="today-menu-conditions" data-today-conditions>${todayMenuTime(settings.minutes)}
-      <details class="today-advanced"><summary>部位・器具・今日の調子</summary>
+    <div class="today-menu-conditions" data-today-conditions>
+      ${button("部位・器具・今日の調子", "today-advanced", { kind: "ghost", extra: 'aria-controls="today-advanced" aria-expanded="false"' })}
+      <div class="today-advanced" id="today-advanced" hidden>
         ${selectionFields(settings)}
         ${select("readiness", "今日の調子", readinessNames, plan.readiness ?? "normal")}
-      </details></div>
+      </div>
+      ${todayMenuTime(settings.minutes)}
+    </div>
     <div data-today-preview class="home33-condition-preview">${todayMenuChoices(todayMenuDraft)}</div>
     <p class="field-error" data-field-error="menu" role="alert" hidden></p>
     <div class="dialog-actions today-menu-commit">
@@ -4409,6 +4412,11 @@ const actions = {
   },
   "today-menu": () => todayMenuDialog(),
   "today-time-preset": ({ minutes }, control) => chooseTodayTime(minutes, control),
+  "today-advanced": (_, control) => {
+    const settings = control.form.querySelector("#today-advanced");
+    settings.hidden = !settings.hidden;
+    control.setAttribute("aria-expanded", String(!settings.hidden));
+  },
   "today-mobility": () => document.querySelector(".mobility-menu")?.scrollIntoView({ block: "start" }),
   "open-planned-day": ({ day }) => { selectedPlanDay = day; go("plans"); },
   "associate-result-plan": () => associateResultPlan(),

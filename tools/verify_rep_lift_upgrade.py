@@ -17,7 +17,7 @@ from verify_rep_lift_link import (
 )
 
 BASELINE = "test-apks/REP-LIFT-3.3.1.apk"
-RELEASE = "android-release/REP-LIFT-3.11.0.apk"
+RELEASE = "android-release/REP-LIFT-3.11.1.apk"
 CHECKPOINT = f"/data/user/0/{TRAINING}/shared_prefs/gps_run.xml"
 GOAL_SECONDS = 600
 GOAL_NOTIFICATION_ID = 7331
@@ -72,7 +72,7 @@ def verify_upgrade():
         paused = pause_baseline_run()
 
         adb("install", "-r", RELEASE)
-        assert "versionName=3.11.0" in shell("dumpsys", "package", TRAINING)
+        assert "versionName=3.11.1" in shell("dumpsys", "package", TRAINING)
         launch(TRAINING)
         tap_label("筋トレを再開")
         read_node("1セット目 · 7回", exact=False, scroll=True)
@@ -206,7 +206,6 @@ def verify_mobile_actions():
         read_node("運動を記録しました", exact=False, scroll=True)
         tap_label("今日")
         tap_settings_control("内容を変える")
-        tap_label("10分", scroll=True)
         tap_label("部位・器具・今日の調子", scroll=True)
         tap_label("胸", scroll=True)
         tap_label("ダンベル", scroll=True)

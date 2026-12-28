@@ -204,9 +204,9 @@ button.week-day {
   margin-block: 10px;
   padding-block: 10px;
 }
-.today-advanced summary {
-  min-height: 28px;
-  font-weight: 700;
-  cursor: pointer;
+.today-menu-conditions > [data-action="today-advanced"] {
+  width: 100%;
+  min-height: 48px;
+  margin-block-end: 8px;
 }
-.today-advanced[open] > :not(summary) { margin-block-start: 10px; }
+.today-advanced > * + * { margin-block-start: 10px; }
