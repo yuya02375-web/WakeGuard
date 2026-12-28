@@ -144,6 +144,20 @@ def verify_upgraded_run(paused):
     print("Verified the signed upgrade restores and saves the same paused baseline GPS run, distance and manual lap", flush=True)
 
 
+def select_compact_checkbox(label):
+    tap_settings_control(label)
+    for _ in range(3):
+        nodes = visible_nodes()
+        checkbox = next((item for item in nodes if item.get("checkable") == "true"
+                         and label_matches(item, label, True) and has_screen_bounds(item)), None)
+        if checkbox is not None and checkbox.get("checked") == "true":
+            return
+        if checkbox is not None:
+            tap(checkbox)
+        time.sleep(0.3)
+    raise AssertionError(f"Checkbox was not selected: {label}")
+
+
 def verify_mobile_actions():
     adb("install", "-r", RELEASE)
     adb("install", "-r", "test-apks/replift-rest-test.apk")
@@ -186,8 +200,8 @@ def verify_mobile_actions():
         tap_label("今日")
         tap_settings_control("内容を変える")
         tap_settings_control("部位・器具・今日の調子")
-        tap_settings_control("胸")
-        tap_settings_control("ダンベル")
+        select_compact_checkbox("胸")
+        select_compact_checkbox("ダンベル")
         tap_label("今日のメニューに反映", scroll=True)
         read_node("結果を見る", package=TRAINING)
         read_node("次の筋トレ", scroll=True, package=TRAINING)
