@@ -231,3 +231,16 @@
 /* IGNIDO Wake 1.9.5 sound picker stability */
 "sound.stopPreview" = "Stop Preview";
 "sound.selection.help" = "Selecting a sound keeps this screen open. Preview any sound with the play button, then go back and save.";
+
+"最初のアラームを追加" = "Add your first alarm";
+"次のアラーム" = "Next alarm";
+"日付別の予定" = "Alarms by date";
+"明日のアラーム" = "Tomorrow’s alarms";
+"設定されているアラーム" = "Scheduled alarms";
+"この日の予定はありません" = "No alarms scheduled for this day";
+"この日に追加" = "Add on this date";
+"7日間の予定" = "Seven-day schedule";
+"指定日に一度だけ" = "Once on a specific date";
+"明日にする" = "Set for tomorrow";
+"現在より後の有効な日時を選んでください" = "Choose a valid date and time in the future";
+"システムアラームとして鳴らすために必要です。" = "Required for alarms to ring through the system.";

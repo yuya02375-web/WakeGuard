@@ -35,6 +35,12 @@ struct AlarmListView: View {
                                 }
                             }
                         }
+                        if store.alarms.isEmpty {
+                            Button { showingAdd = true } label: {
+                                Label("最初のアラームを追加", systemImage: "plus.circle")
+                                    .frame(minHeight: 44, alignment: .leading)
+                            }
+                        }
                         NavigationLink("日付別の予定") { AlarmAgendaView() }
                         NavigationLink("明日のアラーム") { AlarmAgendaView(tomorrow: true) }
                     }
@@ -124,11 +130,14 @@ struct AlarmListView: View {
                 .scrollContentBackground(.hidden)
             }
             .navigationTitle("アラーム")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { showingSettings = true } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("設定")
                         .tint(IgnidoTheme.ember)
                     Button { showingAdd = true } label: { Image(systemName: "plus").fontWeight(.semibold) }
+                        .accessibilityLabel("アラームを追加")
                         .tint(IgnidoTheme.ember)
                 }
             }
