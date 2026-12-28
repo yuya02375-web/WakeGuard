@@ -188,7 +188,7 @@ def verify_mobile_actions():
         tap_settings_control("部位・器具・今日の調子")
         tap_settings_control("胸")
         tap_settings_control("ダンベル")
-        tap_settings_control("今日のメニューに反映")
+        tap_label("今日のメニューに反映", scroll=True)
         read_node("結果を見る", package=TRAINING)
         read_node("次の筋トレ", scroll=True, package=TRAINING)
         read_node("ダンベルフロアプレス", exact=False, scroll=True, package=TRAINING)
