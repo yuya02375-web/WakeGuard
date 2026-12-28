@@ -430,7 +430,7 @@ globalThis.__repliftWakeGuardActivityAck = async ack => {
 };
 
 function shell() {
-  const immersive = ["session", "plan-setup", "plan-preview", "plan-day-edit", "focus"].includes(view) ||
+  const immersive = ["session", "plan-setup", "plan-preview", "plan-day-edit", "focus", "today-menu"].includes(view) ||
     (view === "run" && ["running", "paused"].includes(runState?.phase));
   document.body.dataset.screen = view;
   document.body.classList.toggle("immersive", immersive);
