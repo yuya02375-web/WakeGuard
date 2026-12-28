@@ -12,6 +12,7 @@ permissions:
 jobs:
   iphone:
     runs-on: macos-26
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -51,6 +52,7 @@ jobs:
           path: ios/*-unsigned.ipa*
           if-no-files-found: error
       - name: Verify on an iPhone simulator
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           simulator=$(xcrun simctl list devices booted -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next((x["udid"] for group in d.values() for x in group if x["name"].startswith("iPhone")), ""))')

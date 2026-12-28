@@ -65,7 +65,7 @@ final class TrainingAssets: NSObject, WKURLSchemeHandler {
 }
 
 @MainActor
-final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, CLLocationManagerDelegate {
+final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, @preconcurrency CLLocationManagerDelegate {
     weak var view: WKWebView?
     private lazy var location: CLLocationManager = {
         let manager = CLLocationManager()
@@ -77,7 +77,7 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
     private var tracking = false
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
-                               replyHandler: @escaping (Any?, String?) -> Void) {
+                               replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.scheme == "replift",
               message.frameInfo.request.url?.host == "app",
               let request = message.body as? [String: Any], let action = request["op"] as? String else {
