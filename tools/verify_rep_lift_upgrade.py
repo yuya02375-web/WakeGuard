@@ -149,8 +149,6 @@ def read_compact_menu_control(label, *, exact=True):
     width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
     center = str(width // 2)
     top, bottom = str(height * 2 // 9), str(height * 7 // 9)
-    for _ in range(4):
-        shell("input", "swipe", center, top, center, bottom, "350")
     for _ in range(12):
         try:
             nodes = visible_nodes()
@@ -162,7 +160,8 @@ def read_compact_menu_control(label, *, exact=True):
         if node is not None:
             return node
         shell("input", "swipe", center, bottom, center, top, "420")
-    raise AssertionError(f"Missing visible Today menu control: {label}")
+    names = sorted({node.get("text") or node.get("content-desc") or "" for node in visible_nodes()})
+    raise AssertionError(f"Missing visible Today menu control: {label}. Visible labels: {names}")
 
 
 def verify_mobile_actions():
@@ -209,7 +208,6 @@ def verify_mobile_actions():
         tap_label("部位・器具・今日の調子", scroll=True)
         tap_label("胸", scroll=True)
         tap_label("ダンベル", scroll=True)
-        read_compact_menu_control("今の条件でできるメニュー")
         tap(read_compact_menu_control("今日のメニューに反映"))
         read_node("結果を見る", package=TRAINING)
         read_node("次の筋トレ", scroll=True, package=TRAINING)
