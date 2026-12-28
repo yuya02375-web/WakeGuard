@@ -293,7 +293,7 @@ const todayProgramSlot = () => C.slotForToday(currentProgram(), data.workouts, T
 function todayPlan(options = resolvedTodayOptions()) {
   const profile = coachProfile();
   const starter = !data.configured && !data.workouts.length && !options.placeId &&
-    !options.devices?.length && !options.regions?.length && options.readiness === "normal";
+    !options.devices?.length && !options.regions?.length && !options.minutes && options.readiness === "normal";
   if (!starter) return C.buildToday(profile, { ...options, expandedCatalog: true }, data.workouts);
   const items = ["squat", "kneePushup", "bridge"].map(id => ({ id, sets: 1, target: 6, weight: 0 }));
   return { title: "器具なしの全身メニュー", equipment: "body", readiness: "normal", rest: 45, items };
@@ -329,9 +329,10 @@ const displayedPlan = (override = {}, slot = todayProgramSlot()) => {
 const activityLabel = (entry) => T.activityDay(entry) ? formatDate(`${T.activityDay(entry)}T12:00:00`) : "日付不明";
 
 async function updateToday(fields) {
-  if (!await saveData({ ...data, today: { ...todayOptions(), ...fields, day: localDay(Date.now()) } })) return;
+  if (!await saveData({ ...data, today: { ...todayOptions(), ...fields, day: localDay(Date.now()) } })) return false;
   closeDialog();
   paint();
+  return true;
 }
 
 function addSharedDay(next, day) {
@@ -545,7 +546,7 @@ function todayView() {
     : next ? `次は${displayDay(next.day)} · ${next.kind === "run" ? "ラン" : "筋トレ"}`
     : scheduledRun ? describeCourseRun(slot.run)
     : partial ? (progress.status === "unknown" ? "記録を確認して続きから再開できます" : `本番 ${progress.completedSets}／${progress.totalSets}セット実施 · 残り${plannedSets}セット`)
-    : plan?.items.length ? `${plan.items.length}種目 · ${plannedSets}セット${plan.estimatedSeconds > 0 ? ` · 約${compactSeconds(plan.estimatedSeconds)}` : ""}` : plan ? "この部位でできる種目がありません" : "";
+    : plan?.items.length ? menuEstimate(plan.items, plan.rest) : plan ? "この部位でできる種目がありません" : "";
   const menu = plan?.items.map(item => {
     const exercise = T.catalog[item.id];
     return `<li><strong>${escape(exercise.name)}${item.replacementFor ? `<small> ${escape(T.catalog[item.replacementFor].name)}の代わり</small>` : ""}</strong><span>${usesSides(exercise) ? "片側 " : ""}${item.target}${unit(exercise)} × ${item.sets}${item.weight ? ` · ${number(item.weight)} kg` : ""}</span></li>`;
@@ -571,8 +572,9 @@ function todayView() {
           ${showShort ? `<div class="home33-option"><p>${shortItems.map(item => escape(T.catalog[item.id].name)).join("・")}を各1セット</p>${button("短縮版で始める", "start-plan-short", { kind: "ghost" })}</div>` : ""}
           ${previous ? `<div class="home33-option"><p>${escape(previous.name)} · ${previous.items.length}種目</p>${button("前回と同じ", "routine-previous", { kind: "ghost" })}</div>` : ""}
         </div>` : ""}
-        ${plan ? `<div class="home33-menu">${menu.length ? `<h2>${showExtraMenu ? "次の筋トレ" : "今日のメニュー"}</h2><ul class="today-menu">${menu.join("")}</ul>` : todayAvailableAlternative()}
-          ${linkButton("ランの準備", "run", "run")}</div>` : ""}
+        ${plan ? `<div class="home33-menu">${menu.length ? `<h2>${showExtraMenu ? "次の筋トレ" : "今日のメニュー"}</h2><ul class="today-menu">${menu.join("")}</ul>` : todayAvailableAlternative()}</div>` : ""}
+        ${!run && !draft ? `<div class="home33-quick-actions">${linkButton("ランの準備", "run", "run")}
+          ${button("ストレッチを選ぶ", "today-mobility", { kind: "ghost" })}</div>` : ""}
       </article>
       ${weeklyCard()}
       ${mobilityMenu(true)}
@@ -3312,6 +3314,12 @@ function todayMenuOptions(options = null) {
   return { options, settings, plan, candidates };
 }
 
+function menuEstimate(items, rest) {
+  const sets = items.reduce((sum, item) => sum + item.sets, 0);
+  const time = T.estimatedSeconds(items, rest);
+  return `${items.length}種目 · ${sets}セット${time > 0 ? ` · 約${compactSeconds(time)}` : ""}`;
+}
+
 function todayMenuChoices({ options, plan, candidates }) {
   const replacementFields = plan.items.map((item, index) => {
     const current = T.catalog[item.id];
@@ -3320,44 +3328,74 @@ function todayMenuChoices({ options, plan, candidates }) {
     const prescription = `${item.target}${unit(current)} × ${item.sets}${item.weight ? ` · ${number(item.weight)} kg` : ""}`;
     return `<div class="today-menu-choice">${select(`exercise-${index}`, `種目 ${index + 1}`, exercises, item.id)}<small>${prescription}</small></div>`;
   }).join("");
-  return replacementFields ? `<fieldset class="choice-field"><legend>今の条件でできるメニュー</legend>${replacementFields}</fieldset>` :
+  return replacementFields ? `<fieldset class="choice-field"><legend>今の条件でできるメニュー</legend>
+    <p class="today-menu-estimate">${menuEstimate(plan.items, plan.rest)}</p>${replacementFields}</fieldset>` :
     todayAvailableAlternative(resolvedTodayOptions(options ?? {}));
 }
 
 let todayMenuDraft = null;
+let savingTodayMenu = false;
+
+function todayMenuTime(minutes) {
+  return `<fieldset class="choice-field"><legend>今日は何分くらい？</legend>
+    <div class="today-time-presets">${[[0, "指定なし"], [10, "10分"], [20, "20分"], [30, "30分"]].map(([value, label]) =>
+      button(label, "today-time-preset", { kind: "ghost", extra: `data-minutes="${value}" aria-pressed="${value === (minutes ?? 0)}"` })).join("")}</div>
+    <label class="field"><span>分数を入力</span><input name="minutes" type="number" min="1" step="1" inputmode="numeric" value="${escape(minutes ?? "")}"></label>
+    <small>メニューを組むための目安です。運動中もセットを追加できます。</small>
+  </fieldset>`;
+}
+
+function chooseTodayTime(minutes, control) {
+  const form = control.form;
+  form.elements.minutes.value = Number(minutes) || "";
+  updateTodayMenuPreview(form);
+}
 
 function todayMenuDialog() {
   todayMenuDraft = todayMenuOptions();
   const { settings, plan } = todayMenuDraft;
   openDialog("今日のメニューを変更", `<form data-form="today-menu-save" class="setup-form today-menu-edit">
-    <div class="today-menu-conditions" data-today-conditions>${selectionFields(settings)}
-      ${select("readiness", "今日の調子", readinessNames, plan.readiness ?? "normal")}</div>
+    <div class="today-menu-conditions" data-today-conditions>${todayMenuTime(settings.minutes)}
+      <details class="today-advanced"><summary>部位・器具・今日の調子</summary>
+        ${selectionFields(settings)}
+        ${select("readiness", "今日の調子", readinessNames, plan.readiness ?? "normal")}
+      </details></div>
     <div data-today-preview class="home33-condition-preview">${todayMenuChoices(todayMenuDraft)}</div>
     <p class="field-error" data-field-error="menu" role="alert" hidden></p>
-    <div class="dialog-actions today-menu-commit"><button class="button primary" type="submit" ${plan.items.length ? "" : "disabled"}>今日のメニューに反映</button></div>
+    <div class="dialog-actions today-menu-commit">
+      <button class="button primary" type="submit" value="start" ${plan.items.length ? "" : "disabled"}>この内容で始める</button>
+      <button class="button secondary" type="submit" value="apply" ${plan.items.length ? "" : "disabled"}>今日のメニューに反映</button>
+    </div>
     </form>`);
 }
 
 function updateTodayMenuPreview(form) {
   const values = readSetupFields(form);
+  const place = selectedPlace();
+  const placeDevices = place ? C.placeOptions(place).devices : [];
+  const sameDevices = place && placeDevices.length === values.devices.length &&
+    values.devices.every(device => placeDevices.includes(device));
   const options = { regions: values.regions, devices: values.devices, regionMode: values.regionMode,
-    readiness: values.readiness, placeId: null, menuItems: null };
+    readiness: values.readiness, minutes: values.minutes, placeId: sameDevices ? place.id : null, menuItems: null };
   const preview = form.querySelector("[data-today-preview]");
-  const apply = form.querySelector('[type="submit"]');
+  const submit = form.querySelectorAll('[type="submit"]');
+  for (const preset of form.querySelectorAll("[data-action=today-time-preset]")) {
+    preset.setAttribute("aria-pressed", String(Number(preset.dataset.minutes) === (values.minutes ?? 0)));
+  }
   if (!preview) return;
   if (values.regionMode === "only" && !values.regions.length) {
     todayMenuDraft = null;
-    apply.disabled = true;
+    for (const control of submit) control.disabled = true;
     preview.textContent = "鍛えたい部位を選ぶと候補が表示されます。";
     return;
   }
   todayMenuDraft = todayMenuOptions(options);
-  apply.disabled = !todayMenuDraft.plan.items.length;
+  for (const control of submit) control.disabled = !todayMenuDraft.plan.items.length;
   preview.innerHTML = todayMenuChoices(todayMenuDraft);
 }
 
-function saveTodayMenu(form) {
-  if (!todayMenuDraft?.plan.items.length) return;
+async function saveTodayMenu(form, start) {
+  if (savingTodayMenu || !todayMenuDraft?.plan.items.length) return;
   const { options, plan, candidates } = todayMenuDraft;
   const fields = new FormData(form);
   const ids = plan.items.map((_, index) => fields.get(`exercise-${index}`));
@@ -3376,7 +3414,12 @@ function saveTodayMenu(form) {
     return { id, sets: item.sets, target: target.target, weight: target.weight ?? 0,
       ...(item.plannedItemId ? { plannedItemId: item.plannedItemId } : {}) };
   });
-  return updateToday({ ...options, menuItems: items });
+  savingTodayMenu = true;
+  try {
+    if (await updateToday({ ...options, menuItems: items }) && start) await startPlan();
+  } finally {
+    savingTodayMenu = false;
+  }
 }
 
 function startPlan(short = false) {
@@ -4365,6 +4408,8 @@ const actions = {
     requestAnimationFrame(() => $("#mobility-menu")?.scrollIntoView({ block: "start" }));
   },
   "today-menu": () => todayMenuDialog(),
+  "today-time-preset": ({ minutes }, control) => chooseTodayTime(minutes, control),
+  "today-mobility": () => document.querySelector(".mobility-menu")?.scrollIntoView({ block: "start" }),
   "open-planned-day": ({ day }) => { selectedPlanDay = day; go("plans"); },
   "associate-result-plan": () => associateResultPlan(),
   "resume-result-workout": resumeResultWorkout,
@@ -4709,7 +4754,7 @@ document.addEventListener("submit", async (event) => {
   if (form.dataset.form === "edit-set") return saveSetEdit(form);
   if (form.dataset.form === "session-mode") return saveSessionMode(form);
   if (form.dataset.form === "coach-setup") return previewCoachSetup(form);
-  if (form.dataset.form === "today-menu-save") return saveTodayMenu(form);
+  if (form.dataset.form === "today-menu-save") return saveTodayMenu(form, event.submitter?.value === "start");
   if (form.dataset.form === "focus") return previewFocus(form);
   if (form.dataset.form === "add-exercise") return appendExercise(form);
   if (form.dataset.form === "coach-move") return updateCoachSlot(form.dataset.id, new FormData(form).get("day"));

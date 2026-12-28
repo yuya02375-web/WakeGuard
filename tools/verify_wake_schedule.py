@@ -10,7 +10,7 @@ from datetime import datetime, date, timedelta
 from xml.etree import ElementTree
 
 from verify_rep_lift_link import (
-    WAKE, WAKEGUARD_APK, adb, launch, read_node, root_test_emulator, shell, tap_label,
+    WAKE, WAKEGUARD_APK, adb, launch, read_node, root_test_emulator, shell, tap, tap_label,
     write_test_preferences,
 )
 
@@ -67,9 +67,14 @@ def main():
     launch(WAKE)
     await_condition(lambda: upcoming_action(calendar), "Calendar alarm was not registered", 30)
     await_condition(lambda: upcoming_action("wakeguard://alarm/1001/"), "Repeating alarm was not registered", 30)
-    tap_label(("日付別", "By date"))
+    tomorrow = read_node(("明日のアラーム", "Tomorrow's alarms"), exact=False)
+    tap(tomorrow)
+    tap_label(("7日間の予定", "7-day schedule"))
     read_node(("この日に追加", "Add on this date", "ADD ON THIS DATE"))
-    tap_label(("翌日", "Next"))
+    tap_label(("7日間の予定", "7-day schedule"))
+    tap(read_node("Repeat check", exact=False))
+    read_node(("時刻と日付", "Time and date"))
+    shell("input", "keyevent", "KEYCODE_BACK")
     read_node("Repeat check", exact=False)
     shell("input", "keyevent", "KEYCODE_BACK")
     print("Verified tomorrow's repeating alarm in the date browser.", flush=True)

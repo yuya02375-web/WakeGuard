@@ -23,6 +23,7 @@ public class MainActivity extends Activity {
     private android.widget.GridLayout tileGrid;
     private int tileColumnCount=2;
     private TextView nextText,nextMeta;
+    private Button tomorrowAction;
     private LinearLayout heroContent;
     private TextView emptyHeading;
     private StreakCompanionView dragonCompanion;
@@ -54,6 +55,7 @@ public class MainActivity extends Activity {
         super.onCreate(b); Ui.prepareActivity(this); builtAppearanceKey=appearanceKey(); AlarmService.ensureNotificationChannel(this);
         if (b != null) {
             pendingDay = b.getLong("pendingDay");
+            if (b.containsKey("agendaReturnDay")) agendaReturnDay = LocalDate.ofEpochDay(b.getLong("agendaReturnDay"));
             openEditorAfterNotificationPermission = b.getBoolean("addingAlarm");
         }
         buildUi();
@@ -147,6 +149,9 @@ public class MainActivity extends Activity {
         nextEdit=Ui.ghostButton(this,localized("次のアラームを編集","Edit next alarm","다음 알람 편집"));
         nextEdit.setOnClickListener(v->{if(nextEditableId>0)edit(nextEditableId);});
         nextCard.addView(nextEdit,Ui.gapTop(this,8));
+        tomorrowAction=Ui.ghostButton(this, "");
+        tomorrowAction.setOnClickListener(v->showAgenda(LocalDate.now().plusDays(1)));
+        nextCard.addView(tomorrowAction,Ui.gapTop(this,6));
         addDragonGrowthSummary(nextCard);
         LinearLayout.LayoutParams nextLp=new LinearLayout.LayoutParams(-1,-2);
         nextLp.setMargins(Ui.dp(this,16),Ui.dp(this,6),Ui.dp(this,16),Ui.dp(this,5));
@@ -187,13 +192,24 @@ public class MainActivity extends Activity {
     private void openClock(String mode){
         Ui.launchNoAnimation(this, new Intent(this,ClockActivity.class).putExtra("mode",mode));
     }
+    private static final int EDIT_FROM_AGENDA = 42;
     private long pendingDay;
+    private LocalDate agendaReturnDay;
 
     private void edit(long id) {
         Intent intent = new Intent(this, AlarmEditorActivity.class).putExtra("alarmId", id);
         if (id < 0 && pendingDay > 0) intent.putExtra("newAlarmDay", pendingDay);
         pendingDay = 0;
-        startActivity(intent);
+        if (agendaReturnDay != null) startActivityForResult(intent, EDIT_FROM_AGENDA);
+        else startActivity(intent);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
+        super.onActivityResult(requestCode, resultCode, result);
+        if (requestCode != EDIT_FROM_AGENDA || agendaReturnDay == null) return;
+        LocalDate day = agendaReturnDay;
+        agendaReturnDay = null;
+        list.post(() -> showAgenda(day));
     }
 
     private void showAgenda(LocalDate day) {
@@ -216,6 +232,7 @@ public class MainActivity extends Activity {
         AlertDialog dialog = Ui.dialogBuilder(this).setTitle(title).setView(scroll)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(localized("この日に追加", "Add on this date", "이 날짜에 추가"), (d, which) -> {
+                    agendaReturnDay = day;
                     pendingDay = day.toEpochDay();
                     onAddAlarmClicked();
                 }).create();
@@ -229,19 +246,20 @@ public class MainActivity extends Activity {
             picker.getDatePicker().setMinDate(today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli());
             picker.show();
         });
+        List<AlarmStore.Entry> alarms = AlarmProfiles.all(this);
+        addAgendaWeek(body, dialog, day, today, alarms);
         if (!AlarmScheduler.canScheduleExact(this)) {
             body.addView(Ui.text(this, localized("正確なアラームの許可が必要です", "Exact alarm permission required", "정확한 알람 권한이 필요합니다"), 14, Ui.DANGER), Ui.gapTop(this,12));
         }
         TreeMap<Long, List<Button>> rows = new TreeMap<>();
-        for (AlarmStore.Entry alarm : AlarmProfiles.all(this)) {
-            if (!alarm.enabled) continue;
+        for (AlarmStore.Entry alarm : alarms) {
             long at = AlarmScheduler.upcomingOn(this, alarm, day);
             if (at <= 0) continue;
             String time = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm", locale));
             String name = alarm.label.trim();
             Button row = Ui.ghostButton(this, time + (name.isEmpty() ? "" : "   " + name) + "\n" + scheduleLabel(alarm) + "   ›");
             row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            row.setOnClickListener(v -> { dialog.dismiss(); edit(alarm.id); });
+            row.setOnClickListener(v -> { agendaReturnDay = day; dialog.dismiss(); edit(alarm.id); });
             rows.computeIfAbsent(at, k -> new ArrayList<>()).add(row);
         }
         if (rows.isEmpty()) {
@@ -254,8 +272,42 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
+    private void addAgendaWeek(LinearLayout body, AlertDialog dialog, LocalDate selected, LocalDate today, List<AlarmStore.Entry> alarms) {
+        LinearLayout week = new LinearLayout(this);
+        week.setOrientation(LinearLayout.VERTICAL);
+        LocalDate start = selected.minusDays(3).isBefore(today) ? today : selected.minusDays(3);
+        DateTimeFormatter format = DateTimeFormatter.ofPattern("M/d EEE", I18n.locale(this));
+        for (int offset = 0; offset < 7; offset++) {
+            LocalDate day = start.plusDays(offset);
+            long count = alarms.stream().filter(alarm -> AlarmScheduler.upcomingOn(this, alarm, day) > 0).count();
+            String label = day.format(format) + "   ·   " + agendaCount(count);
+            Button row = day.equals(selected) ? Ui.button(this,label,true) : Ui.ghostButton(this,label);
+            row.setSelected(day.equals(selected));
+            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            if (!day.equals(selected)) row.setOnClickListener(v -> { dialog.dismiss(); showAgenda(day); });
+            week.addView(row, Ui.gapTop(this,4));
+        }
+        LinearLayout dates = new LinearLayout(this);
+        dates.setOrientation(LinearLayout.VERTICAL);
+        Button toggle = Ui.ghostButton(this, localized("7日間の予定", "7-day schedule", "7일 일정"));
+        week.setVisibility(View.GONE);
+        toggle.setOnClickListener(v -> {
+            boolean open = week.getVisibility() != View.VISIBLE;
+            week.setVisibility(open ? View.VISIBLE : View.GONE);
+            toggle.setSelected(open);
+        });
+        dates.addView(toggle);
+        dates.addView(week);
+        body.addView(dates, Ui.gapTop(this,8));
+    }
+
+    private String agendaCount(long count) {
+        return localized(count + "件", count + (count == 1 ? " alarm" : " alarms"), count + "개");
+    }
+
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putLong("pendingDay", pendingDay);
+        if (agendaReturnDay != null) state.putLong("agendaReturnDay", agendaReturnDay.toEpochDay());
         state.putBoolean("addingAlarm", openEditorAfterNotificationPermission);
         super.onSaveInstanceState(state);
     }
@@ -273,6 +325,7 @@ public class MainActivity extends Activity {
                     openEditorAfterNotificationPermission=true;
                     requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},REQUEST_ADD_ALARM_NOTIFICATIONS);
                 })
+                .setOnCancelListener(dialog -> { agendaReturnDay = null; pendingDay = 0; })
                 .show();
     }
 
@@ -325,6 +378,22 @@ public class MainActivity extends Activity {
         String date = LocalDate.now().format(DateTimeFormatter.ofPattern("M/d · EEE",I18n.locale(this)));
         if (!date.contentEquals(dateText.getText())) dateText.setText(date);
         boolean hasNext = refreshNext();
+        LocalDate tomorrow = LocalDate.now().plusDays(1);
+        long first = Long.MAX_VALUE;
+        int count = 0;
+        for (AlarmStore.Entry alarm : AlarmProfiles.all(this)) {
+            long at = AlarmScheduler.upcomingOn(this, alarm, tomorrow);
+            if (at > 0) {
+                first = Math.min(first, at);
+                count++;
+            }
+        }
+        String summary = localized("明日のアラーム", "Tomorrow's alarms", "내일 알람") + "   ·   " + agendaCount(count);
+        if (count > 0 && AlarmScheduler.canScheduleExact(this)) {
+            summary += "   ·   " + Instant.ofEpochMilli(first).atZone(ZoneId.systemDefault())
+                    .format(DateTimeFormatter.ofPattern("HH:mm",I18n.locale(this)));
+        }
+        if (!summary.contentEquals(tomorrowAction.getText())) tomorrowAction.setText(summary);
         heroContent.setVisibility(hasNext ? View.VISIBLE : View.GONE);
         emptyHeading.setVisibility(hasNext ? View.GONE : View.VISIBLE);
         if (!hasNext) {
@@ -659,6 +728,7 @@ public class MainActivity extends Activity {
     private boolean refreshNext(){
         long regular = -1;
         long alarmId = -1;
+        String alarmName = "";
         if (AlarmScheduler.canScheduleExact(this)) {
             for (AlarmStore.Entry alarm : AlarmProfiles.all(this)) {
                 if (!alarm.enabled) continue;
@@ -666,6 +736,7 @@ public class MainActivity extends Activity {
                 if (trigger > 0 && (regular < 0 || trigger < regular)) {
                     regular = trigger;
                     alarmId = alarm.id;
+                    alarmName = alarm.label.trim();
                 }
             }
         }
@@ -679,7 +750,7 @@ public class MainActivity extends Activity {
         nextText.setText(z.format(DateTimeFormatter.ofPattern("HH:mm", I18n.locale(this))));
         String when=z.format(DateTimeFormatter.ofPattern(I18n.datePattern(this,"short"),I18n.locale(this)));
         String prefix=nextIsSnooze?I18n.tr(this,"スヌーズ中")+"  ·  ":"";
-        String remaining=String.format(I18n.locale(this),I18n.tr(this,"あと %s"),relativeText(ms-System.currentTimeMillis()));nextMeta.setText(when+"  ·  "+prefix+remaining);
+        String remaining=String.format(I18n.locale(this),I18n.tr(this,"あと %s"),relativeText(ms-System.currentTimeMillis()));nextMeta.setText(when+"  ·  "+prefix+remaining+(nextIsSnooze||alarmName.isEmpty()?"":"\n"+alarmName));
         return true;
     }
     private String relativeText(long ms){long mins=Math.max(1,(long)Math.ceil(ms/60000.0));long h=mins/60,m=mins%60;String duration;if(h==0)duration=m+"分";else if(m==0)duration=h+"時間";else duration=h+"時間"+m+"分";return I18n.tr(this,duration);}

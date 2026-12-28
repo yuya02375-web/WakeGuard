@@ -169,3 +169,44 @@ button.week-day {
 @media (max-width: 360px) {
   .history-range { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.home33-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block-start: 14px;
+}
+.home33-quick-actions .button { flex: 1 1 auto; }
+.mobility-menu { scroll-margin-block-start: 12px; }
+.today-time-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(65px, 1fr));
+  gap: 6px;
+}
+.today-time-presets .button {
+  min-height: 44px;
+  padding: 5px;
+}
+.today-time-presets .button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--pressed);
+}
+.today-menu-estimate {
+  padding-block: 3px 8px;
+  margin: 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.today-menu-commit .button { flex: 1 1 140px; }
+
+.today-advanced {
+  border-block: 1px solid var(--border);
+  margin-block: 10px;
+  padding-block: 10px;
+}
+.today-advanced summary {
+  min-height: 28px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.today-advanced[open] > :not(summary) { margin-block-start: 10px; }
