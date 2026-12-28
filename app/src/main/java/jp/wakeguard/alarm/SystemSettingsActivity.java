@@ -42,6 +42,7 @@ public class SystemSettingsActivity extends Activity {
         root.setBackground(Ui.screenGradient(this));
 
         ScrollView scroll = new ScrollView(this);
+        settingsScroll = scroll;
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
         body = new LinearLayout(this);
@@ -55,6 +56,8 @@ public class SystemSettingsActivity extends Activity {
         Ui.applySystemBarInsets(this, root);
         renderStatus();
     }
+
+    private ScrollView settingsScroll;
 
     private void renderStatus() {
         if (body == null) return;
@@ -76,11 +79,26 @@ public class SystemSettingsActivity extends Activity {
         intro.addView(subtitle, Ui.gapTop(this, 4));
         body.addView(intro, Ui.cardParams(this));
 
+        LinearLayout shortcuts = new LinearLayout(this);
+        shortcuts.setOrientation(LinearLayout.VERTICAL);
+        body.addView(shortcuts,Ui.gapTop(this,4));
+        addSettingsJump(shortcuts, localize("アラームの権限", "Alarm permissions", "알람 권한"), body.getChildCount());
         addPermissionsCard();
+        addSettingsJump(shortcuts, localize("言語と見た目", "Language and appearance", "언어 및 모양"), body.getChildCount());
         addAppCard();
+        addSettingsJump(shortcuts, localize("バックアップ", "Backup", "백업"), body.getChildCount());
         addBackupCard();
         addOtherSettingsCard();
         appearanceKey = appearanceKey();
+    }
+
+    private void addSettingsJump(LinearLayout shortcuts, String label, int index) {
+        Button button = Ui.ghostButton(this,label);
+        button.setOnClickListener(v -> {
+            View target = body.getChildAt(index);
+            if (target != null) settingsScroll.smoothScrollTo(0,target.getTop());
+        });
+        shortcuts.addView(button,Ui.gapTop(this,5));
     }
 
     private void addAppCard() {

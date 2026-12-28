@@ -5,21 +5,21 @@ import UIKit
 /// Warm soot-black surfaces + concentrated flame color. Fire appears as a mark,
 /// edge, or active-state signal instead of a generic glow around every component.
 enum IgnidoTheme {
-    static let background = Color(red: 0.031, green: 0.027, blue: 0.024)
-    static let background2 = Color(red: 0.051, green: 0.043, blue: 0.035)
-    static let surface = Color(red: 0.094, green: 0.076, blue: 0.059)
-    static let surface2 = Color(red: 0.126, green: 0.098, blue: 0.070)
-    static let border = Color(red: 0.340, green: 0.235, blue: 0.158)
-    static let ember = Color(red: 1.0, green: 0.227, blue: 0.078)
-    static let flame = Color(red: 1.0, green: 0.478, blue: 0.0)
+    static let background = Color(red: 0.043, green: 0.047, blue: 0.055)
+    static let background2 = Color(red: 0.055, green: 0.059, blue: 0.067)
+    static let surface = Color(red: 0.082, green: 0.086, blue: 0.098)
+    static let surface2 = Color(red: 0.110, green: 0.114, blue: 0.129)
+    static let border = Color(red: 0.180, green: 0.188, blue: 0.208)
+    static let ember = Color(red: 1.0, green: 0.345, blue: 0.120)
+    static let flame = Color(red: 1.0, green: 0.414, blue: 0.0)
     static let amber = flame
-    static let hot = Color(red: 1.0, green: 0.784, blue: 0.341)
-    static let text = Color(red: 1.0, green: 0.973, blue: 0.941)
+    static let hot = Color(red: 1.0, green: 0.630, blue: 0.300)
+    static let text = Color(red: 0.965, green: 0.965, blue: 0.975)
     /// Secondary text is intentionally brighter than the old muted tone so labels
     /// stay readable on the soot-black UI, including disabled alarm rows.
-    static let muted = Color(red: 0.815, green: 0.768, blue: 0.724)
+    static let muted = Color(red: 0.650, green: 0.660, blue: 0.700)
     static let secondaryText = muted
-    static let chrome = Color(red: 0.055, green: 0.045, blue: 0.035)
+    static let chrome = Color(red: 0.047, green: 0.051, blue: 0.059)
 
     /// Reserved for flame artwork. Regular buttons and cards should stay solid.
     static let flameGradient = LinearGradient(
@@ -39,12 +39,7 @@ enum IgnidoTheme {
 
 struct IgnidoScreenBackground: View {
     var body: some View {
-        IgnidoTheme.screenGradient
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(IgnidoTheme.ember.opacity(0.22))
-                    .frame(height: 1)
-            }
+        IgnidoTheme.background
             .ignoresSafeArea()
     }
 }
@@ -128,14 +123,10 @@ struct IgnidoFlameMark: View {
 struct IgnidoCardModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .padding(16)
+            .padding(14)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(IgnidoTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(IgnidoTheme.border.opacity(0.78), lineWidth: 0.9)
-                    )
             )
     }
 }
@@ -152,15 +143,15 @@ enum IgnidoAppearance {
         guard !configured else { return }
         configured = true
 
-        let background = UIColor(red: 0.031, green: 0.027, blue: 0.024, alpha: 1)
-        let chrome = UIColor(red: 0.055, green: 0.045, blue: 0.035, alpha: 0.99)
-        let flame = UIColor(red: 1.0, green: 0.478, blue: 0.0, alpha: 1)
-        let muted = UIColor(red: 0.815, green: 0.768, blue: 0.724, alpha: 1)
+        let background = UIColor(red: 0.043, green: 0.047, blue: 0.055, alpha: 1)
+        let chrome = UIColor(red: 0.047, green: 0.051, blue: 0.059, alpha: 1)
+        let flame = UIColor(red: 1.0, green: 0.414, blue: 0.0, alpha: 1)
+        let muted = UIColor(red: 0.650, green: 0.660, blue: 0.700, alpha: 1)
 
         let nav = UINavigationBarAppearance()
         nav.configureWithOpaqueBackground()
         nav.backgroundColor = chrome
-        nav.shadowColor = UIColor.white.withAlphaComponent(0.08)
+        nav.shadowColor = .clear
         nav.titleTextAttributes = [.foregroundColor: UIColor(red: 1.0, green: 0.973, blue: 0.941, alpha: 1)]
         nav.largeTitleTextAttributes = [.foregroundColor: UIColor(red: 1.0, green: 0.973, blue: 0.941, alpha: 1)]
         UINavigationBar.appearance().standardAppearance = nav
@@ -171,7 +162,7 @@ enum IgnidoAppearance {
         let tab = UITabBarAppearance()
         tab.configureWithOpaqueBackground()
         tab.backgroundColor = chrome
-        tab.shadowColor = UIColor.white.withAlphaComponent(0.08)
+        tab.shadowColor = .clear
         tab.stackedLayoutAppearance.normal.iconColor = muted
         tab.stackedLayoutAppearance.normal.titleTextAttributes = [.foregroundColor: muted]
         tab.stackedLayoutAppearance.selected.iconColor = flame

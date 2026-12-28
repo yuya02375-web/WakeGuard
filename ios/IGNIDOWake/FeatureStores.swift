@@ -9,6 +9,7 @@ final class StopwatchStore: ObservableObject {
     @Published var accumulated: TimeInterval = 0 { didSet { save() } }
     @Published var startedAt: Date? { didSet { save() } }
     @Published var laps: [StopwatchLap] = [] { didSet { save() } }
+    @Published var stoppedAt: Date? = nil { didSet { save() } }
     private let key = "ignido.stopwatch.v2"
 
     init() { load() }
@@ -18,27 +19,40 @@ final class StopwatchStore: ObservableObject {
     }
 
     func toggle() {
+        let now = Date()
         if running {
-            accumulated += Date().timeIntervalSince(startedAt ?? Date())
+            accumulated += now.timeIntervalSince(startedAt ?? now)
             startedAt = nil
+            stoppedAt = now
         } else {
-            startedAt = Date()
+            startedAt = now
         }
         running.toggle()
     }
 
     func lap() {
         guard running else { return }
+        let now = Date()
         let total = elapsed
         let previous = laps.last?.total ?? 0
-        laps.append(StopwatchLap(index: laps.count + 1, lap: total - previous, total: total))
+        laps.append(StopwatchLap(index: laps.count + 1, lap: total - previous, total: total, capturedAt: now))
     }
 
     func reset() {
         running = false
         accumulated = 0
         startedAt = nil
+        stoppedAt = nil
         laps = []
+    }
+
+    func importEnd(for lap: StopwatchLap? = nil) -> Date {
+        if let lap, let capturedAt = lap.capturedAt { return capturedAt }
+        if let lap {
+            let reference = running ? Date() : (stoppedAt ?? Date())
+            return reference.addingTimeInterval(-max(0, elapsed - lap.total))
+        }
+        return running ? Date() : (stoppedAt ?? Date())
     }
 
     private struct Snapshot: Codable {
@@ -46,9 +60,20 @@ final class StopwatchStore: ObservableObject {
         var accumulated: TimeInterval
         var startedAt: Date?
         var laps: [StopwatchLap]
+        var stoppedAt: Date?
+        enum CodingKeys: String, CodingKey { case running, accumulated, startedAt, laps, stoppedAt }
+        init(running: Bool, accumulated: TimeInterval, startedAt: Date?, laps: [StopwatchLap], stoppedAt: Date?) { self.running = running; self.accumulated = accumulated; self.startedAt = startedAt; self.laps = laps; self.stoppedAt = stoppedAt }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            running = try c.decodeIfPresent(Bool.self, forKey: .running) ?? false
+            accumulated = try c.decodeIfPresent(TimeInterval.self, forKey: .accumulated) ?? 0
+            startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
+            laps = try c.decodeIfPresent([StopwatchLap].self, forKey: .laps) ?? []
+            stoppedAt = try c.decodeIfPresent(Date.self, forKey: .stoppedAt)
+        }
     }
     private func save() {
-        let snap = Snapshot(running: running, accumulated: accumulated, startedAt: startedAt, laps: laps)
+        let snap = Snapshot(running: running, accumulated: accumulated, startedAt: startedAt, laps: laps, stoppedAt: stoppedAt)
         if let data = try? JSONEncoder().encode(snap) { UserDefaults.standard.set(data, forKey: key) }
     }
     private func load() {
@@ -57,6 +82,7 @@ final class StopwatchStore: ObservableObject {
         accumulated = snap.accumulated
         startedAt = snap.startedAt
         laps = snap.laps
+        stoppedAt = snap.stoppedAt
     }
 }
 
@@ -86,6 +112,8 @@ final class TimerStore: ObservableObject {
     }
 
     var finished: Bool { running && remaining <= 0.1 }
+    var alarmKitIdentifiers: Set<UUID> { running ? [systemAlarmID] : [] }
+    var alarmKitIdentifier: UUID { systemAlarmID }
 
     func start(seconds: TimeInterval) async {
         guard seconds > 0 else { return }
@@ -123,31 +151,26 @@ final class TimerStore: ObservableObject {
         try? AlarmManager.shared.cancel(id: systemAlarmID)
     }
 
-    func markFinished() {
-        if finished {
-            running = false
-            paused = false
-            endDate = nil
-            pausedRemaining = 0
-        }
-    }
+    func markFinished() { }
+
+    func consumeFinishedAlert() { try? AlarmManager.shared.cancel(id: systemAlarmID); running = false; paused = false; endDate = nil; pausedRemaining = 0 }
 
     private func scheduleSystemAlarm(after seconds: TimeInterval) async {
         do {
             if AlarmManager.shared.authorizationState != .authorized { _ = try await AlarmManager.shared.requestAuthorization() }
             try? AlarmManager.shared.cancel(id: systemAlarmID)
             let alert = AlarmPresentation.Alert(
-                title: "タイマー終了",
-                secondaryButton: AlarmButton(text: "開く", textColor: .white, systemImageName: "arrow.right.circle.fill"),
+                title: LocalizedStringResource(stringLiteral: AppText.localized("タイマー終了")),
+                secondaryButton: AlarmButton(text: LocalizedStringResource(stringLiteral: AppText.localized("開く")), textColor: .white, systemImageName: "arrow.right.circle.fill"),
                 secondaryButtonBehavior: .custom
             )
-            let countdown = AlarmPresentation.Countdown(title: "タイマー")
+            let countdown = AlarmPresentation.Countdown(title: LocalizedStringResource(stringLiteral: AppText.localized("タイマー")))
             let attributes = AlarmAttributes<EmptyWakeMetadata>(
                 presentation: AlarmPresentation(alert: alert, countdown: countdown, paused: nil),
                 metadata: EmptyWakeMetadata(),
                 tintColor: Color(red: 0.95, green: 0.16, blue: 0.08)
             )
-            let configuration = AlarmManager.AlarmConfiguration.timer(
+            let configuration = AlarmManager.AlarmConfiguration<EmptyWakeMetadata>.timer(
                 duration: seconds,
                 attributes: attributes,
                 stopIntent: nil,
@@ -199,9 +222,9 @@ final class WorldClockStore: ObservableObject {
         if items.isEmpty { items = [WorldClockItem(timeZoneIdentifier: TimeZone.current.identifier, displayName: "現在地")] }
     }
 
-    func add(_ identifier: String) {
+    func add(_ identifier: String, displayName: String? = nil) {
         guard !items.contains(where: { $0.timeZoneIdentifier == identifier }) else { return }
-        items.append(WorldClockItem(timeZoneIdentifier: identifier))
+        items.append(WorldClockItem(timeZoneIdentifier: identifier, displayName: displayName))
     }
     func remove(at offsets: IndexSet) { items.remove(atOffsets: offsets) }
     private func save() { if let data = try? JSONEncoder().encode(items) { UserDefaults.standard.set(data, forKey: key) } }
@@ -256,7 +279,7 @@ final class StreakStore: ObservableObject {
         save()
     }
     func reload() { load() }
-    private func save() { if let data = try? JSONEncoder().encode(wakeDates) { UserDefaults.standard.set(data, forKey: key) } }
+    private func save() { if let data = try? JSONEncoder().encode(wakeDates) { UserDefaults.standard.set(data, forKey: key) }; IgnidoBackupVault.persistNow() }
     private func load() { if let data = UserDefaults.standard.data(forKey: key), let d = try? JSONDecoder().decode([Date].self, from: data) { wakeDates = d } }
 }
 

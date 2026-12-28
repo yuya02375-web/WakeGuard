@@ -1,6 +1,9 @@
 import SwiftUI
 import Combine
 import UniformTypeIdentifiers
+import UIKit
+import WebKit
+import MapKit
 
 struct TimerView: View {
     @EnvironmentObject private var store: TimerStore
@@ -23,7 +26,7 @@ struct TimerView: View {
                             Text(formatDuration(store.remaining))
                                 .font(.system(size: 58, weight: .light, design: .rounded)).monospacedDigit()
                         } else {
-                            AnalogProgressFace(remaining: store.remaining, total: max(store.originalDuration, store.remaining, 1))
+                            IgnidoProgressFace(remaining: store.remaining, total: max(store.originalDuration, store.remaining, 1))
                                 .frame(width: 240, height: 240)
                         }
                     }
@@ -39,13 +42,13 @@ struct TimerView: View {
                         }
                         HStack {
                             ForEach([1,3,5,10], id: \.self) { n in
-                                Button("\(n)分") { hours = 0; minutes = n; seconds = 0 }.buttonStyle(.bordered)
+                                Button(AppText.format("%d分", n)) { hours = 0; minutes = n; seconds = 0 }.buttonStyle(.bordered)
                             }
                         }
                     }
 
                     if store.running, let end = store.endDate {
-                        Text("終了予定 \(end.formatted(date: .omitted, time: .shortened))").foregroundStyle(.secondary)
+                        Text(AppText.format("終了予定 %@", end.formatted(date: .omitted, time: .shortened))).foregroundStyle(.secondary)
                     }
 
                     HStack(spacing: 16) {
@@ -89,18 +92,8 @@ struct TimerView: View {
         .fullScreenCover(isPresented: $fullScreen) {
             FullTimerView(displayMode: $displayMode)
         }
-        .fullScreenCover(isPresented: $showMedia) {
-            if let url = MediaLibrary.url(for: store.mediaFileName) {
-                TimerMediaScreen(url: url) { showMedia = false }
-            } else {
-                VStack { Text("タイマー終了").font(.largeTitle.bold()); Button("停止") { showMedia = false }.buttonStyle(.borderedProminent) }
-            }
-        }
         .onReceive(ticker) { _ in
-            if store.finished {
-                store.markFinished()
-                showMedia = true
-            }
+            _ = store.remaining
         }
     }
 
@@ -139,7 +132,7 @@ private struct FullTimerView: View {
                         }
                     } else {
                         TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-                            AnalogProgressFace(remaining: store.remaining, total: max(store.originalDuration, 1)).frame(width: 320, height: 320)
+                            IgnidoProgressFace(remaining: store.remaining, total: max(store.originalDuration, 1)).frame(width: 320, height: 320)
                         }
                     }
                 }.onTapGesture { displayMode = displayMode == 0 ? 1 : 0 }
@@ -153,6 +146,8 @@ struct StopwatchView: View {
     @EnvironmentObject private var store: StopwatchStore
     @State private var displayMode = 0
     @State private var fullScreen = false
+    @State private var showTimeLog = false
+    @State private var importRequest: TimeLogImportRequest?
 
     var body: some View {
         NavigationStack {
@@ -164,7 +159,7 @@ struct StopwatchView: View {
                         }
                     } else {
                         TimelineView(.periodic(from: .now, by: 0.02)) { _ in
-                            AnalogStopwatchFace(elapsed: store.elapsed).frame(width: 250, height: 250)
+                            IgnidoStopwatchFace(elapsed: store.elapsed).frame(width: 250, height: 250)
                         }
                     }
                 }
@@ -176,13 +171,37 @@ struct StopwatchView: View {
                     Button("リセット") { store.reset() }.buttonStyle(.bordered)
                 }
 
+                HStack(spacing: 10) {
+                    Button {
+                        let duration = store.elapsed
+                        guard !store.running, duration > 0 else { return }
+                        importRequest = TimeLogImportRequest(title: "ストップウォッチ", duration: duration, end: store.importEnd())
+                    } label: {
+                        Label("時間記録に追加", systemImage: "plus.circle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(store.running || store.elapsed <= 0)
+
+                    Button { showTimeLog = true } label: { Image(systemName: "folder") }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("時間記録を開く")
+                }
+
                 List {
                     ForEach(store.laps.reversed()) { lap in
                         HStack {
-                            Text("ラップ \(lap.index)")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(AppText.format("ラップ %d", lap.index))
+                                Text(formatStopwatch(lap.lap)).monospacedDigit()
+                            }
                             Spacer()
-                            Text(formatStopwatch(lap.lap)).monospacedDigit()
                             Text(formatStopwatch(lap.total)).monospacedDigit().foregroundStyle(.secondary)
+                            Button {
+                                importRequest = TimeLogImportRequest(title: AppText.format("ラップ %d", lap.index), duration: lap.lap, end: store.importEnd(for: lap))
+                            } label: { Image(systemName: "plus.circle") }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("このラップを時間記録に追加")
                         }
                     }
                 }.listStyle(.plain)
@@ -191,6 +210,8 @@ struct StopwatchView: View {
             .navigationTitle("ストップウォッチ")
         }
         .fullScreenCover(isPresented: $fullScreen) { FullStopwatchView(displayMode: $displayMode) }
+        .fullScreenCover(isPresented: $showTimeLog) { TimeLogView() }
+        .sheet(item: $importRequest) { TimeLogImportSheet(request: $0) }
     }
 }
 
@@ -206,7 +227,7 @@ private struct FullStopwatchView: View {
                     if displayMode == 0 {
                         TimelineView(.periodic(from: .now, by: 0.02)) { _ in Text(formatStopwatch(store.elapsed)).font(.system(size: 76, weight: .light, design: .rounded)).monospacedDigit().foregroundStyle(.white) }
                     } else {
-                        TimelineView(.periodic(from: .now, by: 0.02)) { _ in AnalogStopwatchFace(elapsed: store.elapsed).frame(width: 330, height: 330) }
+                        TimelineView(.periodic(from: .now, by: 0.02)) { _ in IgnidoStopwatchFace(elapsed: store.elapsed).frame(width: 330, height: 330) }
                     }
                 }.onTapGesture { displayMode = displayMode == 0 ? 1 : 0 }
                 Button("閉じる") { dismiss() }.buttonStyle(.borderedProminent)
@@ -219,30 +240,168 @@ struct WorldClockView: View {
     @EnvironmentObject private var store: WorldClockStore
     @State private var showAdd = false
     @State private var enlarged: WorldClockItem?
+    @State private var showClockSettings = false
+    @AppStorage("ignido.worldclock.overview.v201") private var overviewMode = true
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Picker("表示", selection: $store.displayMode) {
-                        Text("デジタル").tag(0); Text("アナログ").tag(1); Text("両方").tag(2)
-                    }.pickerStyle(.segmented)
-                    Toggle("24時間表示", isOn: $store.use24Hour)
-                }
-                Section {
-                    ForEach(store.items) { item in
-                        WorldClockRow(item: item)
-                            .contentShape(Rectangle())
-                            .onTapGesture { store.displayMode = (store.displayMode + 1) % 3 }
-                            .onLongPressGesture { enlarged = item }
-                    }.onDelete(perform: store.remove)
+            Group {
+                if overviewMode {
+                    WorldClockOverviewGrid(enlarged: $enlarged)
+                } else {
+                    List {
+                        Section {
+                            Picker("表示", selection: $store.displayMode) {
+                                Text("デジタル").tag(0); Text("アナログ").tag(1); Text("両方").tag(2)
+                            }.pickerStyle(.segmented)
+                            Toggle("24時間表示", isOn: $store.use24Hour)
+                        }
+                        Section {
+                            ForEach(store.items) { item in
+                                WorldClockRow(item: item)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { store.displayMode = (store.displayMode + 1) % 3 }
+                                    .onLongPressGesture { enlarged = item }
+                            }.onDelete(perform: store.remove)
+                        }
+                    }
                 }
             }
             .navigationTitle("世界時計")
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button { showAdd = true } label: { Image(systemName: "plus") } } }
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        overviewMode.toggle()
+                    } label: {
+                        Image(systemName: overviewMode ? "list.bullet" : "rectangle.grid.2x2.fill")
+                    }
+                    .accessibilityLabel(overviewMode ? "詳細表示に切り替え" : "一覧表示に切り替え")
+                    Button { showClockSettings = true } label: { Image(systemName: "gearshape.fill") }
+                    Button { showAdd = true } label: { Image(systemName: "plus") }
+                }
+            }
         }
         .sheet(isPresented: $showAdd) { AddTimeZoneView() }
+        .sheet(isPresented: $showClockSettings) { ClockSettingsView() }
         .fullScreenCover(item: $enlarged) { item in FullWorldClockView(item: item) }
+    }
+}
+
+private struct WorldClockOverviewGrid: View {
+    @EnvironmentObject private var store: WorldClockStore
+    @Binding var enlarged: WorldClockItem?
+
+    var body: some View {
+        GeometryReader { geo in
+            let count = max(store.items.count, 1)
+            let columns = columnCount(for: count)
+            let rows = max(1, Int(ceil(Double(count) / Double(columns))))
+            let spacing: CGFloat = rows >= 6 ? 4 : 7
+            let horizontalPadding: CGFloat = columns >= 4 ? 6 : 10
+            let verticalPadding: CGFloat = rows >= 6 ? 5 : 9
+            let availableHeight = max(1, geo.size.height - verticalPadding * 2 - spacing * CGFloat(max(0, rows - 1)))
+            let cellHeight = max(24, availableHeight / CGFloat(rows))
+            let gridColumns = Array(repeating: GridItem(.flexible(minimum: 1), spacing: spacing), count: columns)
+
+            LazyVGrid(columns: gridColumns, alignment: .center, spacing: spacing) {
+                ForEach(store.items) { item in
+                    WorldClockOverviewCell(item: item, columns: columns, cellHeight: cellHeight)
+                        .frame(height: cellHeight)
+                        .contentShape(Rectangle())
+                        .onTapGesture { store.displayMode = (store.displayMode + 1) % 3 }
+                        .onLongPressGesture { enlarged = item }
+                }
+            }
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+        }
+        .background(IgnidoTheme.background)
+    }
+
+    private func columnCount(for count: Int) -> Int {
+        if count <= 4 { return 2 }
+        if count <= 9 { return 3 }
+        if count <= 16 { return 4 }
+        return 5
+    }
+}
+
+private struct WorldClockOverviewCell: View {
+    @EnvironmentObject private var store: WorldClockStore
+    let item: WorldClockItem
+    let columns: Int
+    let cellHeight: CGFloat
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            VStack(spacing: max(1, min(5, cellHeight * 0.05))) {
+                Text(item.displayName)
+                    .font(.system(size: cityFontSize, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.68)
+                    .allowsTightening(true)
+                Group {
+                    if store.displayMode == 0 {
+                        Text(time(context.date))
+                            .font(.system(size: timeFontSize, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.72)
+                            .allowsTightening(true)
+                    } else if store.displayMode == 1 {
+                        IgnidoAnalogClockFace(date: context.date, timeZone: TimeZone(identifier: item.timeZoneIdentifier) ?? .current)
+                            .frame(width: analogSize, height: analogSize)
+                    } else {
+                        VStack(spacing: 2) {
+                            IgnidoAnalogClockFace(date: context.date, timeZone: TimeZone(identifier: item.timeZoneIdentifier) ?? .current)
+                                .frame(width: analogSize * 0.72, height: analogSize * 0.72)
+                            Text(time(context.date))
+                                .font(.system(size: max(16, timeFontSize * 0.72), weight: .medium, design: .rounded))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .allowsTightening(true)
+                        }
+                    }
+                }
+                Text(dayLabel(context.date))
+                    .font(.system(size: detailFontSize, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .allowsTightening(true)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, columns >= 4 ? 3 : 6)
+            .padding(.vertical, 2)
+            .background(IgnidoTheme.surface, in: RoundedRectangle(cornerRadius: columns >= 4 ? 10 : 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: columns >= 4 ? 10 : 14, style: .continuous).stroke(IgnidoTheme.border.opacity(0.75), lineWidth: 1))
+        }
+    }
+
+    private var cityFontSize: CGFloat { min(columns <= 2 ? 18 : columns == 3 ? 15 : columns == 4 ? 13 : 11, max(9, cellHeight * 0.18)) }
+    private var timeFontSize: CGFloat { min(columns <= 2 ? 36 : columns == 3 ? 30 : columns == 4 ? 24 : 20, max(12, cellHeight * 0.34)) }
+    private var detailFontSize: CGFloat { min(columns <= 2 ? 13 : columns == 3 ? 11 : columns == 4 ? 10 : 9, max(8, cellHeight * 0.12)) }
+    private var analogSize: CGFloat { min(columns <= 2 ? 108 : columns == 3 ? 88 : columns == 4 ? 70 : 58, max(42, cellHeight * 0.42)) }
+
+    private func time(_ date: Date) -> String {
+        let f = DateFormatter(); f.timeZone = TimeZone(identifier: item.timeZoneIdentifier); f.dateFormat = store.use24Hour ? "HH:mm" : "h:mm a"; return f.string(from: date)
+    }
+
+    private func dayLabel(_ date: Date) -> String {
+        let zone = TimeZone(identifier: item.timeZoneIdentifier) ?? .current
+        let delta = TimeInterval(zone.secondsFromGMT(for: date) - TimeZone.current.secondsFromGMT(for: date))
+        let shifted = date.addingTimeInterval(delta)
+        let cal = Calendar.current
+        let d = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: shifted)).day ?? 0
+        let day: String
+        if d == 0 { day = AppText.localized("今日") }
+        else if d == 1 { day = AppText.localized("明日") }
+        else if d == -1 { day = AppText.localized("昨日") }
+        else { let f = DateFormatter(); f.timeZone = zone; f.dateFormat = "M/d"; day = f.string(from: date) }
+        let offset = zone.secondsFromGMT(for: date); let h = offset / 3600; let m = abs(offset % 3600) / 60
+        return "\(day) · UTC\(h >= 0 ? "+" : "")\(h):\(String(format: "%02d", m))"
     }
 }
 
@@ -261,7 +420,7 @@ private struct WorldClockRow: View {
                     Text(time(context.date)).font(.title2.monospacedDigit())
                 }
                 if store.displayMode == 1 || store.displayMode == 2 {
-                    AnalogClockFace(date: context.date, timeZone: TimeZone(identifier: item.timeZoneIdentifier) ?? .current).frame(width: 70, height: 70)
+                    IgnidoAnalogClockFace(date: context.date, timeZone: TimeZone(identifier: item.timeZoneIdentifier) ?? .current).frame(width: 70, height: 70)
                 }
             }.padding(.vertical, 5)
         }
@@ -276,7 +435,7 @@ private struct WorldClockRow: View {
         let currentOffset = TimeZone.current.secondsFromGMT(for: date)
         let diff = Double(offset - currentOffset) / 3600.0
         let dst = zone.isDaylightSavingTime(for: date) ? " DST" : ""
-        return "\(f.string(from: date))  UTC\(h >= 0 ? "+" : "")\(h):\(String(format: "%02d", m))  現在地\(diff >= 0 ? "+" : "")\(String(format: "%.1f", diff))h\(dst)"
+        return "\(f.string(from: date))  UTC\(h >= 0 ? "+" : "")\(h):\(String(format: "%02d", m))  \(AppText.localized("現在地"))\(diff >= 0 ? "+" : "")\(String(format: "%.1f", diff))h\(dst)"
     }
 }
 
@@ -284,18 +443,390 @@ private struct AddTimeZoneView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: WorldClockStore
     @State private var query = ""
-    var filtered: [String] {
-        query.isEmpty ? TimeZone.knownTimeZoneIdentifiers : TimeZone.knownTimeZoneIdentifiers.filter { $0.localizedCaseInsensitiveContains(query) || $0.replacingOccurrences(of: "_", with: " ").localizedCaseInsensitiveContains(query) }
-    }
+    @State private var results: [IOSWorldCityEntry] = []
+    @State private var searching = false
+    @State private var onlineSearching = false
+    @State private var generation = 0
+    @State private var showGoogle = false
+    @FocusState private var searchFocused: Bool
+
     var body: some View {
         NavigationStack {
-            List(filtered.prefix(300), id: \.self) { id in
-                Button { store.add(id); dismiss() } label: { HStack { Text(id.split(separator: "/").last.map(String.init)?.replacingOccurrences(of: "_", with: " ") ?? id); Spacer(); Text(id).font(.caption).foregroundStyle(.secondary) } }
+            ZStack {
+                IgnidoScreenBackground()
+                VStack(spacing: 0) {
+                    searchHeader
+                    Divider().overlay(IgnidoTheme.border)
+                    resultList
+                }
             }
-            .searchable(text: $query, prompt: "都市 / タイムゾーン")
-            .navigationTitle("都市を追加")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
+            .navigationTitle("都市 / タイムゾーンを追加")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("閉じる") { searchFocused = false; dismiss() }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完了") { searchFocused = false }
+                }
+            }
+            .task { runSearch(immediate: true) }
+            .onChange(of: query) { _, _ in runSearch(immediate: false) }
+            .sheet(isPresented: $showGoogle) {
+                IOSGoogleSearchPanel(initialQuery: query) { text in
+                    query = text
+                    searchFocused = true
+                    runSearch(immediate: true)
+                }
+                .presentationDetents([.fraction(0.78), .large])
+                .presentationDragIndicator(.visible)
+            }
         }
+    }
+
+    private var searchHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.headline)
+                    .foregroundStyle(IgnidoTheme.secondaryText)
+
+                TextField("日本語・English・한국어で都市 / 国 / タイムゾーンを検索", text: $query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .submitLabel(.search)
+                    .focused($searchFocused)
+                    .foregroundStyle(IgnidoTheme.text)
+                    .onSubmit { runSearch(immediate: true) }
+
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        searchFocused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(IgnidoTheme.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 50)
+            .background(IgnidoTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(IgnidoTheme.border, lineWidth: 1))
+
+            HStack(spacing: 8) {
+                Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "主要都市" : "検索結果")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(IgnidoTheme.secondaryText)
+                if searching { ProgressView().controlSize(.small) }
+                if onlineSearching {
+                    Label("オンライン補助", systemImage: "network")
+                        .font(.caption2)
+                        .foregroundStyle(IgnidoTheme.secondaryText)
+                }
+                Spacer()
+                Text("オフライン + オンライン")
+                    .font(.caption2)
+                    .foregroundStyle(IgnidoTheme.secondaryText)
+            }
+
+            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                HStack(spacing: 10) {
+                    Button {
+                        searchFocused = false
+                        showGoogle = true
+                    } label: {
+                        Label("Googleで確認", systemImage: "globe")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(IgnidoTheme.ember)
+
+                    Button {
+                        useClipboardText()
+                    } label: {
+                        Label("コピーした文字を使う", systemImage: "doc.on.clipboard")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .background(IgnidoTheme.background.opacity(0.98))
+    }
+
+    private var resultList: some View {
+        ScrollView {
+            LazyVStack(spacing: 10) {
+                if !searching && !onlineSearching && results.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 32))
+                            .foregroundStyle(IgnidoTheme.secondaryText)
+                        Text("見つかりません")
+                            .font(.headline)
+                            .foregroundStyle(IgnidoTheme.text)
+                        Text("候補がない場合は「Googleで確認」で調べ、名前をコピーしてWakeGuardへ戻せます。")
+                            .font(.caption)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(IgnidoTheme.secondaryText)
+                    }
+                    .padding(.vertical, 48)
+                    .padding(.horizontal, 28)
+                } else {
+                    ForEach(results) { entry in
+                        searchResultRow(entry)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func searchResultRow(_ entry: IOSWorldCityEntry) -> some View {
+        let alreadyAdded = store.items.contains(where: { $0.timeZoneIdentifier == entry.zoneId })
+        return Button {
+            if alreadyAdded { return }
+            store.add(entry.zoneId, displayName: entry.name)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 7) {
+                        Text(entry.name)
+                            .font(.headline)
+                            .foregroundStyle(IgnidoTheme.text)
+                            .lineLimit(1)
+                        if !entry.countryCode.isEmpty {
+                            Text(countryLabel(entry.countryCode))
+                                .font(.caption)
+                                .foregroundStyle(IgnidoTheme.secondaryText)
+                                .lineLimit(1)
+                        }
+                    }
+                    Text(entry.zoneId)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(IgnidoTheme.secondaryText)
+                        .lineLimit(1)
+                    Text(zoneDetail(entry.zoneId))
+                        .font(.caption2)
+                        .foregroundStyle(IgnidoTheme.secondaryText)
+                }
+                Spacer(minLength: 8)
+                VStack(alignment: .trailing, spacing: 6) {
+                    Text(localTime(entry.zoneId))
+                        .font(.title3.monospacedDigit().weight(.medium))
+                        .foregroundStyle(IgnidoTheme.text)
+                    Image(systemName: alreadyAdded ? "checkmark.circle.fill" : "plus.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(alreadyAdded ? Color.green : IgnidoTheme.ember)
+                }
+            }
+            .padding(14)
+            .background(IgnidoTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(alreadyAdded ? Color.green.opacity(0.45) : IgnidoTheme.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .disabled(alreadyAdded)
+        .accessibilityLabel(alreadyAdded ? "\(entry.name)、追加済み" : "\(entry.name)を追加")
+    }
+
+    private func runSearch(immediate: Bool) {
+        generation += 1
+        let currentGeneration = generation
+        let currentQuery = query
+        searching = true
+        onlineSearching = false
+
+        Task {
+            if !immediate && !currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try? await Task.sleep(for: .milliseconds(18))
+            }
+            guard currentGeneration == generation else { return }
+
+            let local = await Task.detached(priority: .userInitiated) {
+                IOSWorldCityCatalog.shared.search(currentQuery, limit: 80)
+            }.value
+            guard currentGeneration == generation, currentQuery == query else { return }
+            results = local
+            searching = false
+
+            let trimmed = currentQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            onlineSearching = true
+            try? await Task.sleep(for: .milliseconds(350))
+            guard currentGeneration == generation, currentQuery == query else { return }
+
+            let remote = await IOSOnlineWorldClockSearch.search(trimmed)
+            guard currentGeneration == generation, currentQuery == query else { return }
+            results = merge(local: results, remote: remote, limit: 80)
+            onlineSearching = false
+        }
+    }
+
+    private func merge(local: [IOSWorldCityEntry], remote: [IOSWorldCityEntry], limit: Int) -> [IOSWorldCityEntry] {
+        var out: [IOSWorldCityEntry] = []
+        var seen = Set<String>()
+        for item in local + remote {
+            if seen.insert(item.id).inserted { out.append(item) }
+            if out.count >= limit { break }
+        }
+        return out
+    }
+
+    private func useClipboardText() {
+        guard let text = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+        query = text
+        searchFocused = true
+        runSearch(immediate: true)
+    }
+
+    private func countryLabel(_ code: String) -> String {
+        Locale.current.localizedString(forRegionCode: code) ?? code
+    }
+
+    private func localTime(_ identifier: String) -> String {
+        guard let zone = TimeZone(identifier: identifier) else { return "--:--" }
+        let f = DateFormatter()
+        f.timeZone = zone
+        f.dateFormat = "HH:mm"
+        return f.string(from: Date())
+    }
+
+    private func zoneDetail(_ identifier: String) -> String {
+        guard let zone = TimeZone(identifier: identifier) else { return identifier }
+        let now = Date()
+        let offset = zone.secondsFromGMT(for: now)
+        let sign = offset >= 0 ? "+" : "-"
+        let absolute = abs(offset)
+        let h = absolute / 3600
+        let m = (absolute % 3600) / 60
+        let dst = zone.isDaylightSavingTime(for: now) ? "  DST" : ""
+        return String(format: "UTC%@%02d:%02d%@", sign, h, m, dst)
+    }
+}
+
+@MainActor
+private enum IOSOnlineWorldClockSearch {
+    static func search(_ raw: String) async -> [IOSWorldCityEntry] {
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = raw
+        let search = MKLocalSearch(request: request)
+        return await withCheckedContinuation { continuation in
+            search.start { response, _ in
+                guard let response else {
+                    continuation.resume(returning: [])
+                    return
+                }
+
+                var out: [IOSWorldCityEntry] = []
+                var seen = Set<String>()
+                for item in response.mapItems {
+                    let placemark = item.placemark
+                    guard let zone = placemark.timeZone?.identifier else { continue }
+                    let name = placemark.locality ?? placemark.subAdministrativeArea ?? placemark.administrativeArea ?? item.name ?? raw
+                    let code = placemark.isoCountryCode ?? ""
+                    let normalized = IOSWorldCityCatalog.shared.normalize(name + " " + code + " " + zone)
+                    let entry = IOSWorldCityEntry(
+                        name: name,
+                        asciiName: name,
+                        countryCode: code,
+                        zoneId: zone,
+                        population: -2,
+                        search: normalized,
+                        nameNorm: IOSWorldCityCatalog.shared.normalize(name),
+                        asciiNorm: IOSWorldCityCatalog.shared.normalize(name)
+                    )
+                    if seen.insert(entry.id).inserted { out.append(entry) }
+                    if out.count >= 24 { break }
+                }
+                continuation.resume(returning: out)
+            }
+        }
+    }
+}
+
+private struct IOSGoogleSearchPanel: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var webQuery: String
+    @State private var loadedQuery: String
+    let onUseText: (String) -> Void
+
+    init(initialQuery: String, onUseText: @escaping (String) -> Void) {
+        _webQuery = State(initialValue: initialQuery)
+        _loadedQuery = State(initialValue: initialQuery)
+        self.onUseText = onUseText
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    TextField("Google検索", text: $webQuery)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .submitLabel(.search)
+                        .onSubmit { submitGoogleSearch() }
+                    Button("検索") { submitGoogleSearch() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(IgnidoTheme.ember)
+                }
+                .padding(12)
+                .background(IgnidoTheme.background)
+
+                IOSGoogleWebView(query: loadedQuery)
+                    .id(loadedQuery)
+            }
+            .navigationTitle("Googleで確認")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("閉じる") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("コピーした文字を使う") {
+                        guard let text = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+                        onUseText(text)
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    private func submitGoogleSearch() {
+        let trimmed = webQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        loadedQuery = trimmed
+    }
+}
+
+private struct IOSGoogleWebView: UIViewRepresentable {
+    let query: String
+
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.allowsBackForwardNavigationGestures = true
+        load(query, in: webView)
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {}
+
+    private func load(_ query: String, in webView: WKWebView) {
+        var components = URLComponents(string: "https://www.google.com/search")!
+        components.queryItems = [URLQueryItem(name: "q", value: query)]
+        guard let url = components.url else { return }
+        webView.load(URLRequest(url: url))
     }
 }
 
@@ -309,7 +840,7 @@ private struct FullWorldClockView: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 VStack(spacing: 30) {
                     Text(item.displayName).font(.largeTitle.bold()).foregroundStyle(.white)
-                    AnalogClockFace(date: context.date, timeZone: TimeZone(identifier: item.timeZoneIdentifier) ?? .current).frame(width: 310, height: 310)
+                    IgnidoAnalogClockFace(date: context.date, timeZone: TimeZone(identifier: item.timeZoneIdentifier) ?? .current).frame(width: 310, height: 310)
                     Text(clockTime(context.date)).font(.system(size: 58, weight: .light, design: .rounded)).monospacedDigit().foregroundStyle(.white)
                     Button("閉じる") { dismiss() }.buttonStyle(.borderedProminent)
                 }

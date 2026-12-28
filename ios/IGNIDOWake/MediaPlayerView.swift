@@ -83,37 +83,41 @@ struct MediaAlarmScreen: View {
         ZStack(alignment: .topTrailing) {
             Color.black.ignoresSafeArea()
             WakeMediaPlayerView(url: url, volume: Float(alarm.volume), loop: true).ignoresSafeArea()
-            VStack(alignment: .trailing, spacing: 10) {
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(alarm.timeText)
-                        .font(.system(size: 28, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                    Text(alarm.label.isEmpty ? "アラーム" : alarm.label)
-                        .font(.headline)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 12))
+            if showMission {
+                MissionView(alarm: alarm, onComplete: { showMission = false; onDismiss() }, overVideo: true)
+                    .transition(.opacity)
+                    .zIndex(2)
+            } else {
+                VStack(alignment: .trailing, spacing: 10) {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(alarm.timeText)
+                            .font(.system(size: 28, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                        Text(alarm.label.isEmpty ? "アラーム" : alarm.label)
+                            .font(.headline)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 12))
 
-                Button {
-                    if alarm.mission == .none { onDismiss() } else { showMission = true }
-                } label: {
-                    Label(alarm.mission == .none ? "停止" : "解除", systemImage: "xmark.circle.fill")
-                        .font(.headline).padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(.ultraThinMaterial, in: Capsule())
+                    Button {
+                        if alarm.mission == .none { onDismiss() } else { withAnimation(.easeOut(duration: 0.15)) { showMission = true } }
+                    } label: {
+                        Label(alarm.mission == .none ? "停止" : "解除", systemImage: "xmark.circle.fill")
+                            .font(.headline).padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
                 }
+                .padding()
             }
-            .padding()
         }
         .onAppear {
+            IgnidoAlarmForegroundSoundGuardian.shared.stop()
             AlarmRuntime.preparePlaybackSession()
             AlarmHaptics.shared.start(alarm.vibration)
         }
         .onDisappear { AlarmHaptics.shared.stop() }
-        .fullScreenCover(isPresented: $showMission) {
-            MissionView(alarm: alarm) { showMission = false; onDismiss() }
-        }
     }
 }
 

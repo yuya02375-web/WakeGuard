@@ -56,6 +56,7 @@ final class MultiTimerStore: ObservableObject {
     }
 
     func item(id: UUID) -> WakeTimerItem? { items.first { $0.id == id } }
+    var alarmKitIdentifiers: Set<UUID> { Set(items.filter(\.running).map(\.id)) }
 
     func start(_ item: WakeTimerItem) async {
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
@@ -102,6 +103,7 @@ final class MultiTimerStore: ObservableObject {
 
     func finish(_ id: UUID) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        try? AlarmManager.shared.cancel(id:id)
         if items[index].saved {
             items[index].running = false
             items[index].remaining = 0
@@ -118,25 +120,18 @@ final class MultiTimerStore: ObservableObject {
         save()
     }
 
-    func refreshFinished() {
-        var changed = false
-        for i in items.indices where items[i].running && items[i].currentRemaining <= 0.05 {
-            items[i].running = false
-            items[i].remaining = 0
-            items[i].endDate = nil
-            changed = true
-        }
-        if changed { save() }
-    }
+    func refreshFinished() { }
+
+    func firstAlertingTimer(in states: [UUID: Alarm.State]) -> WakeTimerItem? { items.first { $0.running && states[$0.id] == .alerting } }
 
     private func schedule(_ item: WakeTimerItem, after seconds: TimeInterval) async {
         do {
             if AlarmManager.shared.authorizationState != .authorized { _ = try await AlarmManager.shared.requestAuthorization() }
             try? AlarmManager.shared.cancel(id: item.id)
-            let title = item.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "タイマー終了" : item.label
+            let title = item.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? AppText.localized("タイマー終了") : item.label
             let alert = AlarmPresentation.Alert(
                 title: LocalizedStringResource(stringLiteral: title),
-                secondaryButton: AlarmButton(text: "開く", textColor: .white, systemImageName: "arrow.right.circle.fill"),
+                secondaryButton: AlarmButton(text: LocalizedStringResource(stringLiteral: AppText.localized("開く")), textColor: .white, systemImageName: "arrow.right.circle.fill"),
                 secondaryButtonBehavior: .custom
             )
             let countdown = AlarmPresentation.Countdown(title: LocalizedStringResource(stringLiteral: title))
@@ -145,13 +140,12 @@ final class MultiTimerStore: ObservableObject {
                 metadata: EmptyWakeMetadata(),
                 tintColor: IgnidoTheme.ember
             )
-            let soundName = AlarmRuntime.alarmKitSoundName(for: item.mediaFileName)
-            let configuration = AlarmManager.AlarmConfiguration.timer(
+            let configuration = AlarmManager.AlarmConfiguration<EmptyWakeMetadata>.timer(
                 duration: seconds,
                 attributes: attributes,
                 stopIntent: nil,
                 secondaryIntent: OpenTimerIntent(timerID: item.id.uuidString),
-                sound: .named(soundName)
+                sound: .default
             )
             _ = try await AlarmManager.shared.schedule(id: item.id, configuration: configuration)
             lastError = nil
@@ -327,7 +321,7 @@ private struct MultiTimerRow: View {
                     }
             )
 
-            Text(item.label.isEmpty ? "タイマー" : item.label)
+            Text(item.label.isEmpty ? AppText.localized("タイマー") : item.label)
                 .font(.headline).foregroundStyle(IgnidoTheme.text)
             if item.running, let end = item.endDate {
                 Text("終了予定 \(end.formatted(date: .omitted, time: .shortened))")
@@ -349,6 +343,7 @@ struct MultiTimerCreateView: View {
     @State private var hoursText = "0"
     @State private var minutesText = "5"
     @State private var secondsText = "0"
+    @FocusState private var timerInputFocused: Bool
     private let maximumSeconds = 99 * 3600 + 59 * 60 + 59
 
     var body: some View {
@@ -402,7 +397,20 @@ struct MultiTimerCreateView: View {
             }
             .navigationTitle("タイマーを追加")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } } }
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("キャンセル") {
+                        timerInputFocused = false
+                        dismiss()
+                    }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完了") { timerInputFocused = false }
+                        .fontWeight(.semibold)
+                }
+            }
         }
     }
 
@@ -410,6 +418,7 @@ struct MultiTimerCreateView: View {
         VStack(spacing: 5) {
             TextField("0", text: text)
                 .keyboardType(.numberPad)
+                .focused($timerInputFocused)
                 .multilineTextAlignment(.center)
                 .font(.title2.monospacedDigit())
                 .onChange(of: text.wrappedValue) { _, _ in normalizeOverflow() }
@@ -561,7 +570,7 @@ private struct MultiTimerExpandedView: View {
                         }
                         .contentShape(Rectangle())
                         .onTapGesture { displayMode = displayMode == 0 ? 1 : 0 }
-                        Text(item.label.isEmpty ? "タイマー" : item.label)
+                        Text(item.label.isEmpty ? AppText.localized("タイマー") : item.label)
                             .font(.headline).foregroundStyle(.white.opacity(0.88))
                     } else {
                         Text("タイマー終了").font(.largeTitle.bold()).foregroundStyle(.white)

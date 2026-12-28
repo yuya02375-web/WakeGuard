@@ -180,7 +180,8 @@ let gpsReturnNoticeUntil = 0;
 let waitingForGps = false;
 let sessionTick = 0;
 let activeMilliseconds = 0;
-const tracker = new R({ onChange: (value) => {
+const iosPlatform = globalThis.RepLiftIOS;
+const tracker = new R({ ...(iosPlatform ? { geolocation: iosPlatform.geolocation, secureContext: true } : {}), onChange: (value) => {
   const previous = runState;
   runState = value;
   if (database && view === "today" && previous && (previous.phase !== value.phase || previous.id !== value.id)) paint();
@@ -462,7 +463,8 @@ function syncTrainingScreenWake(force = false) {
       (view === "run" && runState?.phase === "running"));
   if (active === trainingScreenAwake && !force) return;
   trainingScreenAwake = active;
-  nativeApp?.setKeepWorkoutScreenAwake?.(active);
+  if (iosPlatform) iosPlatform.setKeepScreenAwake(active);
+  else nativeApp?.setKeepWorkoutScreenAwake?.(active);
 }
 globalThis.__repliftSyncTrainingScreenWake = () => syncTrainingScreenWake(true);
 
@@ -579,7 +581,7 @@ function todayView() {
       ${weeklyCard()}
       ${mobilityMenu(true)}
       ${coachCard()}
-      ${globalThis.RepLiftLink?.card("today") ?? ""}
+      ${iosPlatform ? "" : globalThis.RepLiftLink?.card("today") ?? ""}
     </div>`;
 }
 
@@ -593,9 +595,10 @@ function trainView() {
   return `${titleBlock("運動", "")}
   ${exerciseTabs("train")}
   <div class="subgrid">
-    <section class="workout-entry home33-train">${section("筋トレ", "", linkButton("種目図鑑", "library", "search"))}
+    <section class="workout-entry home33-train">${section("筋トレ")}
     <div class="action-row train-start">${activeDraft() ? button("再開", "resume-session", { kind: "primary", glyph: "play" }) : button("部位を選んで始める", "focus-setup", { kind: "primary", glyph: "play" })}</div>
-    <h3>${recentIds.length ? "最近の種目" : "1種目から始める"}</h3>
+    <div class="section-head train-quick-heading"><h3>${recentIds.length ? "最近の種目" : "1種目から始める"}</h3>
+      ${linkButton("種目を探す", "library", "search")}</div>
     <div class="direct-exercises">${starters.map(id => button(escape(T.catalog[id].name), "single", { kind: "ghost", extra: `data-id="${escape(id)}"` })).join("")}</div>
     ${previous || routine ? `<div class="home33-start-options" aria-label="使ったメニューから始める">
       ${previous ? `<div class="home33-option"><p>${escape(previous.name)} · ${previous.items.length}種目</p>${button("前回と同じ", "routine-previous", { kind: "ghost" })}</div>` : ""}
@@ -989,6 +992,15 @@ function sessionView() {
       </div>
       <progress class="strength-progress" max="${Math.max(1, progress.total)}" value="${Math.min(progress.total, progress.completed)}"
         aria-label="${progress.label}の進み具合"></progress>
+      <details class="workout-order">
+        <summary>種目の進み具合</summary>
+        <ol>${draft.items.map((exercise, index) => {
+          const current = draft.index === index;
+          const count = workSetCount(draft.sets[index] ?? []);
+          return `<li ${current ? 'aria-current="step"' : ""}><span>${escape(T.catalog[exercise.id]?.name ?? "")}</span>
+            <strong>${draft.skippedGroups?.includes(index) ? "スキップ" : `${count}／${exercise.sets}セット`}</strong></li>`;
+        }).join("")}</ol>
+      </details>
       <header class="strength-movement">
         <div><h1 id="strength-exercise">${escape(ex.name)}</h1>
           ${item.replacementFor ? `<p>${escape(T.catalog[item.replacementFor]?.name ?? "")}の代わり</p>` : ""}
@@ -2010,7 +2022,7 @@ function runView() {
       ${selectedRunMode === "outdoor" && nativeApp?.getFinishedRunRoute ? `<label class="check-line">
         <input type="checkbox" id="save-run-route" ${saveRunRoute ? "checked" : ""}>今回の経路を端末に保存する</label>` : ""}
       </section>
-      ${runOptions()}
+      ${selectedRunMode !== "manual" ? runOptions() : ""}
       ${selectedRunGoal || selectedRunDistance || runPractice !== "free" ? button(selectedRunMode === "manual" ? "この内容で入力" : "この内容で計測開始", "start-run", { kind: "primary", glyph: "play" }) : ""}
       ${runSavedOptions()}
     </div>`;
@@ -3230,9 +3242,12 @@ function settingsView(page = "settings") {
   const header = `<a class="settings-back" href="#settings" aria-label="設定の一覧へ戻る">‹ 設定</a>
     ${titleBlock(settingsSections[page][0], "")}`;
   if (page === "settings-training") return `${header}<section class="settings-page" aria-label="トレーニングの条件">${profileForm()}</section>`;
-  if (page === "settings-wakeguard") return `${header}${globalThis.RepLiftLink?.card("settings") ?? ""}`;
+  if (page === "settings-wakeguard") return `${header}${iosPlatform ? `<p class="form-note">iPhone版のアプリ間共有は準備中です。</p>` : globalThis.RepLiftLink?.card("settings") ?? ""}`;
   if (page === "settings-data") return `${header}<section class="settings-page">
-    ${section("この端末の記録", "機種変更時は、保存したバックアップを新しい端末で読み込めます。")}
+    ${section("この端末の記録")}
+    <dl class="backup-counts"><div><dt>筋トレ・ストレッチ</dt><dd>${data.workouts.length}件</dd></div>
+      <div><dt>ラン</dt><dd>${data.runs.length}件</dd></div></dl>
+    <p class="form-note">機種変更時は、保存したバックアップを新しい端末で読み込めます。</p>
     <div class="settings-actions">${button("バックアップを保存", "export", { glyph: "download" })}${button("読み込む", "import", { glyph: "refresh" })}${button("記録をCSVで保存", "export-csv", { glyph: "download" })}
       ${data.importUndo ? button("直近の読み込みを取り消す", "undo-backup-import", { kind: "ghost" }) : ""}</div>
     <p id="backup-file-error" class="field-error" role="alert" hidden></p>
@@ -3251,11 +3266,11 @@ function settingsView(page = "settings") {
         ${button("休憩通知の許可を確認", "request-rest-notice", { kind: "ghost" })}` : ""}
     </section>
     ${typeof runCueControls === "function" ? `<section class="plan-day">${section("ランの合図")}${runCueControls({ open: true })}</section>` : ""}
-    <section class="plan-day">${section("カメラ")}
+    ${iosPlatform ? "" : `<section class="plan-day">${section("カメラ")}
       ${settingToggle("camera-sounds", "カメラの計測音を鳴らす", data.cameraSounds)}
       ${settingToggle("camera-vibration", "カメラの区切りを振動で知らせる", data.cameraVibration)}
       ${settingToggle("camera-hands-free", "カメラで手放し記録を使う", data.cameraHandsFree)}
-    </section>
+    </section>`}
   </div>`;
 }
 
@@ -4052,6 +4067,10 @@ async function fileExport() {
 }
 
 function downloadDocument(mime, name, content) {
+  if (iosPlatform) {
+    iosPlatform.export(name, content).catch(() => notify("書き出しを開始できませんでした。"));
+    return;
+  }
   if (nativeApp?.saveDocument) {
     nativeApp.saveDocument(mime, name, content);
     return;

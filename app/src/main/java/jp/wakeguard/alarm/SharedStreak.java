@@ -16,7 +16,7 @@ final class SharedStreak {
     private static final String LINK_FILE = "wakeguard_rep_lift_link_v1";
     private static final String LINKED = "linked";
     private static final int WAKE_SUCCESS = 1;
-    private static final int REP_LIFT_ACTIVITY = 2;
+    static final int REP_LIFT_ACTIVITY = 2;
 
     private SharedStreak() {}
 

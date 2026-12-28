@@ -210,3 +210,24 @@ button.week-day {
   margin-block-end: 8px;
 }
 .today-advanced > * + * { margin-block-start: 10px; }
+
+.week-completion {
+  display: grid;
+  gap: 7px;
+  padding: 12px 14px;
+  margin-block: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--frame-radius);
+  background: var(--panel);
+}
+.week-completion progress { width: 100%; accent-color: var(--accent); }
+.workout-order { margin-block-start: 8px; color: var(--muted); }
+.workout-order summary { padding-block: 8px; cursor: pointer; }
+.workout-order ol { padding-inline-start: 18px; margin-block: 0 8px; }
+.workout-order li { padding-block: 3px; }
+.workout-order li strong { float: inline-end; margin-inline: 8px; }
+.workout-order [aria-current="step"] { color: var(--accent); }
+.train-quick-heading .button { min-height: 44px; }
+.backup-counts { display: flex; flex-wrap: wrap; gap: 12px 24px; margin-block: 12px; }
+.backup-counts dt { color: var(--muted); }
+.backup-counts dd { margin-inline-start: 0; font-size: 1.2rem; font-weight: 750; }

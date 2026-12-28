@@ -18,11 +18,13 @@ targets:
       properties:
         CFBundleDisplayName: IGNIDO Wake
         CFBundleName: IGNIDO Wake
-        CFBundleShortVersionString: "1.8.0"
-        CFBundleVersion: "9"
+        CFBundleShortVersionString: "2.9.0"
+        CFBundleVersion: "190"
         UILaunchScreen: {}
         NSAlarmKitUsageDescription: "IGNIDO Wakeで設定した目覚まし・アラームとタイマーを指定時刻に鳴らすために使用します。"
         NSMotionUsageDescription: "アラーム解除の歩数・シェイク判定にiPhoneのモーションセンサーを使用します。"
+        UIBackgroundModes:
+          - audio
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: jp.ignido.wake
@@ -31,3 +33,47 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
+  REPLift:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: REPLift
+        excludes:
+          - Info.plist
+          - TrainingPlatform.js
+      - path: REPLift/TrainingPlatform.js
+        buildPhase: resources
+      - path: ../rep-lift/replift/src/main/assets/rep-lift
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: jp.ignido.replift
+        INFOPLIST_FILE: REPLift/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+  REPLiftUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [REPLiftUITests]
+    dependencies:
+      - target: REPLift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  IGNIDOWake:
+    build:
+      targets:
+        IGNIDOWake: all
+  REPLift:
+    build:
+      targets:
+        REPLift: all
+        REPLiftUITests: [test]
+    test:
+      targets: [REPLiftUITests]

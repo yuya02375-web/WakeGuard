@@ -1,26 +1,28 @@
 import SwiftUI
 import CoreMotion
+import UIKit
 
 struct MissionView: View {
     let alarm: WakeAlarm
     let onComplete: () -> Void
+    var overVideo: Bool = false
     @State private var effectiveMission: AlarmMission = .none
 
     var body: some View {
         VStack(spacing: 24) {
-            Text(alarm.label.isEmpty ? "アラーム" : alarm.label).font(.title.bold())
+            Text(alarm.displayLabel).font(.title.bold())
             Text(alarm.timeText).font(.system(size: 58, weight: .light, design: .rounded)).monospacedDigit()
-            Text("解除方法: \(effectiveMission.title)").foregroundStyle(IgnidoTheme.secondaryText)
+            Text(AppText.format("解除方法: %@", effectiveMission.title)).foregroundStyle(IgnidoTheme.secondaryText)
             Group {
                 switch effectiveMission {
                 case .none: Button("停止") { finish() }.buttonStyle(.borderedProminent)
-                case .steps: StepMissionView(target: max(1, alarm.missionTarget), onComplete: finish)
+                case .steps: StepMissionView(alarmID: alarm.id, target: max(1, alarm.missionTarget), onComplete: finish)
                 case .math: MathMissionView(target: max(1, alarm.missionTarget), onComplete: finish)
                 case .taps: TapMissionView(target: max(1, alarm.missionTarget), onComplete: finish)
                 case .code: CodeMissionView(code: alarm.unlockCode, onComplete: finish)
                 case .shake: ShakeMissionView(target: max(1, alarm.missionTarget), onComplete: finish)
                 case .memory: MemoryMissionView(onComplete: finish)
-                case .sentence: SentenceMissionView(sentence: alarm.unlockSentence, onComplete: finish)
+                case .sentence: SentenceMissionView(sentence: alarm.localizedUnlockSentence, onComplete: finish)
                 case .hold: HoldMissionView(seconds: max(1, alarm.missionTarget), onComplete: finish)
                 case .swipe: SwipeMissionView(target: max(1, alarm.missionTarget), onComplete: finish)
                 case .order: OrderMissionView(onComplete: finish)
@@ -31,12 +33,11 @@ struct MissionView: View {
             Spacer()
         }
         .padding(24)
-        .background(IgnidoTheme.background.ignoresSafeArea())
+        .background((overVideo ? Color.black.opacity(0.38) : IgnidoTheme.background).ignoresSafeArea())
         .foregroundStyle(IgnidoTheme.text)
         .tint(IgnidoTheme.ember)
         .onAppear {
             effectiveMission = alarm.mission == .random ? (AlarmMission.randomCandidates.randomElement() ?? .math) : alarm.mission
-            AlarmRuntime.preparePlaybackSession()
             AlarmHaptics.shared.start(alarm.vibration)
         }
         .onDisappear { AlarmHaptics.shared.stop() }
@@ -52,41 +53,87 @@ private struct ProgressLabel: View {
     let value: Int, target: Int, title: String
     var body: some View {
         VStack(spacing: 8) {
-            Text(title).font(.headline)
+            Text(AppText.localized(title)).font(.headline)
             Text("\(value) / \(target)").font(.system(size: 34, weight: .semibold, design: .rounded)).monospacedDigit()
             ProgressView(value: Double(value), total: Double(max(target, 1))).tint(IgnidoTheme.ember)
         }
     }
 }
 
-struct StepMissionView: View {
-    let target: Int
-    let onComplete: () -> Void
-    @State private var steps = 0
-    @State private var errorText: String?
-    private let pedometer = CMPedometer()
+@MainActor
+final class StepMissionCounter: ObservableObject {
+    @Published var steps = 0
+    @Published var errorText: String?
+    @Published var permissionDenied = false
+    @Published var waitingForPermission = false
+    private let livePedometer = CMPedometer()
+    private let historyPedometer = CMPedometer()
+    private var timer: Timer?
+    private var startDate = Date()
+    private var target = 1
+    private var alarmID = UUID()
+    private var done = false
+    private var completion: (() -> Void)?
 
+    func start(alarmID: UUID, target: Int, onComplete: @escaping () -> Void) {
+        suspend(); self.alarmID = alarmID; self.target = max(1, target); completion = onComplete
+        done = false; steps = 0; errorText = nil; permissionDenied = false
+        waitingForPermission = CMPedometer.authorizationStatus() == .notDetermined
+        guard CMPedometer.isStepCountingAvailable() else { errorText = AppText.localized("この端末では歩数計を利用できません"); return }
+        let status = CMPedometer.authorizationStatus()
+        if status == .denied || status == .restricted {
+            permissionDenied = true; waitingForPermission = false
+            errorText = AppText.localized("モーションとフィットネスの権限を許可してください"); return
+        }
+        let k = key(alarmID)
+        if let d = UserDefaults.standard.object(forKey: k) as? Date, Date().timeIntervalSince(d) >= 0, Date().timeIntervalSince(d) <= 7200 {
+            startDate = d
+        } else {
+            startDate = Date(); UserDefaults.standard.set(startDate, forKey: k)
+        }
+        queryHistory()
+        livePedometer.startUpdates(from: startDate) { [weak self] data, error in
+            Task { @MainActor in guard let self else { return }; self.handle(data: data, error: error) }
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in Task { @MainActor in self?.queryHistory() } }
+    }
+
+    func suspend() { livePedometer.stopUpdates(); timer?.invalidate(); timer = nil }
+
+    private func queryHistory() {
+        let from = startDate
+        historyPedometer.queryPedometerData(from: from, to: Date()) { [weak self] data, error in
+            Task { @MainActor in guard let self else { return }; self.handle(data: data, error: error) }
+        }
+    }
+    private func handle(data: CMPedometerData?, error: Error?) {
+        let status = CMPedometer.authorizationStatus()
+        waitingForPermission = status == .notDetermined
+        permissionDenied = status == .denied || status == .restricted
+        if let error { errorText = error.localizedDescription; return }
+        errorText = nil; accept(data?.numberOfSteps.intValue ?? 0)
+    }
+    private func accept(_ value: Int) {
+        guard !done else { return }; steps = max(steps, value)
+        if steps >= target { done = true; UserDefaults.standard.removeObject(forKey: key(alarmID)); suspend(); completion?() }
+    }
+    private func key(_ id: UUID) -> String { "ignido.stepMission.start.\(id.uuidString)" }
+}
+
+struct StepMissionView: View {
+    let alarmID: UUID; let target: Int; let onComplete: () -> Void
+    @StateObject private var counter = StepMissionCounter()
     var body: some View {
         VStack(spacing: 18) {
-            ProgressLabel(value: steps, target: target, title: "スマホを持って歩く")
-            Text("iPhoneのモーションプロセッサが認識した実歩数だけを使います。振っただけの加速度は直接歩数として加算しません。")
+            ProgressLabel(value: counter.steps, target: target, title: "スマホを持って歩く")
+            Text("iPhoneのCMPedometerが記録した実歩数だけを使います。アプリを終了しても、戻ったときに履歴から復元します。")
                 .font(.caption).foregroundStyle(IgnidoTheme.secondaryText).multilineTextAlignment(.center)
-            if let errorText { Text(errorText).font(.caption).foregroundStyle(.red) }
+            if counter.waitingForPermission { Text("モーションとフィットネスの許可を確認しています…").font(.caption).foregroundStyle(IgnidoTheme.secondaryText) }
+            if let e = counter.errorText { Text(e).font(.caption).foregroundStyle(.red) }
+            if counter.permissionDenied, let u = URL(string: UIApplication.openSettingsURLString) { Link("iPhoneの設定を開く", destination: u).buttonStyle(.borderedProminent) }
         }
-        .onAppear { start() }
-        .onDisappear { pedometer.stopUpdates() }
-    }
-    private func start() {
-        guard CMPedometer.isStepCountingAvailable() else { errorText = "この端末では歩数計を利用できません"; return }
-        let start = Date()
-        pedometer.startUpdates(from: start) { data, error in
-            Task { @MainActor in
-                if let error { errorText = error.localizedDescription; return }
-                let count = data?.numberOfSteps.intValue ?? 0
-                steps = max(steps, count)
-                if steps >= target { pedometer.stopUpdates(); onComplete() }
-            }
-        }
+        .onAppear { counter.start(alarmID: alarmID, target: target, onComplete: onComplete) }
+        .onDisappear { counter.suspend() }
     }
 }
 
@@ -187,7 +234,7 @@ struct MemoryMissionView: View {
     @State private var wrong = false
     var body: some View {
         VStack(spacing: 18) {
-            Text(showing ? "順番を覚える" : "同じ順番で押す").font(.headline)
+            Text(AppText.localized(showing ? "順番を覚える" : "同じ順番で押す")).font(.headline)
             if showing {
                 Text(sequence.map(String.init).joined(separator: "  ")).font(.system(size: 36, weight: .bold, design: .rounded))
             } else {
@@ -228,9 +275,9 @@ struct HoldMissionView: View {
     @State private var pressing = false
     var body: some View {
         VStack(spacing: 16) {
-            Text("\(seconds)秒間、離さず長押し").font(.headline)
+            Text(AppText.format("%d秒間、離さず長押し", seconds)).font(.headline)
             RoundedRectangle(cornerRadius: 28).fill(pressing ? IgnidoTheme.ember.opacity(0.8) : Color.secondary.opacity(0.25))
-                .frame(height: 150).overlay(Text(pressing ? "そのまま" : "長押し").font(.title.bold()))
+                .frame(height: 150).overlay(Text(AppText.localized(pressing ? "そのまま" : "長押し")).font(.title.bold()))
                 .onLongPressGesture(minimumDuration: Double(seconds), maximumDistance: 40, pressing: { pressing = $0 }, perform: onComplete)
         }
     }

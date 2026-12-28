@@ -4,36 +4,49 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var alarmStore: AlarmStore
     @EnvironmentObject private var timerStore: TimerStore
+    @EnvironmentObject private var multiTimerStore: MultiTimerStore
     @EnvironmentObject private var streakStore: StreakStore
+    @EnvironmentObject private var streakParityStore: StreakParityStore
     @State private var activeAlarm: WakeAlarm?
+    @State private var activeTimer: WakeTimerItem?
     @State private var showTimerResult = false
+    @State private var alarmSessionToken = UUID()
 
     var body: some View {
         TabView {
-            AlarmListView()
-                .tabItem { Label("アラーム", systemImage: "alarm.fill") }
-            TimerView()
-                .tabItem { Label("タイマー", systemImage: "timer") }
-            StopwatchView()
-                .tabItem { Label("ストップウォッチ", systemImage: "stopwatch.fill") }
-            WorldClockView()
-                .tabItem { Label("世界時計", systemImage: "globe") }
-            StreakView()
-                .tabItem { Label("ストリーク", systemImage: "flame.fill") }
+            AlarmListView().tabItem { Label("アラーム", systemImage: "alarm") }
+            WorldClockView().tabItem { Label("時計", systemImage: "clock") }
+            MultiTimerViewV186().tabItem { Label("タイマー", systemImage: "timer") }
+            StopwatchView().tabItem { Label("ストップウォッチ", systemImage: "stopwatch") }
+            StreakParityDashboard().tabItem { Label("ストリーク", systemImage: "flame") }
         }
         .tint(IgnidoTheme.flame)
         .toolbarBackground(IgnidoTheme.chrome, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
         .background(IgnidoTheme.background.ignoresSafeArea())
-        .onAppear { consumeSystemActions() }
+        .onAppear { Task { await consumeSystemActions() } }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 streakStore.reload()
-                consumeSystemActions()
+                if let alarm = activeAlarm { startForegroundAlarmAudio(alarm) }
+                else { Task { await reconcileDaemonOwnership(); await alarmStore.clearStaleAlertingAlarms(); await consumeSystemActions() } }
             }
         }
-        .fullScreenCover(item: $activeAlarm, onDismiss: { consumeSystemActions() }) { alarm in
-            alarmDestination(alarm)
+        .onReceive(alarmStore.$systemAlarmStates) { states in
+            guard scenePhase == .active else { return }
+            if activeAlarm == nil, let alarm = alarmStore.firstExpectedAlertingAlarm() { startForegroundAlarmAudio(alarm); activeAlarm = alarm; armForegroundAutoStop(alarm); Task { await alarmStore.beginForegroundAlarmSession(alarm, sourceSystemID: alarm.id, sourceAlreadyStopped: false) }; return }
+            if activeAlarm == nil, activeTimer == nil, let item = multiTimerStore.firstAlertingTimer(in: states) { let snapshot=item; multiTimerStore.finish(item.id); activeTimer=snapshot; return }
+            if activeAlarm == nil, activeTimer == nil, !showTimerResult, timerStore.running, states[timerStore.alarmKitIdentifier] == .alerting { timerStore.consumeFinishedAlert(); showTimerResult=true; return }
+            if activeAlarm == nil { Task { await alarmStore.clearStaleAlertingAlarms() } }
+        }
+        .fullScreenCover(item: $activeAlarm, onDismiss: { Task { await consumeSystemActions() } }) { alarm in
+            alarmDestination(alarm).interactiveDismissDisabled(true)
+        }
+        .fullScreenCover(item: $activeTimer, onDismiss: { Task { await consumeSystemActions() } }) { item in
+            MultiTimerResultView(item: item) {
+                multiTimerStore.finish(item.id)
+                activeTimer = nil
+            }
         }
         .fullScreenCover(isPresented: $showTimerResult) {
             if let url = MediaLibrary.url(for: timerStore.mediaFileName) {
@@ -61,6 +74,7 @@ struct RootView: View {
 
     @ViewBuilder
     private func alarmDestination(_ alarm: WakeAlarm) -> some View {
+        ZStack(alignment: .bottomLeading) {
         if let url = MediaLibrary.url(for: alarm.mediaFileName) {
             MediaAlarmScreen(alarm: alarm, url: url) { completeAlarm(alarm) }
         } else if alarm.mission != .none {
@@ -71,7 +85,7 @@ struct RootView: View {
                 VStack(spacing: 18) {
                     IgnidoFlameMark()
                         .frame(width: 46, height: 64)
-                    Text(alarm.label)
+                    Text(alarm.displayLabel)
                         .font(.title.bold())
                         .foregroundStyle(IgnidoTheme.text)
                     Text(alarm.timeText)
@@ -90,22 +104,58 @@ struct RootView: View {
                 .padding(26)
             }
         }
+            if alarmStore.isSystemAlarmAlerting(id: alarm.id) { Button("スヌーズ \(alarm.snoozeMinutes)分") { snoozeAlarm(alarm) }.buttonStyle(.borderedProminent).tint(IgnidoTheme.secondaryText.opacity(0.9)).padding(20) }
+        }
     }
 
     private func completeAlarm(_ alarm: WakeAlarm) {
-        streakStore.recordWake()
-        activeAlarm = nil
-        DispatchQueue.main.async { consumeSystemActions() }
+        alarmSessionToken = UUID()
+        IgnidoAlarmForegroundSoundGuardian.shared.stop()
+        streakStore.recordWake(); streakParityStore.recordWake(alarms: alarmStore.alarms); activeAlarm=nil
+        Task { await alarmStore.completeSystemAlarm(alarm); await consumeSystemActions() }
+    }
+    private func snoozeAlarm(_ alarm: WakeAlarm) { guard alarmStore.snoozeSystemAlarm(alarm) else { return }; alarmSessionToken=UUID(); IgnidoAlarmForegroundSoundGuardian.shared.stop(); AlarmHaptics.shared.stop(); activeAlarm=nil }
+    private func armForegroundAutoStop(_ alarm: WakeAlarm) { let token=UUID(); alarmSessionToken=token; if alarm.ringDurationSec>0 && !isVideoAlarm(alarm) { Task { @MainActor in try? await Task.sleep(for:.seconds(alarm.ringDurationSec)); guard alarmSessionToken==token, activeAlarm?.id==alarm.id else{return}; IgnidoAlarmForegroundSoundGuardian.shared.stop(); AlarmHaptics.shared.stop() } }; if alarm.fullStopDurationSec>0 { Task { @MainActor in try? await Task.sleep(for:.seconds(alarm.fullStopDurationSec)); guard alarmSessionToken==token, activeAlarm?.id==alarm.id else{return}; completeAlarm(alarm) } } }
+
+    private func startForegroundAlarmAudio(_ alarm: WakeAlarm) {
+        if isVideoAlarm(alarm) { IgnidoAlarmForegroundSoundGuardian.shared.stop() }
+        else { IgnidoAlarmForegroundSoundGuardian.shared.start(alarm: alarm) }
+    }
+    private func isVideoAlarm(_ alarm: WakeAlarm) -> Bool {
+        guard let n=alarm.mediaFileName, let u=MediaLibrary.url(for:n) else { return false }
+        return ["mp4","mov","m4v","avi","webm"].contains(u.pathExtension.lowercased())
     }
 
-    private func consumeSystemActions() {
-        if activeAlarm == nil, let id = WakeIntentState.consumeAlarmID(), let alarm = alarmStore.alarm(id: id) {
-            activeAlarm = alarm
-            return
+    @MainActor
+    private func reconcileDaemonOwnership() async {
+        var ids = multiTimerStore.alarmKitIdentifiers
+        ids.formUnion(timerStore.alarmKitIdentifiers)
+        await alarmStore.reconcileDaemonOwnership(knownTimerIDs: ids)
+    }
+
+    @MainActor
+    private func consumeSystemActions() async {
+        if activeAlarm == nil,
+           let request = WakeIntentState.consumeAlarmRequest(),
+           Date().timeIntervalSince(request.createdAt) <= 120,
+           let id = UUID(uuidString: request.alarmID),
+           let alarm = alarmStore.alarm(id: id) {
+            let sourceID=UUID(uuidString:request.systemAlarmID ?? request.alarmID) ?? id
+            var alerting=alarmStore.isSystemAlarmAlerting(id:sourceID)
+            if !alerting && request.allowStoppedSource != true {
+                for _ in 0..<4 where !alerting { try? await Task.sleep(for:.milliseconds(150)); alerting=alarmStore.isSystemAlarmAlerting(id:sourceID) }
+            }
+            if alarmStore.isWithinExpectedAlertWindow(alarm) && (alerting || request.allowStoppedSource == true) {
+                startForegroundAlarmAudio(alarm); activeAlarm=alarm; armForegroundAutoStop(alarm)
+                await alarmStore.beginForegroundAlarmSession(alarm,sourceSystemID:sourceID,sourceAlreadyStopped:request.allowStoppedSource == true)
+                return
+            }
+            if alerting { alarmStore.cancelSystemAlarm(id:sourceID) }
         }
-        if !showTimerResult, WakeIntentState.consumeTimer() {
-            showTimerResult = true
+        if activeTimer == nil, let timerID = WakeIntentState.consumeTimerID(), let item = multiTimerStore.item(id: timerID) {
+            multiTimerStore.finish(timerID); activeTimer = item; return
         }
+        if !showTimerResult, WakeIntentState.consumeTimer() { timerStore.consumeFinishedAlert(); showTimerResult = true }
     }
 }
 
@@ -164,7 +214,7 @@ struct StreakView: View {
                 .font(.system(size: 58, weight: .black, design: .default))
                 .monospacedDigit()
                 .foregroundStyle(IgnidoTheme.text)
-            Text("DAY STREAK")
+            Text(AppText.localized("DAY STREAK"))
                 .font(.caption.bold())
                 .tracking(1.5)
                 .foregroundStyle(IgnidoTheme.flame)
@@ -181,7 +231,7 @@ struct StreakView: View {
                 .font(.system(size: 32, weight: .bold, design: .default))
                 .monospacedDigit()
                 .foregroundStyle(IgnidoTheme.text)
-            Text(title)
+            Text(AppText.localized(title))
                 .font(.caption)
                 .foregroundStyle(IgnidoTheme.muted)
         }
@@ -283,7 +333,7 @@ struct FlameCompanionView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .accessibilityLabel("炎キャラクター レベル\(stage + 1)")
+        .accessibilityLabel(AppText.format("炎キャラクター レベル%d", stage + 1))
     }
 }
 
@@ -296,7 +346,7 @@ struct AboutView: View {
                         .frame(width: 34, height: 48)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("IGNIDO Wake").font(.title2.bold())
-                        Text("iOS 1.7.4 beta").foregroundStyle(IgnidoTheme.muted)
+                        Text("iOS 1.8.3 beta").foregroundStyle(IgnidoTheme.muted)
                     }
                 }
             }

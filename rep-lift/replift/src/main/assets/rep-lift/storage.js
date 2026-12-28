@@ -29,6 +29,7 @@ globalThis.RepLiftStorage = (() => {
   }
 
   async function write(database, next, previous) {
+    if (database === globalThis.RepLiftIOS) return database.save(next);
     const keys = Object.keys(next).filter(key => !previous || next[key] !== previous[key]);
     if (!keys.length) return;
     const stores = ["settings", ...["workouts", "runs"].filter(key => keys.includes(key))];
@@ -60,6 +61,11 @@ globalThis.RepLiftStorage = (() => {
   }
 
   async function load(normalize) {
+    if (globalThis.RepLiftIOS) {
+      const database = globalThis.RepLiftIOS;
+      const saved = await database.load();
+      return { database, data: normalize(saved === null ? null : JSON.parse(saved)) };
+    }
     const database = await open();
     const transaction = database.transaction(["settings", "workouts", "runs"], "readonly");
     const settings = transaction.objectStore("settings");

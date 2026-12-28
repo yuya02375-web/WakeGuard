@@ -1,0 +1,3 @@
+"CFBundleDisplayName" = "IGNIDO Wake";
+"NSAlarmKitUsageDescription" = "IGNIDO Wakeで設定した目覚まし・アラームとタイマーを指定時刻に鳴らすために使用します。";
+"NSMotionUsageDescription" = "アラーム解除の歩数・シェイク判定にiPhoneのモーションセンサーを使用します。";

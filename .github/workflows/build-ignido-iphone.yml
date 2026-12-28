@@ -1,0 +1,74 @@
+name: Build IGNIDO Wake and REP LIFT for iPhone
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/rep-lift-wakeguard-2.17.38]
+    paths:
+      - 'ios/**'
+      - 'rep-lift/replift/src/main/assets/rep-lift/**'
+      - '.github/workflows/build-ignido-iphone.yml'
+permissions:
+  contents: read
+jobs:
+  iphone:
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scheme: IGNIDOWake
+            name: IGNIDO-Wake
+            version: '2.9.0'
+          - scheme: REPLift
+            name: REP-LIFT
+            version: '1.0.0'
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          xcodebuild -version
+          xcodegen generate
+      - name: Build iPhone app
+        run: |
+          set -euo pipefail
+          xcodebuild -project IGNIDOWake.xcodeproj -scheme "${{ matrix.scheme }}" -configuration Release -sdk iphoneos -derivedDataPath device-build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          app="device-build/Build/Products/Release-iphoneos/${{ matrix.scheme }}.app"
+          test -f "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist" | grep -Fx "${{ matrix.version }}"
+          mkdir -p Payload
+          cp -R "$app" Payload/
+          file="${{ matrix.name }}-iOS-${{ matrix.version }}-unsigned.ipa"
+          zip -qry "$file" Payload
+          unzip -tq "$file"
+          shasum -a 256 "$file" > "$file.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}-iOS-${{ matrix.version }}
+          path: ios/*-unsigned.ipa*
+          if-no-files-found: error
+      - name: Verify on an iPhone simulator
+        run: |
+          set -euo pipefail
+          simulator=$(xcrun simctl list devices booted -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next((x["udid"] for group in d.values() for x in group if x["name"].startswith("iPhone")), ""))')
+          if [ -z "$simulator" ]; then
+            simulator=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for group in reversed(list(d.values())) for x in group if x["name"].startswith("iPhone")))')
+            xcrun simctl boot "$simulator"
+          fi
+          xcrun simctl bootstatus "$simulator" -b
+          if [ "${{ matrix.scheme }}" = REPLift ]; then
+            xcodebuild -project IGNIDOWake.xcodeproj -scheme REPLift -destination "id=$simulator" -derivedDataPath simulator-build -parallel-testing-enabled NO test
+          else
+            xcodebuild -project IGNIDOWake.xcodeproj -scheme IGNIDOWake -destination "id=$simulator" -derivedDataPath simulator-build build
+            xcrun simctl install "$simulator" simulator-build/Build/Products/Debug-iphonesimulator/IGNIDOWake.app
+            xcrun simctl launch "$simulator" jp.ignido.wake
+            xcrun simctl io "$simulator" screenshot "${RUNNER_TEMP}/ignido-wake-iphone.png"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: matrix.scheme == 'IGNIDOWake'
+        with:
+          name: IGNIDO-Wake-iPhone-preview
+          path: ${{ runner.temp }}/ignido-wake-iphone.png

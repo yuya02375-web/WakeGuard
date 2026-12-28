@@ -512,7 +512,22 @@ public class StatsActivity extends Activity {
         frame.addView(content,new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER));
         frame.setContentDescription(dateDescription(date,today,success,protectedDay,dateFormat));
         frame.setScreenReaderFocusable(true);
+        if(!date.isAfter(today)) frame.setOnClickListener(view -> showDayRecord(date,today,success,protectedDay,dateFormat));
         addCalendarCell(frame,52);
+    }
+
+    private void showDayRecord(LocalDate day, LocalDate today, boolean success, boolean protectedDay, DateTimeFormatter format) {
+        String details = dateDescription(day,today,success,protectedDay,format);
+        if (SharedStreak.isLinked(this)) {
+            int source = SharedStreak.daySources(this,today).getOrDefault(day,0);
+            if ((source & SharedStreak.REP_LIFT_ACTIVITY) != 0) {
+                String language = I18n.language(this);
+                details += "\n" + ("en".equals(language) ? "REP LIFT workout recorded" :
+                        "ko".equals(language) ? "REP LIFT 운동 기록 있음" : "REP LIFTの運動記録あり");
+            }
+        }
+        Ui.dialogBuilder(this).setTitle(day.format(format)).setMessage(details)
+                .setPositiveButton(android.R.string.ok,null).show();
     }
 
     private void addCalendarCell(View view,int heightDp){

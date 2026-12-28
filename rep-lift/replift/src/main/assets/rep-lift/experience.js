@@ -165,6 +165,8 @@ function weekPlanView() {
   const todayInPlan = today >= program.startDay && today <= end;
   const prev = C.offset(start, -7);
   const next = C.offset(start, 7);
+  const scheduled = rows.filter(entry => entry.slot && !entry.slot.skipped);
+  const finished = scheduled.filter(entry => entry.status === "recorded").length;
   const moveWeek = (target) => target < program.startDay ? program.startDay : target > end ? end : target;
   return `${titleBlock("予定", `${program.weeks ?? 4}週間 · ${courseModes[program.mode ?? "strength"]}`)}
     <div class="week-toolbar">
@@ -180,6 +182,9 @@ function weekPlanView() {
         aria-label="${displayDay(entry.day)} ${label}${entry.locked ? " 固定" : ""}" ${outside ? "disabled" : ""}>
         <small>${weekDayLabels[index]}</small><strong>${dateDay(entry.day)}</strong><span>${label}${entry.locked ? "・固定" : ""}</span></button>`;
     }).join("")}</div>
+    ${scheduled.length ? `<section class="week-completion" aria-label="週の予定の進捗">
+      <span>今週の予定 <strong>${finished}／${scheduled.length}日完了</strong></span>
+      <progress value="${finished}" max="${scheduled.length}" aria-label="今週に完了した運動日"></progress></section>` : ""}
     ${row ? planDayDetails(program, row, today) : ""}
     ${courseFollowUp(program, today)}
     ${courseChangeHistory(program, today)}

@@ -1131,6 +1131,9 @@ public class ClockActivity extends Activity {
     }
 
     private void buildTimer() {
+        timerList=new LinearLayout(this);
+        timerList.setOrientation(LinearLayout.VERTICAL);
+        body.addView(timerList);
         LinearLayout composer=Ui.card(this);composer.setOrientation(LinearLayout.VERTICAL);composer.setPadding(Ui.dp(this,18),Ui.dp(this,18),Ui.dp(this,18),Ui.dp(this,18));composer.setBackground(Ui.roundStroke(Ui.SURFACE,Ui.BORDER,24,this));
         LinearLayout intro = new LinearLayout(this);
         intro.setOrientation(LinearLayout.VERTICAL);
@@ -1192,7 +1195,7 @@ public class ClockActivity extends Activity {
         body.addView(composer,Ui.gapTop(this,5));
         body.addView(Ui.divider(this),Ui.dividerTop(this,18));
 
-        timerList=new LinearLayout(this);timerList.setOrientation(LinearLayout.VERTICAL);body.addView(timerList);renderTimers();
+        renderTimers();
     }
 
     private EditText quickNumber(String hint){
@@ -1298,10 +1301,13 @@ public class ClockActivity extends Activity {
         List<TimerStore.Entry> all=TimerStore.all(this);all.sort((a,b)->Long.compare(b.id,a.id));
         ArrayList<TimerStore.Entry> oneTime=new ArrayList<>();
         for(TimerStore.Entry e:all)if(!e.saved)oneTime.add(e);
+        oneTime.sort(java.util.Comparator.comparingLong(timer -> timer.running ? timer.endMs : Long.MAX_VALUE));
 
-        addTimerSectionHeading("今回だけ使う", "作成した一回限りのタイマー", null);
-        if(oneTime.isEmpty())addTimerEmpty("ここに準備したタイマーが表示されます");
-        else for(TimerStore.Entry timer:oneTime)addTimerRow(timer,false,timerList);
+        timerList.setVisibility(oneTime.isEmpty() ? View.GONE : View.VISIBLE);
+        if (!oneTime.isEmpty()) {
+            addTimerSectionHeading("今回だけ使う", "", null);
+            for(TimerStore.Entry timer:oneTime)addTimerRow(timer,false,timerList);
+        }
         updateSavedTimersButton();
         renderSavedTimerDialog();
     }

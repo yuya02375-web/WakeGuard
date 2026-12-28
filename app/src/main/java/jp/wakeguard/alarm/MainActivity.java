@@ -22,6 +22,7 @@ public class MainActivity extends Activity {
     private TextView readinessMessage, dateText;
     private android.widget.GridLayout tileGrid;
     private int tileColumnCount=2;
+    private int shownAlarms;
     private TextView nextText,nextMeta;
     private Button tomorrowAction;
     private LinearLayout heroContent;
@@ -55,6 +56,7 @@ public class MainActivity extends Activity {
         super.onCreate(b); Ui.prepareActivity(this); builtAppearanceKey=appearanceKey(); AlarmService.ensureNotificationChannel(this);
         if (b != null) {
             pendingDay = b.getLong("pendingDay");
+            shownAlarms = b.getInt("shownAlarms");
             if (b.containsKey("agendaReturnDay")) agendaReturnDay = LocalDate.ofEpochDay(b.getLong("agendaReturnDay"));
             openEditorAfterNotificationPermission = b.getBoolean("addingAlarm");
         }
@@ -307,6 +309,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putLong("pendingDay", pendingDay);
+        state.putInt("shownAlarms", shownAlarms);
         if (agendaReturnDay != null) state.putLong("agendaReturnDay", agendaReturnDay.toEpochDay());
         state.putBoolean("addingAlarm", openEditorAfterNotificationPermission);
         super.onSaveInstanceState(state);
@@ -452,6 +455,16 @@ public class MainActivity extends Activity {
             allSnoozes.addView(cancelAll);
             list.addView(allSnoozes);list.addView(Ui.divider(this));
         }
+        LinearLayout filters=Ui.row(this);
+        addAlarmFilter(filters,0,localized("すべて","All","전체"));
+        addAlarmFilter(filters,1,localized("オン","On","켜짐"));
+        addAlarmFilter(filters,2,localized("オフ","Off","꺼짐"));
+        list.addView(filters,Ui.gapTop(this,8));
+        if(shownAlarms != 0) alarms.removeIf(alarm -> alarm.enabled != (shownAlarms == 1));
+        if(alarms.isEmpty()){
+            list.addView(Ui.text(this,localized("この条件のアラームはありません","No matching alarms","해당하는 알람이 없습니다"),15,Ui.MUTED),Ui.gapTop(this,12));
+            return;
+        }
         if("tiles".equals(Ui.LAYOUT_MODE)){
             int screenWidthDp=getResources().getConfiguration().screenWidthDp;
             boolean largeText = getResources().getConfiguration().fontScale >= 1.3f;
@@ -464,6 +477,15 @@ public class MainActivity extends Activity {
         }
         tileGrid=null;
         for(AlarmStore.Entry e:alarms)addAlarmRow(e);
+    }
+
+    private void addAlarmFilter(LinearLayout filters, int value, String label){
+        Button filter=shownAlarms==value ? Ui.button(this,label,true) : Ui.ghostButton(this,label);
+        filter.setSelected(shownAlarms==value);
+        filter.setOnClickListener(v->{shownAlarms=value;render();});
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,-2,1);
+        if(value!=0)params.setMarginStart(Ui.dp(this,5));
+        filters.addView(filter,params);
     }
 
     private String localized(String ja,String en,String ko){
