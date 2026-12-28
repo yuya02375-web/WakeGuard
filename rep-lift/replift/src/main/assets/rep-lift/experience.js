@@ -1084,16 +1084,16 @@ function experienceSettings() {
   const values = data.reminders;
   return `<section class="plan-day">${section("表示とホーム画面")}
     ${select("appearance", "画面の明るさ", appearanceLabels, data.appearance)}
-    ${button("ホーム画面にウィジェットを追加", "pin-widget", { glyph: "add" })}
+    ${nativeApp?.pinHomeWidget ? button("ホーム画面にウィジェットを追加", "pin-widget", { glyph: "add" }) : ""}
   </section>
-  <section class="plan-day">${section("予定通知")}
+  ${nativeApp?.updateHomeSummary ? `<section class="plan-day">${section("予定通知")}
     <form data-form="reminder-settings" class="setup-form">
       <label class="check-line"><input type="checkbox" name="enabled" ${values.enabled ? "checked" : ""}>予定がある日に知らせる</label>
       <div class="form-grid">${[["time", "通知時刻の目安"], ["quietStart", "通知を休む時間の開始"], ["quietEnd", "通知を休む時間の終了"]].map(([id,label]) =>
         `<label class="field"><span>${label}</span><input type="time" name="${id}" value="${values[id]}" required></label>`).join("")}</div>
       <div class="action-row"><button class="button secondary" type="submit">通知設定を保存</button></div>
     </form>
-  </section>`;
+  </section>` : ""}`;
 }
 
 async function saveReminders(form) {

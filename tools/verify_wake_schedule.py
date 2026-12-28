@@ -148,6 +148,15 @@ def main():
     if upcoming_action(calendar):
         raise AssertionError("The one-time alarm was registered again after Stop")
     print("Calendar and snooze started and stopped. Repeat remained registered.", flush=True)
+    tap_label(("オン", "On"), scroll=True)
+    read_node("Repeat check", exact=False, scroll=True, package=WAKE)
+    shell("am", "start", "-W", "-n", f"{WAKE}/.ClockActivity", "--es", "mode", "stopwatch")
+    tap_label(("スタート", "Start"))
+    tap_label(("ラップ", "Lap"))
+    tap_label(("ラップ", "Lap"))
+    tap_label(("一時停止", "Pause"))
+    read_node(("最速", "Fastest"), exact=False, scroll=True, package=WAKE)
+    print("Verified enabled alarm filter and quickest stopwatch lap.", flush=True)
     if not boot_restored:
         raise AssertionError("The emulator did not confirm automatic boot restoration")
 

@@ -568,7 +568,7 @@ public class ClockActivity extends Activity {
                 r.time.setText(now.format(worldOverview()?compactTf:tf));
                 if(r.analog!=null){r.analog.configure(p().getBoolean("analog_numbers",true),p().getBoolean("analog_ticks",true),p().getBoolean("analog_seconds",true),0);r.analog.setHands(now.getHour()%12+now.getMinute()/60d,now.getMinute()+now.getSecond()/60d,now.getSecond()+now.getNano()/1_000_000_000d);}
                 if (r.overviewCard != null) {
-                    String details = compactDayLabel(now, local) + "  ·  UTC" + formatOffset(offset);
+                    String details = compactDayLabel(now, local) + "  ·  " + I18n.tr(this,"端末との差") + " " + formatDiff(diff);
                     r.detail.setText(details);
                     String description = r.overviewName + ", " + r.time.getText() + ", " + details + ". " + r.overviewHint;
                     if (!description.equals(r.overviewCard.getContentDescription())) {
@@ -1087,10 +1087,22 @@ public class ClockActivity extends Activity {
     }
 
     private void renderLaps() {
-        if (lapList == null) return; ArrayList<Long> laps=loadLaps(); StringBuilder b=new StringBuilder(); long prev=0;
-        for (int i=laps.size()-1;i>=0;i--) { long total=laps.get(i); long split=total-(i==0?0:laps.get(i-1));
-            b.append(String.format(Locale.US,"Lap %02d   %s   合計 %s\n", i+1, formatStopwatch(split), formatStopwatch(total))); }
-        lapList.setText(b.length()==0 ? I18n.tr(this,"ラップはまだありません") : b.toString());
+        if (lapList == null) return;
+        ArrayList<Long> laps=loadLaps();
+        StringBuilder rows=new StringBuilder();
+        int fastest=-1;
+        long fastestTime=Long.MAX_VALUE;
+        for (int i=0;i<laps.size();i++) {
+            long split=laps.get(i)-(i==0?0:laps.get(i-1));
+            if(split>0 && split<fastestTime){fastestTime=split;fastest=i;}
+        }
+        for(int i=laps.size()-1;i>=0;i--){
+            long total=laps.get(i), split=total-(i==0?0:laps.get(i-1));
+            rows.append(I18n.tr(this,"ラップ "+(i+1))).append("  ").append(formatStopwatch(split));
+            if(i==fastest && laps.size()>1) rows.append("  ").append(I18n.tr(this,"最速"));
+            rows.append('\n').append(I18n.tr(this,"合計")).append("  ").append(formatStopwatch(total)).append("\n\n");
+        }
+        lapList.setText(rows.length()==0 ? I18n.tr(this,"ラップはまだありません") : rows.toString().trim());
     }
 
     private boolean storeTimerVideo(TimerStore.Entry e,android.net.Uri uri,String display){

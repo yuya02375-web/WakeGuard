@@ -86,7 +86,7 @@ public final class I18n {
         put("開始","Start","시작"); put("スタート","Start","시작"); put("一時停止","Pause","일시정지"); put("再開","Resume","재개");
         put("計測中","Running","측정 중"); put("ストップウォッチの計測中時間を表示します","Shows elapsed stopwatch time while running","스톱워치 측정 시간을 실행 중 알림에 표시합니다");
         put("タップでデジタル / アナログ切替  ·  長押しで大きく表示","Tap to switch digital / analog  ·  Long-press for full screen","탭하여 디지털/아날로그 전환  ·  길게 눌러 크게 보기");
-        put("リセット","Reset","초기화"); put("ラップ","Lap","랩"); put("ラップはまだありません","No laps yet","아직 랩이 없습니다");
+        put("リセット","Reset","초기화"); put("ラップ","Lap","랩"); put("最速","Fastest","가장 빠른 랩"); put("ラップはまだありません","No laps yet","아직 랩이 없습니다");
         put("経過時間","Elapsed time","경과 시간"); put("残り時間","Time remaining","남은 시간"); put("終了","Finished","종료");
         put("一時停止中","Paused","일시정지 중"); put("もう一度","Again","다시"); put("今回だけ","One-time","이번만");
         put("保存したタイマーはありません","No saved timers","저장된 타이머가 없습니다"); put("このフォルダーには保存したタイマーがありません","No saved timers in this folder","이 폴더에는 저장된 타이머가 없습니다."); put("保存したタイマー","Saved timers","저장된 타이머"); put("保存タイマー","Saved timers","저장된 타이머");

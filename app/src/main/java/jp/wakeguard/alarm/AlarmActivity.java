@@ -228,10 +228,17 @@ public class AlarmActivity extends Activity {
             stop.setMinHeight(Ui.dp(this,48));
             stop.setTextSize(16);
         }else{
-            LinearLayout controls=new LinearLayout(this);controls.setOrientation(LinearLayout.HORIZONTAL);controls.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout controls=new LinearLayout(this);
+            boolean largeText=getResources().getConfiguration().fontScale>=1.3f;
+            controls.setOrientation(largeText ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            controls.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams stopParams=new LinearLayout.LayoutParams(0,Ui.dp(this,"NONE".equals(type)?66:64),snooze.getVisibility()==View.VISIBLE?1.45f:1f);
-            controls.addView(stop,stopParams);
-            if(snooze.getVisibility()==View.VISIBLE){LinearLayout.LayoutParams snoozeParams=new LinearLayout.LayoutParams(0,Ui.dp(this,60),1f);snoozeParams.setMargins(Ui.dp(this,10),0,0,0);controls.addView(snooze,snoozeParams);}
+            controls.addView(stop,largeText ? new LinearLayout.LayoutParams(-1,-2) : stopParams);
+            if(snooze.getVisibility()==View.VISIBLE){
+                LinearLayout.LayoutParams snoozeParams=largeText ? Ui.gapTop(this,6) : new LinearLayout.LayoutParams(0,Ui.dp(this,60),1f);
+                if(!largeText)snoozeParams.setMarginStart(Ui.dp(this,10));
+                controls.addView(snooze,snoozeParams);
+            }
             root.addView(controls,Ui.gapTop(this,14));stop.bringToFront();
         }
         if(!alarmVideoMode){

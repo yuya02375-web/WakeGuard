@@ -2022,7 +2022,7 @@ function runView() {
       ${selectedRunMode === "outdoor" && nativeApp?.getFinishedRunRoute ? `<label class="check-line">
         <input type="checkbox" id="save-run-route" ${saveRunRoute ? "checked" : ""}>今回の経路を端末に保存する</label>` : ""}
       </section>
-      ${selectedRunMode !== "manual" ? runOptions() : ""}
+      ${selectedRunMode === "manual" ? `<details class="run-manual-options"><summary>目標・練習メニュー</summary>${runOptions()}</details>` : runOptions()}
       ${selectedRunGoal || selectedRunDistance || runPractice !== "free" ? button(selectedRunMode === "manual" ? "この内容で入力" : "この内容で計測開始", "start-run", { kind: "primary", glyph: "play" }) : ""}
       ${runSavedOptions()}
     </div>`;
