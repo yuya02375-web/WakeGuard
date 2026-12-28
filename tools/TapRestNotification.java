@@ -73,10 +73,10 @@ public final class TapRestNotification extends Instrumentation {
         boolean ended = false;
         do {
             AccessibilityNodeInfo root = trainingScreen(automation);
-            if (root != null && findVisible(root, SAVED_SET, false) != null) {
-                if (ended && findVisible(root, "実績の回数", false) != null) return null;
+            if (root != null && ended && findVisible(root, "実績の回数", false) != null) return null;
+            if (root != null && !ended && findVisible(root, SAVED_SET, false) != null) {
                 AccessibilityNodeInfo endControl = findVisible(root, END_REST, true);
-                if (!ended && endControl != null) ended = tapNode(automation, endControl);
+                if (endControl != null) ended = tapNode(automation, endControl);
             }
             SystemClock.sleep(150);
         } while (SystemClock.uptimeMillis() < deadline);

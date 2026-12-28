@@ -233,7 +233,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(contains(github.event.head_commit.message, '[alarm-link-qa]') && '["wake-schedule", "wake-permission", "link"]' || contains(github.event.head_commit.message, '[compact-ui-qa]') && '["compact-ui"]' || '["wake-schedule", "wake-permission", "link", "upgrade", "gps", "compact-ui", "split-workout", "stretch", "surfaces", "talkback", "camera-empty", "camera-video", "camera-knee"]') }}
+        scenario: ${{ fromJSON(contains(github.event.head_commit.message, '[alarm-link-qa]') && '["wake-schedule", "wake-permission", "link"]' || contains(github.event.head_commit.message, '[compact-ui-qa]') && '["compact-ui"]' || contains(github.event.head_commit.message, '[rep-lift-ui-qa]') && '["compact-ui", "camera-empty"]' || '["wake-schedule", "wake-permission", "link", "upgrade", "gps", "compact-ui", "split-workout", "stretch", "surfaces", "talkback", "camera-empty", "camera-video", "camera-knee"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

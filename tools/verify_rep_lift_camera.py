@@ -205,7 +205,7 @@ def verify_continuous_camera():
 
 def open_exercise_detail(label):
     tap_label("種目を探す", scroll=True)
-    read_node("種目を探す", package=TRAINING)
+    read_node("種目図鑑", package=TRAINING)
     tap_workout_action(label, exact=False)
     read_node("フォームのポイント", package=TRAINING, scroll=True)
 
