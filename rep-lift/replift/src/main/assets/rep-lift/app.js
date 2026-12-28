@@ -3641,7 +3641,7 @@ let focusReturn = "today";
 
 function choiceField(name, legend, choices, selected) {
   return `<fieldset class="choice-field"><legend>${legend}</legend><div class="choice-grid">${Object.entries(choices).map(([key, label]) =>
-    `<label><input type="checkbox" name="${name}" value="${key}" ${selected.includes(key) ? "checked" : ""}><span>${label}</span></label>`).join("")}</div></fieldset>`;
+    `<label><input type="checkbox" name="${name}" value="${key}" aria-label="${escape(label)}" ${selected.includes(key) ? "checked" : ""}><span aria-hidden="true">${label}</span></label>`).join("")}</div></fieldset>`;
 }
 
 function timeField(values) {
