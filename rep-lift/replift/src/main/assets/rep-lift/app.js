@@ -3351,10 +3351,11 @@ function chooseTodayTime(minutes, control) {
   updateTodayMenuPreview(form);
 }
 
-function todayMenuDialog() {
+function todayMenuPage() {
   todayMenuDraft = todayMenuOptions();
   const { settings, plan } = todayMenuDraft;
-  openDialog("今日のメニューを変更", `<form data-form="today-menu-save" class="setup-form today-menu-edit">
+  return `${titleBlock("今日のメニューを変更", "", linkButton("今日に戻る", "today"))}
+    <form data-form="today-menu-save" class="setup-form today-menu-edit card">
     <div class="today-menu-conditions" data-today-conditions>
       ${button("部位・器具・今日の調子", "today-advanced", { kind: "ghost", extra: 'aria-controls="today-advanced" aria-expanded="false"' })}
       <div class="today-advanced" id="today-advanced" hidden>
@@ -3369,7 +3370,7 @@ function todayMenuDialog() {
       <button class="button primary" type="submit" value="start" ${plan.items.length ? "" : "disabled"}>この内容で始める</button>
       <button class="button secondary" type="submit" value="apply" ${plan.items.length ? "" : "disabled"}>今日のメニューに反映</button>
     </div>
-    </form>`);
+    </form>`;
 }
 
 function updateTodayMenuPreview(form) {
@@ -3419,7 +3420,9 @@ async function saveTodayMenu(form, start) {
   });
   savingTodayMenu = true;
   try {
-    if (await updateToday({ ...options, menuItems: items }) && start) await startPlan();
+    if (!await saveData({ ...data, today: { ...todayOptions(), ...options, menuItems: items, day: localDay(Date.now()) } })) return;
+    if (start) await startPlan();
+    else go("today");
   } finally {
     savingTodayMenu = false;
   }
@@ -4283,7 +4286,7 @@ function route() {
     returnViewPosition.set(view, { workspace: $(".workspace").scrollTop, window: scrollY });
   }
   const acceptable = [...nav.map((item) => item.id), "run", "session", "result", "settings", ...Object.keys(settingsSections),
-    "plan-setup", "plan-preview", "plan-day-edit", "focus", "library"];
+    "plan-setup", "plan-preview", "plan-day-edit", "focus", "library", "today-menu"];
   view = acceptable.includes(page) ? page : "today";
   if (view === "session" && !activeDraft()) view = "train";
   if (view === "result" && !result) view = "history";
@@ -4302,7 +4305,7 @@ function paint() {
   shell();
   const views = { today: todayView, plans: weekPlanView, train: trainView, run: runView, session: sessionView, history: historyView,
     result: resultView, settings: settingsView, library: exerciseLibraryView, "plan-setup": coachSetupView, "plan-preview": coachPreviewView,
-    "plan-day-edit": () => planDayEditorView(), focus: focusView };
+    "plan-day-edit": () => planDayEditorView(), "today-menu": todayMenuPage, focus: focusView };
   root.innerHTML = (views[view] ?? (() => settingsView(view)))();
   if (view === "plans") {
     const strip = root.querySelector(".schedule-strip");
@@ -4410,7 +4413,7 @@ const actions = {
     go("train");
     requestAnimationFrame(() => $("#mobility-menu")?.scrollIntoView({ block: "start" }));
   },
-  "today-menu": () => todayMenuDialog(),
+  "today-menu": () => go("today-menu"),
   "today-time-preset": ({ minutes }, control) => chooseTodayTime(minutes, control),
   "today-advanced": (_, control) => {
     const settings = control.form.querySelector("#today-advanced");

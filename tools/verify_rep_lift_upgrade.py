@@ -17,7 +17,7 @@ from verify_rep_lift_link import (
 )
 
 BASELINE = "test-apks/REP-LIFT-3.3.1.apk"
-RELEASE = "android-release/REP-LIFT-3.11.1.apk"
+RELEASE = "android-release/REP-LIFT-3.11.2.apk"
 CHECKPOINT = f"/data/user/0/{TRAINING}/shared_prefs/gps_run.xml"
 GOAL_SECONDS = 600
 GOAL_NOTIFICATION_ID = 7331
@@ -72,7 +72,7 @@ def verify_upgrade():
         paused = pause_baseline_run()
 
         adb("install", "-r", RELEASE)
-        assert "versionName=3.11.1" in shell("dumpsys", "package", TRAINING)
+        assert "versionName=3.11.2" in shell("dumpsys", "package", TRAINING)
         launch(TRAINING)
         tap_label("筋トレを再開")
         read_node("1セット目 · 7回", exact=False, scroll=True)
@@ -144,26 +144,6 @@ def verify_upgraded_run(paused):
     print("Verified the signed upgrade restores and saves the same paused baseline GPS run, distance and manual lap", flush=True)
 
 
-def read_compact_menu_control(label, *, exact=True):
-    """Find a control in the long, independently scrolling Today menu dialog."""
-    width, height = map(int, re.findall(r"\d+x\d+", shell("wm", "size"))[-1].split("x"))
-    center = str(width // 2)
-    top, bottom = str(height * 2 // 9), str(height * 7 // 9)
-    for _ in range(12):
-        try:
-            nodes = visible_nodes()
-        except (subprocess.SubprocessError, ElementTree.ParseError):
-            time.sleep(0.4)
-            continue
-        node = next((item for item in nodes if item.get("package") == TRAINING and has_screen_bounds(item)
-                     and label_matches(item, label, exact)), None)
-        if node is not None:
-            return node
-        shell("input", "swipe", center, bottom, center, top, "420")
-    names = sorted({node.get("text") or node.get("content-desc") or "" for node in visible_nodes()})
-    raise AssertionError(f"Missing visible Today menu control: {label}. Visible labels: {names}")
-
-
 def verify_mobile_actions():
     adb("install", "-r", RELEASE)
     adb("install", "-r", "test-apks/replift-rest-test.apk")
@@ -208,7 +188,7 @@ def verify_mobile_actions():
         tap_label("部位・器具・今日の調子", scroll=True)
         tap_label("胸", scroll=True)
         tap_label("ダンベル", scroll=True)
-        tap(read_compact_menu_control("今日のメニューに反映"))
+        tap_settings_control("今日のメニューに反映")
         read_node("結果を見る", package=TRAINING)
         read_node("次の筋トレ", scroll=True, package=TRAINING)
         read_node("ダンベルフロアプレス", exact=False, scroll=True, package=TRAINING)
