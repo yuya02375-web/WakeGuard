@@ -634,7 +634,12 @@ function todayView() {
 }
 
 function regionBoard() {
-  const rows = Object.values(C.regionHistory(data.workouts));
+  const today = T.localDate();
+  const rows = Object.values(C.regionHistory(data.workouts,today));
+  const prior = C.regionHistory(data.workouts,C.offset(today,-7));
+  const total = rows.reduce((n,row)=>n+row.week,0);
+  const priorTotal = Object.values(prior).reduce((n,row)=>n+row.week,0);
+  const deltaLabel = n => n === 0 ? "±0" : n > 0 ? "+" + n : String(n);
   const max = Math.max(1, ...rows.map(row => row.week));
   const options = resolvedTodayOptions();
   const choices = C.availableExercises(coachProfile(), options);
@@ -643,6 +648,7 @@ function regionBoard() {
   const summary = recent.length ? "今日・昨日に使った部位　" + recent.map(row => row.name).join("、") : "部位を選ぶと、使える器具に合う種目を確認できます。";
   return `<section class="load-board">
     <div class="load-heading"><h2>部位別の運動量</h2><span>直近7日</span></div>
+    ${total || priorTotal ? `<div class="load-compare"><strong>${total} セット</strong><span>前の7日間　${priorTotal} セット（${deltaLabel(total-priorTotal)}）</span></div>` : ""}
     <p>${summary}</p>
     <div class="load-grid">${rows.map(row => {
       const available = choices.some(ex => ex.region === row.id);
@@ -651,7 +657,8 @@ function regionBoard() {
       return `<button type="button" data-action="region-options" data-region="${row.id}" class="load-cell" data-recent="${row.recent > 0}">
         <span>${row.name}</span><strong>${row.week}<small> セット</small></strong>
         <i style="--load:${100 * row.week / max}%"></i>
-        <small>${note}${available ? "　›" : ""}</small></button>`;
+        <small>${note}${available ? "　›" : ""}</small>
+        ${priorTotal ? `<small>前週比 ${deltaLabel(row.week-prior[row.id].week)}</small>` : ""}</button>`;
     }).join("")}</div>
     <p>主に使う部位ごとの本番セット数です。高負荷は今日・昨日に「きつい」か、残り0回を記録した部位です。</p>
     ${button("鍛える部位・休む部位を選ぶ", "choose-load", { kind: "primary" })}
@@ -738,16 +745,25 @@ function freshPlan() {
 }
 
 function paceReport(laps) {
-  if (laps.length < 2) return "";
+  if (!laps.length) return "";
   const fastest = Math.min(...laps);
   const slowest = Math.max(...laps);
-  const half = Math.floor(laps.length / 2);
+  const half = Math.max(1,Math.floor(laps.length / 2));
+  let elapsed = 0;
   const average = values => values.reduce((sum,n) => sum+n,0) / values.length;
   const delta = Math.round(average(laps.slice(-half)) - average(laps.slice(0,half)));
   return `<section class="pace-report"><h3>1 kmごとのペース</h3>
     <p>最速 ${laps.indexOf(fastest)+1} km目　${R.formatTime(fastest)} /km</p>
-    <p>最初と最後の各${half} kmを比較　${delta ? "終盤が1 kmあたり" + R.formatTime(Math.abs(delta)) + (delta < 0 ? "速い" : "遅い") : "同じペース"}</p>
-    ${laps.map((time,i) => `<div><span>${i+1} km</span><meter min="0" max="${slowest}" value="${time}" aria-label="${i+1} km目の秒数"></meter><b>${R.formatTime(time)}</b></div>`).join("")}
+    <p>平均 ${R.formatTime(Math.round(average(laps)))} /km　最速と最遅の差 ${R.formatTime(slowest-fastest)}</p>
+    ${laps.length > 1 ? `<p>最初と最後の各${half} kmを比較　${delta ? "終盤が1 kmあたり" + R.formatTime(Math.abs(delta)) + (delta < 0 ? "速い" : "遅い") : "同じペース"}</p>` : ""}
+    <table class="split-detail"><thead><tr><th>距離</th><th>区間</th><th>前区間比</th><th>通過</th></tr></thead>
+    <tbody>${laps.map((time,i) => {
+      elapsed += time;
+      const gap = time - laps[i-1];
+      return `<tr class="${time===fastest ? "fastest" : ""}"><th scope="row">${i+1} km</th>
+        <td>${R.formatTime(time)}</td><td>${!i ? "—" : gap === 0 ? "±0" : (gap<0?"−":"+")+R.formatTime(Math.abs(gap))}</td><td>${R.formatTime(elapsed)}</td></tr>`;
+    }).join("")}</tbody></table>
+    <p>通過は各区間の合計。前区間比のマイナスはペースアップです。</p>
   </section>`;
 }
 
@@ -1094,6 +1110,15 @@ function workoutCommitLabel(ex, draft) {
   return actual ? `${number(actual, 0)}${unit(ex)}を記録` : "セットを記録";
 }
 
+function restReference(draft,ex,weight) {
+  const comparable = set => !ex.load || (set.weight ?? 0) === weight;
+  const prior = previousWorkoutSets(ex,weight,draft.id);
+  if (!prior.length) return "";
+  const completed = currentGroup(draft).filter(set => T.workingSet(set) && comparable(set)).length;
+  const next = prior[completed];
+  return next ? `<p class="rest-form-cue">前回の同条件・${completed+1}セット目　<strong>${escape(setValue(ex,next))}</strong></p>` : "";
+}
+
 function sessionView() {
   const draft = activeDraft();
   if (!draft) return trainView();
@@ -1182,6 +1207,7 @@ function sessionView() {
           <strong id="rest-left" aria-live="off">${R.formatTime(Math.ceil((draft.restUntil - Date.now()) / 1000))}</strong>
           <p class="rest-next"><strong>次は ${escape(ex.name)}</strong><span>${ex.load ? `${number(input.weight ?? item.weight ?? 0)} kg · ` : ""}${sides ? "片側 " : ""}${number(target)}${unit(ex)}</span></p>
           ${ex.cues?.length ? `<p class="rest-form-cue">${escape(ex.cues[(setNumber - 1) % ex.cues.length])}</p>` : ""}
+          ${restReference(draft,ex,input.weight ?? item.weight ?? 0)}
           <div class="strength-rest-adjust">
             ${button("−15秒", "adjust-rest", { kind: "ghost", extra: 'data-delta="-15" aria-label="休憩を15秒短くする"' })}
             ${button("＋15秒", "adjust-rest", { kind: "ghost", extra: 'data-delta="15" aria-label="休憩を15秒長くする"' })}

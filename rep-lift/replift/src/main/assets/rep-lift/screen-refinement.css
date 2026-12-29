@@ -303,3 +303,7 @@ button.week-day {
 .session-highlights li > div + div { margin-top:6px; font-size:.83rem; }
 .session-highlights .new-best { color:var(--accent); }
 .strength-rest .rest-form-cue { font-size:.9rem; line-height:1.55; max-width:32em; margin:8px auto; color:var(--text); }
+
+.load-compare{display:flex;align-items:baseline;flex-wrap:wrap;justify-content:space-between;gap:6px;padding:12px 0;border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}.load-compare strong{font-size:1.35rem}.load-compare span{font-size:.83rem;color:var(--muted)}
+
+.split-detail{width:100%;border-collapse:collapse;font-size:clamp(.76rem,3.5vw,.94rem);font-variant-numeric:tabular-nums}.split-detail :is(th,td){text-align:right;padding:10px 2px;border-bottom:1px solid var(--border)}.split-detail th:first-child{text-align:left}.split-detail thead{color:var(--muted)}.split-detail .fastest{color:var(--accent);font-weight:700}

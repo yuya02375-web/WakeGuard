@@ -30,6 +30,17 @@ struct AlarmAgendaView: View {
                 monthGrid(today: today, now: now)
             }
             Section("設定されているアラーム") {
+                if let first = rows.first, let last = rows.last {
+                    HStack {
+                        Text(first.date.formatted(.dateTime.hour().minute()))
+                        if first.date != last.date {
+                            Text("–")
+                            Text(last.date.formatted(.dateTime.hour().minute()))
+                        }
+                        Spacer()
+                        Text("\(rows.count)件")
+                    }.font(.headline.monospacedDigit())
+                }
                 if Set(rows.map { $0.date }).count < rows.count {
                     Label("同じ時刻に複数のアラームがあります", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
@@ -43,6 +54,12 @@ struct AlarmAgendaView: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(appointment.date.formatted(.dateTime.hour().minute())).font(.title3.monospacedDigit().bold())
                             if !appointment.alarm.label.isEmpty { Text(appointment.alarm.label) }
+                            if let earlier = rows.last(where: { $0.date < appointment.date }) {
+                                let minutes = Int(appointment.date.timeIntervalSince(earlier.date) / 60)
+                                if minutes > 0 && minutes <= 10 {
+                                    Text("前の予約から\(minutes)分後").font(.caption).foregroundStyle(.orange)
+                                }
+                            }
                         }
                     }
                 }

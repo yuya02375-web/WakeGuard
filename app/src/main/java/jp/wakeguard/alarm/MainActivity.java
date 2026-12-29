@@ -272,7 +272,21 @@ public class MainActivity extends Activity {
         if (rows.isEmpty()) {
             body.addView(Ui.text(this, localized("この日の残りの通常アラームはありません", "No upcoming regular alarms on this date", "이 날짜에 남은 일반 알람이 없습니다"), 15, Ui.TEXT), Ui.gapTop(this,16));
         }
-        for (List<Button> group : rows.values()) {
+        if (!rows.isEmpty()) {
+            DateTimeFormatter clock=DateTimeFormatter.ofPattern("HH:mm",locale);
+            String first=Instant.ofEpochMilli(rows.firstKey()).atZone(ZoneId.systemDefault()).format(clock);
+            String last=Instant.ofEpochMilli(rows.lastKey()).atZone(ZoneId.systemDefault()).format(clock);
+            String span=first.equals(last)?first:first+" – "+last;
+            body.addView(Ui.title(this,span+"   ·   "+agendaCount(rows.values().stream().mapToLong(group->group.size()).sum()),18),Ui.gapTop(this,14));
+        }
+        Long priorTime=null;
+        for (Map.Entry<Long,List<Button>> slot : rows.entrySet()) {
+            List<Button> group=slot.getValue();
+            if(priorTime!=null){
+                long minutes=(slot.getKey()-priorTime)/60000L;
+                if(minutes>0 && minutes<=10)body.addView(Ui.text(this,localized("前の予約から"+minutes+"分後",minutes+" min after previous alarm","이전 알람 "+minutes+"분 후"),13,Ui.ACCENT),Ui.gapTop(this,10));
+            }
+            priorTime=slot.getKey();
             if (group.size() > 1) body.addView(Ui.text(this, localized("同じ時刻に複数の設定があります", "Multiple alarms at this time", "같은 시각에 여러 알람이 있습니다"), 13, Ui.ACCENT), Ui.gapTop(this,10));
             for (Button row : group) body.addView(row, Ui.gapTop(this,8));
         }

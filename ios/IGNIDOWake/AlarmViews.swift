@@ -360,6 +360,11 @@ struct AlarmEditorView: View {
 
             Section("スヌーズ") {
                 Stepper(AppText.format("%d分", draft.snoozeMinutes), value: $draft.snoozeMinutes, in: 1...60)
+                if let next = Calendar.current.date(byAdding: .minute, value: draft.snoozeMinutes, to: time) {
+                    let prefix = Calendar.current.isDate(next, inSameDayAs: time) ? "" : "翌日 "
+                    Label("すぐにスヌーズすると " + prefix + next.formatted(.dateTime.hour().minute()), systemImage: "clock.arrow.circlepath")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
 
             Section("自動停止") {
