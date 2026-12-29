@@ -19,8 +19,8 @@ android {
         applicationId = "jp.replift.training"
         minSdk = 29
         targetSdk = 36
-        versionCode = 31
-        versionName = "3.14.0"
+        versionCode = 32
+        versionName = "3.15.0"
     }
 
     compileOptions {

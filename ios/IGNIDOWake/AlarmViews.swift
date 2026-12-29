@@ -32,6 +32,16 @@ struct AlarmListView: View {
                                     Text("次のアラーム").font(.caption.weight(.semibold))
                                     Text(next.1.formatted(.dateTime.hour().minute())).font(.largeTitle.monospacedDigit().bold())
                                     Text(next.1.formatted(.dateTime.month().day().weekday()))
+                                    TimelineView(.periodic(from: .now, by: 30)) { tick in
+                                        let minutes = Int(ceil(next.1.timeIntervalSince(tick.date) / 60))
+                                        if minutes > 0 {
+                                            Text(minutes >= 60 ? "あと \(minutes / 60)時間\(minutes % 60)分" : "あと \(minutes)分")
+                                                .font(.subheadline.monospacedDigit()).foregroundStyle(IgnidoTheme.ember)
+                                        }
+                                    }
+                                    if !next.0.label.isEmpty {
+                                        Text(next.0.label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
                                 }
                             }
                         }

@@ -1269,6 +1269,15 @@ function sessionView() {
     </section></div>`;
 }
 
+function mobilityRemaining(draft,left) {
+  return draft.items.reduce((time,item,index)=>{
+    if(draft.skippedGroups?.includes(index))return time;
+    const remaining = Math.max(0,item.sets-workSetCount(draft.sets[index] ?? []));
+    if(index!==draft.index)return time+remaining*item.target;
+    return time+Math.max(0,left)+Math.max(0,remaining-1)*item.target;
+  },0);
+}
+
 function mobilitySessionView(draft) {
   const recovery = workoutRecovery(draft);
   const input = recovery ? { ...draft, ...recovery.inputs } : draft;
@@ -1286,6 +1295,7 @@ function mobilitySessionView(draft) {
     <section aria-labelledby="mobility-active-move" class="mobility-active">
       <p class="mobility-position">${escape(draft.title)} <span>${draft.index + 1} / ${draft.items.length}種目</span></p>
       <h1 id="mobility-active-move">${escape(exercise.name)}</h1>
+      <progress id="stretch-progress" style="width:100%;height:6px;accent-color:var(--accent)" aria-label="この種目の進み具合" max="${item.target}" value="${actual}"></progress>
       <div class="mobility-clock"><span>残り時間</span>
         <output id="mobility-left" data-seconds="${left}" aria-label="残り時間" aria-live="off">${formatSetTime(left)}</output>
         <span>目安 ${item.target}秒</span>
@@ -1294,7 +1304,8 @@ function mobilitySessionView(draft) {
         <p class="mobility-phase" data-mobility-phase>${mobilityPhase(exercise, item.target, left)}</p>
       </div>
       <ol class="cue-list">${exercise.cues.map(cue => `<li>${escape(cue)}</li>`).join("")}</ol>
-      ${following ? `<p class="mobility-next">次は ${escape(following.name)}</p>` : ""}
+      <p class="mobility-next">全体の残り目安 <strong id="stretch-total">${formatSetTime(mobilityRemaining(draft,left))}</strong>
+      ${following ? `　次は ${escape(following.name)}` : "　最後の種目"}</p>
       <div class="action-row mobility-extra">${button("この種目を飛ばす", "skip-exercise", { kind: "ghost" })}
         <details${recovery?.failed && !input.elapsedStart ? " open" : ""}><summary>秒数を手入力</summary>
           <label class="field"><span>実績の秒数</span><input id="count-input" type="number" inputmode="numeric" min="0" max="${item.target}" step="1"
@@ -1326,6 +1337,10 @@ function updateMobilityClock(draft, signal = false) {
   const left = item.target - elapsed;
   if (left !== previous) {
     clock.dataset.seconds = left;
+    const total = $("#stretch-total");
+    if(total)total.textContent = formatSetTime(mobilityRemaining(draft,left));
+    const bar = $("#stretch-progress");
+    if(bar)bar.value = elapsed;
     clock.textContent = formatSetTime(left);
     const phase = $("[data-mobility-phase]");
     const message = mobilityPhase(exercise, item.target, left);
@@ -2802,8 +2817,7 @@ function lapMarkup(entry) {
     return `<li><span>${index + 1}周目${distance ? ` · ${number(distance / 1000, 3)} km` : ""}</span>
       <strong>${R.formatTime(seconds - beforeTime)}</strong></li>`;
   });
-  return timing + paceReport(automatic) + (automatic.length ? `<details class="run-laps"><summary>1 kmごとの自動ラップ</summary><ol>${automatic.map((seconds, index) =>
-    `<li><span>${index + 1} km</span><strong>${R.formatTime(seconds)}</strong></li>`).join("")}</ol></details>` : "") +
+  return timing + paceReport(automatic) +
     (manualRows.length ? `<details class="run-laps"><summary>手動ラップ ${manualRows.length}件</summary><ol>${manualRows.join("")}</ol></details>` : "") +
     (gaps.length ? `<details class="run-laps"><summary>GPSが途切れた区間 ${gaps.length}件</summary><ol>${gaps.map(gap =>
       `<li><span>${number(gap.meters / 1000, 3)} km付近</span><strong>${elapsed(gap.from)}〜${elapsed(gap.to)}</strong></li>`).join("")}</ol></details>` : "");
