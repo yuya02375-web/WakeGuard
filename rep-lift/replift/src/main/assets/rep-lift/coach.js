@@ -188,6 +188,31 @@
     return 0;
   }
 
+  function regionHistory(workouts, today = T.localDate()) {
+    const weekStart = offset(today, -6);
+    const recentStart = offset(today, -1);
+    const rows = Object.fromEntries(Object.entries(regionNames).map(([id, name]) =>
+      [id, { id, name, week: 0, recent: 0, last: "", hard: false }]));
+    for (const entry of workouts) {
+      const day = T.activityDay(entry);
+      if (!day || day > today || day < weekStart) continue;
+      for (const item of entry.items ?? []) {
+        const exercise = T.catalog[item.id];
+        const row = rows[exercise?.region];
+        if (!row || exercise.mobility) continue;
+        const sets = (item.sets ?? []).filter(T.workingSet);
+        if (!sets.length) continue;
+        row.week += sets.length;
+        if (day > row.last) row.last = day;
+        if (day >= recentStart) {
+          row.recent += sets.length;
+          row.hard ||= sets.some(set => set.effort === "hard" || set.reserve === 0);
+        }
+      }
+    }
+    return rows;
+  }
+
   function buildToday(profile, options = {}, workouts = [], now = new Date()) {
     const settings = readCoachProfile({ ...profile, ...Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)) }, profile);
     const readiness = Object.hasOwn(T.labels.readiness, options.readiness) ? options.readiness : "normal";
@@ -213,14 +238,17 @@
     const weights = readWeights(options.weights ?? settings.weights, settings.devices);
     const groups = variant ? ["back", "glutes", "core", "chest", "quads", "hamstrings", "shoulders", "calves", "arms"] :
       ["quads", "chest", "back", "core", "glutes", "shoulders", "hamstrings", "arms", "calves"];
+    const loads = options.balanceRecent && !mobilityGoal ? regionHistory(history, T.localDate(now)) : {};
     const rank = exercise => {
       const region = exercise.region;
+      const load = loads[region];
+      const penalty = load ? Math.min(20, load.recent * 3 + (load.hard ? 6 : 0) + load.week / 4) : 0;
       const priority = secondary.indexOf(exercise.id);
       const difficulty = settings.level === "beginner" && exercise.id === "kneePushup" ? 2 : 0;
       const mobility = settings.primaryGoal === "mobility" && exercise.unit === "sec" ? 2 : 0;
       const mismatchedLevel = expanded && levels[exercise.difficulty] > levels[settings.level] + 1 ? 16 : 0;
       return (exercise.id === goalItemId ? 100 : exercise.id === secondaryId ? 85 : 0) + (preferred.has(region) ? 40 : 0) + (priority >= 0 ? 13 - priority : 0) +
-        exercise.devices.length * 3 + difficulty + mobility - mismatchedLevel + (groups.length - groups.indexOf(region)) / 10;
+        exercise.devices.length * 3 + difficulty + mobility - penalty - mismatchedLevel + (groups.length - groups.indexOf(region)) / 10;
     };
     const ranked = candidates.map((exercise, index) => ({ exercise, index, score: rank(exercise) }))
       .sort((a, b) => b.score - a.score || (variant ? b.index - a.index : a.index - b.index))
@@ -261,7 +289,8 @@
         T.setValue(recentRecord, exercise) : 0;
       const baseTarget = exercise.mobility ? exercise.base : provenTarget || startingTarget;
       const target = Math.min(MAX_TARGET, Math.max(timed ? 5 : 1, Math.round(baseTarget * (readiness === "light" ? 0.8 : 1))));
-      return { id: exercise.id, sets, target, weight, ...(expanded ? {
+      const reduce = loads[exercise.region]?.hard && readiness !== "light";
+      return { id: exercise.id, sets: reduce ? Math.max(1, sets - 1) : sets, target, weight, ...(expanded ? {
         targetMin: target, targetMax: Math.min(MAX_TARGET, target + (timed ? 10 : 2)),
         ...(exercise.unilateral ? { unilateral: true } : {}),
       } : {}) };
@@ -1397,7 +1426,7 @@
     MAX_ROUTINES, MAX_ITEMS, MAX_SETS, MAX_TARGET, alterSlot, fromWorkout, makeProgram, minutesChoices, nextMonday,
     offset, programSession, readPreferences, readProgram, readRoutine, readRoutines, reference, routineSession,
     secondsChoices, slotForToday, slotRecord, slotRecords, slotStatus, slotProgress, planWorkoutItems, capturePrescription, goalNames, regionNames, deviceNames,
-    availableExercises, alternatives: substitutions, buildToday, equipmentLabel, readCoachProfile, scheduleWeek, undoWeek, weeklyReport,
+    availableExercises, alternatives: substitutions, regionHistory, buildToday, equipmentLabel, readCoachProfile, scheduleWeek, undoWeek, weeklyReport,
     readPlaces, placeOptions, programEnd, readRunPlan, daysForWeek, editDay, confirmWeight, exerciseRegion, templates,
     setGoal, setSecondaryGoal, readGoalTarget, goalAvailable, goalProgress, secondaryGoalProgress, updateGoal,
     effectiveStrengthVariant, rebuildAfterRecordChange, rescheduleOptions, reentryDue,

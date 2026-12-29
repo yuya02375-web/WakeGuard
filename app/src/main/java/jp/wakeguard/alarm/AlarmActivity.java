@@ -23,6 +23,7 @@ public class AlarmActivity extends Activity {
     private BroadcastReceiver updates;
     private final Handler missionHandler = new Handler(Looper.getMainLooper());
     private SensorManager sensorManager; private Sensor accelerometer; private SensorEventListener shakeListener;
+    private android.widget.ProgressBar missionBar;
     private long lastShakeMs=0L, holdStartMs=0L; private float swipeStartX=0f; private int orderNext=1;
     private Runnable holdTicker;
     private String expectedPhrase="";
@@ -283,6 +284,9 @@ public class AlarmActivity extends Activity {
 
     private void buildMission(String type){
         missionCard.removeAllViews(); count=Ui.title(this,"",38);count.setGravity(Gravity.CENTER);count.setTextColor(alarmVideoMode?Color.WHITE:Ui.ACCENT_2);missionCard.addView(count);
+        missionBar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        missionBar.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT_2));
+        missionCard.addView(missionBar, Ui.gapTop(this, 8));
         prompt=Ui.text(this,"",19,alarmVideoMode?Color.WHITE:Ui.TEXT);prompt.setGravity(Gravity.CENTER);prompt.setPadding(0,Ui.dp(this,18),0,0);missionCard.addView(prompt);
         feedback=Ui.text(this,"",13,alarmVideoMode?Color.WHITE:Ui.MUTED);feedback.setGravity(Gravity.CENTER);feedback.setPadding(0,Ui.dp(this,10),0,0);if(alarmVideoMode){count.setShadowLayer(8f,0,2,Color.BLACK);prompt.setShadowLayer(8f,0,2,Color.BLACK);feedback.setShadowLayer(7f,0,2,Color.BLACK);}missionCard.addView(feedback); action=null;answer=null;
         if("NONE".equals(type)){Prefs.missionComplete(this,true);prompt.setText(I18n.tr(this,"追加の解除操作はありません"));feedback.setText(I18n.tr(this,"下の停止ボタンを押してください"));}
@@ -347,6 +351,12 @@ public class AlarmActivity extends Activity {
         if("STEPS".equals(type)){ int s=Prefs.currentSteps(this);boolean available=Prefs.stepSensorAvailable(this);count.setText(available?I18n.tr(this,s+" / "+target+" 歩"):I18n.tr(this,"歩数センサーを利用できません"));if(available&&s>=target){Prefs.missionComplete(this,true);done=true;}if(feedback!=null&&!done)feedback.setText(available?I18n.tr(this,"あと "+Math.max(0,target-s)+" 歩"):I18n.tr(this,"身体活動権限を確認してください")); }
         else if("HOLD".equals(type)){long e=holdStartMs<=0?0:SystemClock.elapsedRealtime()-holdStartMs;float sec=Math.min(target,e/1000f);count.setText(I18n.tr(this,String.format(java.util.Locale.US,"%.1f / %d 秒",sec,target)));}
         else { int p=Prefs.missionProgress(this);count.setText(p+" / "+target);if("TAP".equals(type)&&action!=null)action.setText(I18n.tr(this,done?"完了":"タップ  あと "+Math.max(0,target-p))); }
+        if (missionBar != null) {
+            missionBar.setVisibility("NONE".equals(type) ? android.view.View.GONE : android.view.View.VISIBLE);
+            float amount = "STEPS".equals(type) ? Prefs.currentSteps(this) : Prefs.missionProgress(this);
+            if ("HOLD".equals(type)) amount = holdStartMs <= 0 ? 0 : (SystemClock.elapsedRealtime() - holdStartMs) / 1000f;
+            missionBar.setProgress(done ? 100 : Math.min(99, Math.round(100f * amount / Math.max(1,target))));
+        }
         stop.setEnabled(done);stop.setText(I18n.tr(this,done?"アラームを停止":"ミッションを完了してください"));stop.setContentDescription(I18n.tr(this,done?"アラームを停止":"ミッションを完了してください"));syncVideoState();
     }
 

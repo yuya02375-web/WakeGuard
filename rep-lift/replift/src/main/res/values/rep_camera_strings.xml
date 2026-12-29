@@ -57,4 +57,6 @@
     <string name="rep_camera_side_target">目標 左右各 %1$d 回</string>
     <string name="rep_camera_side_counts">左 %1$d · 右 %2$d</string>
     <string name="rep_camera_local">映像は端末で処理し、保存しません。</string>
+    <string name="rep_camera_close_pushup">ナロー腕立て伏せ</string>
+    <string name="rep_camera_goblet_squat">ゴブレットスクワット</string>
 </resources>

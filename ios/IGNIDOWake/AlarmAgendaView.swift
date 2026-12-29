@@ -22,11 +22,16 @@ struct AlarmAgendaView: View {
                     Button("前日") { move(-1) }
                         .disabled(calendar.isDate(day, inSameDayAs: today))
                     Spacer()
+                    Button("今日") { day = today }.disabled(calendar.isDateInToday(day))
+                    Spacer()
                     Button("翌日") { move(1) }
                 }
                 .buttonStyle(.borderless)
             }
             Section("設定されているアラーム") {
+                if Set(rows.map { $0.date }).count < rows.count {
+                    Label("同じ時刻に複数のアラームがあります", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
                 if rows.isEmpty {
                     Text("この日の予定はありません").foregroundStyle(.secondary)
                 }
@@ -52,7 +57,9 @@ struct AlarmAgendaView: View {
                             HStack {
                                 Text(date.formatted(.dateTime.month().day().weekday()))
                                 Spacer()
-                                Text("\(appointments(on: date, after: now).count)件").monospacedDigit()
+                                let items = appointments(on: date, after: now)
+                                if let first = items.first { Text(first.date.formatted(.dateTime.hour().minute())).monospacedDigit() }
+                                Text("\(items.count)件").monospacedDigit()
                                 if calendar.isDate(day, inSameDayAs: date) { Image(systemName: "checkmark") }
                             }
                         }

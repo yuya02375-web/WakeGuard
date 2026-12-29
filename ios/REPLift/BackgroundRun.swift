@@ -11,6 +11,7 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
     private var clockStart: ContinuousClock.Instant?
     private var accumulated: Double = 0
     private var lastFix: CLLocation?
+    private var lastFixElapsed: Double = 0
     private var ticker: Timer?
     private var ticks = 0
     private var distance: Double = 0
@@ -210,10 +211,24 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
                     let floor = max(3, min(12, (fix.horizontalAccuracy + previous.horizontalAccuracy) / 3))
                     guard delta >= floor else { continue }
                     guard delta / interval <= 12 else { continue }
+                    let boundary = (Int(distance / 1000) + 1) * 1000
+                    if Int(distance + delta) >= boundary {
+                        var laps = state["lapSeconds"] as? [Int] ?? []
+                        let fraction = (Double(boundary) - distance) / delta
+                        let current = max(lastFixElapsed, elapsed + min(0, fix.timestamp.timeIntervalSinceNow))
+                        let split = Int((lastFixElapsed + fraction * (current - lastFixElapsed)).rounded())
+                        if laps.count == boundary / 1000 - 1 {
+                            let seconds = max(1, split - laps.reduce(0, +))
+                            laps.append(seconds)
+                            state["lapSeconds"] = laps
+                            state["splitPaceSeconds"] = seconds
+                        }
+                    }
                     distance += delta
                     segmentStart = false
                 }
             }
+            lastFixElapsed = max(0, elapsed + min(0, fix.timestamp.timeIntervalSinceNow))
             lastFix = fix
             if state["saveRoute"] as? Bool == true {
                 if route.count < 16_000 {

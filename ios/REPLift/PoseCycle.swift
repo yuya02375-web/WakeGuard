@@ -1,7 +1,7 @@
 import Foundation
 
 enum PoseExercise: String, CaseIterable {
-    case pushup, kneePushup, closePushup, squat, crunch, bridge
+    case pushup, kneePushup, closePushup, squat, dumbbellSquat, crunch, bridge
 
     var title: String {
         switch self {
@@ -9,6 +9,7 @@ enum PoseExercise: String, CaseIterable {
         case .kneePushup: "膝つき腕立て伏せ"
         case .closePushup: "ナロー腕立て伏せ"
         case .squat: "スクワット"
+        case .dumbbellSquat: "ゴブレットスクワット"
         case .crunch: "クランチ"
         case .bridge: "ヒップリフト"
         }
@@ -17,14 +18,14 @@ enum PoseExercise: String, CaseIterable {
     // Each metric increases on the way back to the starting position.
     var neutral: Double {
         switch self {
-        case .squat, .pushup, .kneePushup, .closePushup: 150
+        case .squat, .dumbbellSquat, .pushup, .kneePushup, .closePushup: 150
         case .crunch: -12
         case .bridge: -132
         }
     }
     var effort: Double {
         switch self {
-        case .squat: 112
+        case .squat, .dumbbellSquat: 112
         case .pushup, .kneePushup, .closePushup: 106
         case .crunch: -27
         case .bridge: -159

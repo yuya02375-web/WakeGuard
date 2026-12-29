@@ -112,7 +112,9 @@ struct RootView: View {
     private func completeAlarm(_ alarm: WakeAlarm) {
         alarmSessionToken = UUID()
         IgnidoAlarmForegroundSoundGuardian.shared.stop()
-        streakStore.recordWake(); streakParityStore.recordWake(alarms: alarmStore.alarms); activeAlarm=nil
+        streakParityStore.recordWake(alarms: alarmStore.alarms)
+        streakStore.reload()
+        activeAlarm = nil
         Task { await alarmStore.completeSystemAlarm(alarm); await consumeSystemActions() }
     }
     private func snoozeAlarm(_ alarm: WakeAlarm) { guard alarmStore.snoozeSystemAlarm(alarm) else { return }; alarmSessionToken=UUID(); IgnidoAlarmForegroundSoundGuardian.shared.stop(); AlarmHaptics.shared.stop(); activeAlarm=nil }

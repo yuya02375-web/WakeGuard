@@ -23,8 +23,8 @@ targets:
       properties:
         CFBundleDisplayName: IGNIDO Wake
         CFBundleName: IGNIDO Wake
-        CFBundleShortVersionString: "2.9.1"
-        CFBundleVersion: "191"
+        CFBundleShortVersionString: "2.10.0"
+        CFBundleVersion: "192"
         UILaunchScreen: {}
         NSAlarmKitUsageDescription: "IGNIDO Wakeで設定した目覚まし・アラームとタイマーを指定時刻に鳴らすために使用します。"
         NSMotionUsageDescription: "アラーム解除の歩数・シェイク判定にiPhoneのモーションセンサーを使用します。"

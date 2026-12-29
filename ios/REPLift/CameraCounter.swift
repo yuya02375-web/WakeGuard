@@ -63,7 +63,7 @@ private final class CameraFrames: NSObject, AVCaptureVideoDataOutputSampleBuffer
         case .pushup, .kneePushup, .closePushup:
             left = [.leftWrist, .leftElbow, .leftShoulder, .leftHip]
             right = [.rightWrist, .rightElbow, .rightShoulder, .rightHip]
-        case .squat, .bridge, .crunch:
+        case .squat, .dumbbellSquat, .bridge, .crunch:
             left = [.leftShoulder, .leftHip, .leftKnee, .leftAnkle]
             right = [.rightShoulder, .rightHip, .rightKnee, .rightAnkle]
         }
@@ -79,7 +79,7 @@ private final class CameraFrames: NSObject, AVCaptureVideoDataOutputSampleBuffer
         case .pushup, .kneePushup, .closePushup:
             guard abs(p[2].x - p[3].x) > 0.06, abs(p[2].y - p[3].y) < 0.19 else { return nil }
             return angle(p[0], p[1], p[2])
-        case .squat:
+        case .squat, .dumbbellSquat:
             guard p[0].y > p[1].y, p[1].y > p[3].y else { return nil }
             return angle(p[1], p[2], p[3])
         case .bridge:

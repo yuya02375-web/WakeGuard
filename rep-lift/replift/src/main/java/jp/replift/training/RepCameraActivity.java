@@ -942,6 +942,8 @@ public final class RepCameraActivity extends ComponentActivity {
         else titleView.setText(getString(R.string.rep_camera_set_number, completed.size() + 1, workout.sets.size()));
         int label = switch (exercise) {
             case "pushup" -> R.string.rep_camera_pushup;
+            case "closePushup" -> R.string.rep_camera_close_pushup;
+            case "dumbbellSquat" -> R.string.rep_camera_goblet_squat;
             case "kneePushup" -> R.string.rep_camera_knee_pushup;
             case "squat" -> R.string.rep_camera_squat;
             case "plank" -> R.string.rep_camera_plank;
@@ -951,9 +953,9 @@ public final class RepCameraActivity extends ComponentActivity {
         };
         exerciseView.setText(label);
         int hint = switch (exercise) {
-            case "pushup" -> R.string.rep_camera_pushup_hint;
+            case "pushup", "closePushup" -> R.string.rep_camera_pushup_hint;
             case "kneePushup" -> R.string.rep_camera_knee_pushup_hint;
-            case "squat" -> R.string.rep_camera_squat_hint;
+            case "squat", "dumbbellSquat" -> R.string.rep_camera_squat_hint;
             case "plank" -> R.string.rep_camera_plank_hint;
             case "bridge" -> R.string.rep_camera_bridge_hint;
             case "reverseLunge" -> R.string.rep_camera_lunge_hint;

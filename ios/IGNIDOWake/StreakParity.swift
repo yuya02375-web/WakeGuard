@@ -145,7 +145,7 @@ final class StreakParityStore: ObservableObject {
         balance=min(Self.maxProtection,max(0,defaults.integer(forKey:prefix+"balance")))
         autoProtection=defaults.object(forKey:prefix+"auto") as? Bool ?? true
         protectedDates=Set(defaults.stringArray(forKey:prefix+"protected") ?? [])
-        growthLevel=max(1,defaults.integer(forKey:prefix+"growth"))
+        growthLevel=max(wakeDates().count + 1,defaults.integer(forKey:prefix+"growth"))
         storedStreak=max(0,defaults.integer(forKey:prefix+"streak"))
         bestStreak=max(storedStreak,defaults.integer(forKey:prefix+"best"))
         totalWakeups=max(wakeDates().count,defaults.integer(forKey:prefix+"total"))

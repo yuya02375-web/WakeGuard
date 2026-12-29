@@ -271,6 +271,7 @@ public class MainActivity extends Activity {
             if (group.size() > 1) body.addView(Ui.text(this, localized("同じ時刻に複数の設定があります", "Multiple alarms at this time", "같은 시각에 여러 알람이 있습니다"), 13, Ui.ACCENT), Ui.gapTop(this,10));
             for (Button row : group) body.addView(row, Ui.gapTop(this,8));
         }
+        if (!day.equals(today)) dialog.setButton(AlertDialog.BUTTON_NEUTRAL, localized("今日へ", "Today", "오늘"), (d, which) -> showAgenda(today));
         dialog.show();
     }
 
@@ -281,8 +282,10 @@ public class MainActivity extends Activity {
         DateTimeFormatter format = DateTimeFormatter.ofPattern("M/d EEE", I18n.locale(this));
         for (int offset = 0; offset < 7; offset++) {
             LocalDate day = start.plusDays(offset);
-            long count = alarms.stream().filter(alarm -> AlarmScheduler.upcomingOn(this, alarm, day) > 0).count();
+            java.util.LongSummaryStatistics times = alarms.stream().mapToLong(alarm -> AlarmScheduler.upcomingOn(this, alarm, day)).filter(at -> at > 0).summaryStatistics();
+            long count = times.getCount();
             String label = day.format(format) + "   ·   " + agendaCount(count);
+            if (count > 0) label += "   " + Instant.ofEpochMilli(times.getMin()).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"));
             Button row = day.equals(selected) ? Ui.button(this,label,true) : Ui.ghostButton(this,label);
             row.setSelected(day.equals(selected));
             row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);

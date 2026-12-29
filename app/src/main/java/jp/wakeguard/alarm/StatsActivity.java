@@ -33,7 +33,7 @@ public class StatsActivity extends Activity {
     private LinearLayout body;
     private LinearLayout recentWeek;
     private TextView currentValue,bestValue,totalValue,monthTitle,monthSummary,growthLevel,growthNext,protectionValue,protectionMetricValue;
-    private TextView sharedStreakValue;
+    private TextView sharedStreakValue, weekComparison;
     private GridLayout calendar;
     private StreakCompanionView companion;
 
@@ -88,6 +88,8 @@ public class StatsActivity extends Activity {
 
         addStreakCard();
         addMetrics();
+        weekComparison=Ui.text(this,"",14,Ui.MUTED);
+        body.addView(weekComparison,Ui.gapTop(this,10));
         addProtectionCard();
         addCalendar();
     }
@@ -393,6 +395,14 @@ public class StatsActivity extends Activity {
             sharedStreakValue.setText(SharedStreak.displayText(this,SharedStreak.summarize(this,LocalDate.now())));
         }
         companion.setGrowth(level,streak);
+        int recentDays=0, priorDays=0;
+        LocalDate anchor=LocalDate.now();
+        for(int i=0;i<14;i++) if(Prefs.wasSuccessful(this,anchor.minusDays(i))){
+            if(i<7) recentDays++; else priorDays++;
+        }
+        String comparison="en".equals(I18n.language(this)) ? "Wake days · Last 7 days %d / 7   Previous %d / 7" :
+                "ko".equals(I18n.language(this)) ? "기상 · 최근 7일 %d일   이전 7일 %d일" : "起床記録   直近7日間  %d日   前の7日間  %d日";
+        weekComparison.setText(String.format(java.util.Locale.getDefault(),comparison,recentDays,priorDays));
         renderRecentWeek();
         refreshProtection();
         renderCalendar();

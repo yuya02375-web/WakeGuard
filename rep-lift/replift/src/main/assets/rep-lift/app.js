@@ -342,7 +342,7 @@ function todayPlan(options = resolvedTodayOptions()) {
   const profile = coachProfile();
   const starter = !data.configured && !data.workouts.length && !options.placeId &&
     !options.devices?.length && !options.regions?.length && !options.minutes && options.readiness === "normal";
-  if (!starter) return C.buildToday(profile, { ...options, expandedCatalog: true }, data.workouts);
+  if (!starter) return C.buildToday(profile, { ...options, expandedCatalog: true, balanceRecent: true }, data.workouts);
   const items = ["squat", "kneePushup", "bridge"].map(id => ({ id, sets: 1, target: 6, weight: 0 }));
   return { title: "器具なしの全身メニュー", equipment: "body", readiness: "normal", rest: 45, items };
 }
@@ -626,10 +626,82 @@ function todayView() {
           ${button("ストレッチを選ぶ", "today-mobility", { kind: "ghost" })}</div>` : ""}
       </article>
       ${weeklyCard()}
+      ${data.workouts.length ? regionBoard() : ""}
       ${mobilityMenu(true)}
       ${coachCard()}
       ${iosPlatform ? iosActivityCard() : globalThis.RepLiftLink?.card("today") ?? ""}
     </div>`;
+}
+
+function regionBoard() {
+  const rows = Object.values(C.regionHistory(data.workouts));
+  const max = Math.max(1, ...rows.map(row => row.week));
+  const options = resolvedTodayOptions();
+  const choices = C.availableExercises(coachProfile(), options);
+  const used = rows.filter(row => row.week > 0);
+  const recent = rows.filter(row => row.recent > 0);
+  const summary = recent.length ? "今日・昨日に使った部位　" + recent.map(row => row.name).join("、") : "部位を選ぶと、使える器具に合う種目を確認できます。";
+  return `<section class="load-board">
+    <div class="load-heading"><h2>部位別の運動量</h2><span>直近7日</span></div>
+    <p>${summary}</p>
+    <div class="load-grid">${rows.map(row => {
+      const available = choices.some(ex => ex.region === row.id);
+      const note = row.hard ? "高負荷" : row.last === T.localDate() ? "今日" :
+        row.recent ? "昨日" : row.last ? row.last.slice(5).replace("-", "/") : "記録なし";
+      return `<button type="button" data-action="region-options" data-region="${row.id}" class="load-cell" data-recent="${row.recent > 0}">
+        <span>${row.name}</span><strong>${row.week}<small> セット</small></strong>
+        <i style="--load:${100 * row.week / max}%"></i>
+        <small>${note}${available ? "　›" : ""}</small></button>`;
+    }).join("")}</div>
+    <p>主に使う部位ごとの本番セット数です。高負荷は今日・昨日に「きつい」か、残り0回を記録した部位です。</p>
+    ${used.length && recent.length ? button("使っていない部位で組む", "fresh-plan", { kind: "secondary" }) : ""}
+  </section>`;
+}
+
+function regionOptions({ region }) {
+  const row = C.regionHistory(data.workouts)[region];
+  if (!row) return;
+  const items = C.availableExercises(coachProfile(), resolvedTodayOptions()).filter(ex => ex.region === region);
+  const history = data.workouts.flatMap(entry => (entry.items ?? []).filter(item =>
+    T.catalog[item.id]?.region === region && !T.catalog[item.id]?.mobility && item.sets?.some(T.workingSet))
+    .map(item => ({ day: T.activityDay(entry), item }))).filter(x => x.day && x.day <= T.localDate())
+    .sort((a,b) => b.day.localeCompare(a.day)).slice(0, 5);
+  openDialog(row.name + "のトレーニング", `<p>直近7日で${row.week}セット　今日・昨日は${row.recent}セット</p>
+    ${history.length ? "<h3>最近の記録</h3>" + history.map(({day,item}) =>
+      `<p>${escape(day)}　${escape(T.catalog[item.id].name)}　${item.sets.filter(T.workingSet).length}セット</p>`).join("") : ""}
+    <h3>今日の条件でできる種目</h3>
+    ${items.map(ex => button(escape(ex.name), "detail", { kind:"ghost", extra: `data-id="${escape(ex.id)}"` })).join("") ||
+      '<p>部位や器具の条件を変更すると選べる種目が増えます。</p>'}`);
+}
+
+function freshPlan() {
+  const rows = Object.values(C.regionHistory(data.workouts));
+  const excludedRegions = rows.filter(row => row.recent).map(row => row.id);
+  const profile = coachProfile();
+  const plan = C.buildToday(profile, { ...resolvedTodayOptions(), excludedRegions, expandedCatalog: true,
+    balanceRecent: true, readiness: "light" }, data.workouts);
+  if (!plan.items.length) {
+    openDialog("今日の条件", '<p>今日・昨日に使った部位を除くと、候補がありません。</p>' +
+      button("ストレッチを選ぶ", "open-mobility-menu", { kind: "primary" }));
+    return;
+  }
+  openDialog("部位を替えて軽めに", `<p>今日・昨日の${rows.filter(row => row.recent).map(row => row.name).join("・")}を除いたメニュー</p>
+    <ol>${plan.items.map(item => `<li>${escape(T.catalog[item.id].name)}　${item.target}${unit(T.catalog[item.id])} × ${item.sets}セット</li>`).join("")}</ol>
+    ${button("この内容で始める", "confirm", {kind:"primary"})}`, () => beginSession(plan));
+}
+
+function paceReport(laps) {
+  if (laps.length < 2) return "";
+  const fastest = Math.min(...laps);
+  const slowest = Math.max(...laps);
+  const half = Math.floor(laps.length / 2);
+  const average = values => values.reduce((sum,n) => sum+n,0) / values.length;
+  const delta = Math.round(average(laps.slice(-half)) - average(laps.slice(0,half)));
+  return `<section class="pace-report"><h3>1 kmごとのペース</h3>
+    <p>最速 ${laps.indexOf(fastest)+1} km目　${R.formatTime(fastest)} /km</p>
+    <p>最初と最後の各${half} kmを比較　${delta ? "終盤が1 kmあたり" + R.formatTime(Math.abs(delta)) + (delta < 0 ? "速い" : "遅い") : "同じペース"}</p>
+    ${laps.map((time,i) => `<div><span>${i+1} km</span><meter min="0" max="${slowest}" value="${time}" aria-label="${i+1} km目の秒数"></meter><b>${R.formatTime(time)}</b></div>`).join("")}
+  </section>`;
 }
 
 function trainView() {
@@ -651,6 +723,7 @@ function trainView() {
       ${previous ? `<div class="home33-option"><p>${escape(previous.name)} · ${previous.items.length}種目</p>${button("前回と同じ", "routine-previous", { kind: "ghost" })}</div>` : ""}
       ${routine ? `<div class="home33-option"><p>${escape(routine.name)}</p>${button("マイメニューを開始", "routine-start", { kind: "ghost", extra: `data-id="${escape(routine.id)}"` })}</div>` : ""}
     </div>` : ""}</section>
+    ${regionBoard()}
     ${mobilityMenu()}
     ${data.favorites.length ? `<section class="plan-day">${section("お気に入り")}
       <div class="shelf-list">${data.favorites.filter(id => T.catalog[id]).slice(0, 6).map(id => `<button type="button" class="exercise-row"
@@ -662,6 +735,9 @@ function trainView() {
 }
 
 const mobilityRoutines = {
+  standing: { name: "立ったまま全身", focus: "床に座らず、肩から脚まで", ids: ["shoulderRoll","standingSideReach","standingHamstringStretch","standingCalfStretch"] },
+  afterRun: { name: "ランのあと", focus: "ふくらはぎ・もも裏・股関節", ids: ["standingCalfStretch","standingHamstringStretch","standingHipFlexorStretch","supineKneeStretch"] },
+  floor: { name: "床でゆったり", focus: "背中・胸・お尻", ids: ["catCow","thoracicRotation","supineKneeStretch"] },
   morning: { name: "朝の準備運動", focus: "全身を少しずつ動かす", ids: ["marchInPlace", "shoulderRoll", "standingChestStretch", "standingSideReach"] },
   upperBody: { name: "肩・胸・肋骨まわり", focus: "肩回し・胸ひらき・体側", ids: ["shoulderRoll", "standingChestStretch", "standingSideReach", "thoracicRotation"] },
   deskBreak: { name: "座りっぱなしから動く", focus: "背中・胸・股関節", ids: ["marchInPlace", "catCow", "standingChestStretch", "standingHipFlexorStretch"] },
@@ -670,7 +746,7 @@ const mobilityRoutines = {
 
 function mobilityMenu(compact = false) {
   const routines = Object.entries(mobilityRoutines);
-  const visible = compact ? routines.slice(0, 2) : routines;
+  const visible = compact ? routines.filter(([key]) => ["morning", "upperBody"].includes(key)) : routines;
   return `<section id="mobility-menu" class="workout-entry mobility-menu" aria-labelledby="mobility-menu-heading">
     <div class="section-head"><h2 id="mobility-menu-heading">体をほぐす</h2>${compact
       ? button("ストレッチを探す", "open-stretch-library", { kind: "ghost" })
@@ -2611,7 +2687,7 @@ function lapMarkup(entry) {
     return `<li><span>${index + 1}周目${distance ? ` · ${number(distance / 1000, 3)} km` : ""}</span>
       <strong>${R.formatTime(seconds - beforeTime)}</strong></li>`;
   });
-  return timing + (automatic.length ? `<details class="run-laps"><summary>1 kmごとの自動ラップ</summary><ol>${automatic.map((seconds, index) =>
+  return timing + paceReport(automatic) + (automatic.length ? `<details class="run-laps"><summary>1 kmごとの自動ラップ</summary><ol>${automatic.map((seconds, index) =>
     `<li><span>${index + 1} km</span><strong>${R.formatTime(seconds)}</strong></li>`).join("")}</ol></details>` : "") +
     (manualRows.length ? `<details class="run-laps"><summary>手動ラップ ${manualRows.length}件</summary><ol>${manualRows.join("")}</ol></details>` : "") +
     (gaps.length ? `<details class="run-laps"><summary>GPSが途切れた区間 ${gaps.length}件</summary><ol>${gaps.map(gap =>
@@ -2671,12 +2747,14 @@ function runRouteMarkup(entry) {
     }
   });
   const [startX, startY] = project(points[0]);
+  const [endX, endY] = project(points.at(-1));
   return `<section class="run-route"><h3>経路</h3>
     <svg class="run-route-map" viewBox="0 0 304 168" role="img" aria-label="保存したランの軌跡。破線は計測が途切れた箇所">
       ${paths.slice(1).map((segment, index) => `<polyline class="run-route-gap" points="${paths[index].at(-1)} ${segment[0]}"></polyline>`).join("")}
       ${paths.map(path => `<polyline points="${path.join(" ")}"></polyline>`).join("")}
-      <circle cx="${startX}" cy="${startY}" r="4"></circle>
-    </svg>
+      <circle cx="${startX}" cy="${startY}" r="6"></circle>
+      <rect x="${endX-3}" y="${endY-3}" width="6" height="6" fill="var(--text)"></rect>
+    </svg><p class="form-note">○ スタート　■ ゴール　上が北</p>
     ${paths.length > 1 ? '<p class="form-note">破線はGPSの途切れや一時停止で、軌跡が途切れた箇所です。</p>' : ""}
     ${entry.routeTruncated ? '<p class="form-note">保存できる範囲までの経路を表示しています。</p>' : ""}
     <div class="action-row">
@@ -4473,11 +4551,14 @@ document.addEventListener("focusin", event => {
 });
 
 const actions = {
+  "region-options": regionOptions,
+  "fresh-plan": freshPlan,
   "ios-share-toggle": () => refreshIOSActivity(!iosActivity?.enabled),
   "ios-share-refresh": () => refreshIOSActivity(),
   ...experienceActions,
   "mobility-start": startMobilityRoutine,
   "open-mobility-menu": () => {
+    closeDialog();
     go("train");
     requestAnimationFrame(() => $("#mobility-menu")?.scrollIntoView({ block: "start" }));
   },

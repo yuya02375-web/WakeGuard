@@ -194,9 +194,9 @@ final class PoseRepCounter {
     }
 
     private static Exercise exerciseFor(String id) {
-        if ("pushup".equals(id)) return Exercise.PUSHUP;
+        if ("pushup".equals(id) || "closePushup".equals(id)) return Exercise.PUSHUP;
         if ("kneePushup".equals(id)) return Exercise.KNEE_PUSHUP;
-        if ("squat".equals(id)) return Exercise.SQUAT;
+        if ("squat".equals(id) || "dumbbellSquat".equals(id)) return Exercise.SQUAT;
         if ("crunch".equals(id)) return Exercise.CRUNCH;
         if ("plank".equals(id)) return Exercise.PLANK;
         if ("reverseLunge".equals(id)) return Exercise.REVERSE_LUNGE;
