@@ -735,13 +735,13 @@ function trainView() {
 }
 
 const mobilityRoutines = {
-  standing: { name: "立ったまま全身", focus: "床に座らず、肩から脚まで", ids: ["shoulderRoll","standingSideReach","standingHamstringStretch","standingCalfStretch"] },
-  afterRun: { name: "ランのあと", focus: "ふくらはぎ・もも裏・股関節", ids: ["standingCalfStretch","standingHamstringStretch","standingHipFlexorStretch","supineKneeStretch"] },
-  floor: { name: "床でゆったり", focus: "背中・胸・お尻", ids: ["catCow","thoracicRotation","supineKneeStretch"] },
   morning: { name: "朝の準備運動", focus: "全身を少しずつ動かす", ids: ["marchInPlace", "shoulderRoll", "standingChestStretch", "standingSideReach"] },
   upperBody: { name: "肩・胸・肋骨まわり", focus: "肩回し・胸ひらき・体側", ids: ["shoulderRoll", "standingChestStretch", "standingSideReach", "thoracicRotation"] },
   deskBreak: { name: "座りっぱなしから動く", focus: "背中・胸・股関節", ids: ["marchInPlace", "catCow", "standingChestStretch", "standingHipFlexorStretch"] },
   cooldown: { name: "運動後のストレッチ", focus: "もも裏・ふくらはぎ・肩", ids: ["standingHamstringStretch", "standingCalfStretch", "supineKneeStretch", "crossBodyShoulderStretch"] },
+  standing: { name: "立ったまま全身", focus: "床に座らず、肩から脚まで", ids: ["shoulderRoll","standingSideReach","standingHamstringStretch","standingCalfStretch"] },
+  afterRun: { name: "ランのあと", focus: "ふくらはぎ・もも裏・股関節", ids: ["standingCalfStretch","standingHamstringStretch","standingHipFlexorStretch","supineKneeStretch"] },
+  floor: { name: "床でゆったり", focus: "背中・胸・お尻", ids: ["catCow","thoracicRotation","supineKneeStretch"] },
 };
 
 function mobilityMenu(compact = false) {
