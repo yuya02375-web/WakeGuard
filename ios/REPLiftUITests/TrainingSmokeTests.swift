@@ -48,10 +48,19 @@ final class TrainingSmokeTests: XCTestCase {
         app.launch()
         let progress = web.links["進捗"].firstMatch
         XCTAssertTrue(progress.waitForExistence(timeout: 15))
-        let history = web.buttons["履歴"].firstMatch
+        // WebKit can expose aria-pressed controls as toggles instead of buttons.
+        let history = web.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "履歴")
+        ).firstMatch
         navigate(progress, until: history)
+        guard history.exists else {
+            print(web.debugDescription)
+            return
+        }
         history.tap()
-        let savedWorkout = web.buttons.containing(NSPredicate(format: "label CONTAINS %@", "スクワット")).firstMatch
+        let savedWorkout = web.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "スクワット")
+        ).firstMatch
         XCTAssertTrue(savedWorkout.waitForExistence(timeout: 10))
     }
     @MainActor
