@@ -20,11 +20,11 @@ jobs:
           - scheme: IGNIDOWake
             runner: macos-26
             name: IGNIDO-Wake
-            version: '2.9.0'
+            version: '2.9.1'
           - scheme: REPLift
             runner: macos-15
             name: REP-LIFT
-            version: '1.0.0'
+            version: '1.1.0'
     defaults:
       run:
         working-directory: ios
@@ -38,6 +38,11 @@ jobs:
           brew install xcodegen
           xcodebuild -version
           xcodegen generate
+      - name: Check pose cycles and shared dates
+        if: matrix.scheme == 'REPLift'
+        run: |
+          swiftc REPLift/PoseCycle.swift Shared/IgnidoStreakShare.swift Verification/ParityChecks.swift -o "${RUNNER_TEMP}/parity-checks"
+          "${RUNNER_TEMP}/parity-checks"
       - name: Build iPhone app
         run: |
           set -euo pipefail
@@ -67,13 +72,24 @@ jobs:
           fi
           xcrun simctl bootstatus "$simulator" -b
           if [ "${{ matrix.scheme }}" = REPLift ]; then
-            xcodebuild -project IGNIDOWake.xcodeproj -scheme REPLift -destination "id=$simulator" -derivedDataPath simulator-build -parallel-testing-enabled NO test
+            xcodebuild -project IGNIDOWake.xcodeproj -scheme IGNIDOWake -destination "id=$simulator" -derivedDataPath simulator-build build
+            xcrun simctl install "$simulator" simulator-build/Build/Products/Debug-iphonesimulator/IGNIDOWake.app
+            xcodebuild -project IGNIDOWake.xcodeproj -scheme REPLift -destination "id=$simulator" -derivedDataPath simulator-build -parallel-testing-enabled NO build-for-testing
+            xcrun simctl install "$simulator" simulator-build/Build/Products/Debug-iphonesimulator/REPLift.app
+            xcrun simctl privacy "$simulator" grant location jp.ignido.replift
+            xcodebuild -project IGNIDOWake.xcodeproj -scheme REPLift -destination "id=$simulator" -derivedDataPath simulator-build -parallel-testing-enabled NO -resultBundlePath "${RUNNER_TEMP}/replift-parity.xcresult" test-without-building
           else
             xcodebuild -project IGNIDOWake.xcodeproj -scheme IGNIDOWake -destination "id=$simulator" -derivedDataPath simulator-build build
             xcrun simctl install "$simulator" simulator-build/Build/Products/Debug-iphonesimulator/IGNIDOWake.app
             xcrun simctl launch "$simulator" jp.ignido.wake
             xcrun simctl io "$simulator" screenshot "${RUNNER_TEMP}/ignido-wake-iphone.png"
           fi
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.scheme == 'REPLift'
+        with:
+          name: REP-LIFT-iPhone-test-results
+          path: ${{ runner.temp }}/replift-parity.xcresult
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: matrix.scheme == 'IGNIDOWake'
         with:

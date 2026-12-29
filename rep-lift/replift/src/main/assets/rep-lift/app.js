@@ -207,6 +207,50 @@ runState = tracker.snapshot();
 const activityDays = snapshot => new Set([...snapshot.workouts, ...snapshot.runs].map(T.activityDay)
   .filter(day => sharingModel.isDay(day) && day <= T.localDate()));
 globalThis.repLiftActivityDays = () => [...activityDays(committedData)].sort();
+let iosActivity = null;
+let iosActivityQueue = Promise.resolve();
+let iosActivityError = false;
+const dragonNames = { egg: "竜の卵", ember: "火種", hatchling: "幼炎竜", flame: "炎竜", adult: "天炎竜", stellar: "恒星炎竜", infinite: "無限炎竜" };
+
+function refreshIOSActivity(enabled) {
+  if (!iosPlatform || !database) return;
+  iosActivityQueue = iosActivityQueue.then(async () => {
+    try {
+      const updated = await iosPlatform.shareActivity(globalThis.repLiftActivityDays(), enabled);
+      if (JSON.stringify(iosActivity) === JSON.stringify(updated) && !iosActivityError) return;
+      iosActivity = updated;
+      iosActivityError = false;
+    } catch {
+      if (iosActivityError) return;
+      iosActivityError = true;
+    }
+    if (view === "today" || view === "settings-wakeguard") paint();
+  });
+}
+
+function iosActivityCard(settings = false) {
+  const state = iosActivity;
+  if (!settings && !state?.enabled) return "";
+  const stage = state && Object.hasOwn(dragonNames, state.stage) ? state.stage : "egg";
+  const base = "wakeguard-art/ignido_stage_" + stage;
+  const range = (start, end) => start && end ? '<small>' + escape(start) + ' 〜 ' + escape(end) + '</small>' : "";
+  return '<section class="link-card">' + section("IGNIDO Wake 連携") +
+    (state?.linked ? '<div class="link-companion"><picture class="link-portrait">' +
+      '<source media="(prefers-reduced-motion: reduce)" srcset="' + base + '_still.webp">' +
+      '<img width="64" height="64" src="' + base + '_motion.webp" alt="共有ドラゴン"></picture>' +
+      '<div class="link-companion-copy"><strong>' + dragonNames[stage] + ' · Lv. ' + state.level + '</strong>' +
+      '<p>起床 ' + state.wake + '日 ・ 運動 ' + state.training + '日</p></div></div>' +
+      '<p>共有の現在 <strong>' + state.current + '日</strong> ' + range(state.currentStart, state.currentEnd) + '</p>' +
+      '<p>共有の最長 <strong>' + state.best + '日</strong> ' + range(state.bestStart, state.bestEnd) + '</p>' +
+      '<p class="form-note">起床か運動を記録した日を数えます。同じ日は1日です。</p>'
+      : '<p class="form-note">' + (state?.enabled ? 'IGNIDO Wakeのストリーク画面でも共有を有効にしてください。' : '起床日と運動日をこのiPhone上で共有します。両方のアプリで有効にするとドラゴンが育ちます。') + '</p>') +
+    (iosActivityError ? '<p class="form-note" role="status">共有を更新できませんでした。</p>' : '') +
+    (settings ? button(state?.enabled ? "共有を解除" : "共有する", "ios-share-toggle", { kind: "secondary" })
+      + (state?.enabled ? button("最新の記録を確認", "ios-share-refresh", { kind: "ghost" }) : "")
+      : button("連携設定", "go", { extra: 'data-view="settings-wakeguard"', kind: "ghost" })) + '</section>';
+}
+
+globalThis.__repliftCameraUnavailable = () => notify("カメラを開けませんでした。手動で回数を入力できます。");
 
 function saveData(next) {
   if (!database) return Promise.resolve(false);
@@ -231,7 +275,9 @@ function saveData(next) {
       notify("端末への保存に失敗しました。空き容量を確認して、もう一度お試しください。");
       return false;
     }
+    const recordsChanged = next.workouts !== committedData.workouts || next.runs !== committedData.runs;
     committedData = next;
+    if (recordsChanged) refreshIOSActivity();
     try {
       updateSystemSurfaces(next);
       flushSharedDays();
@@ -581,7 +627,7 @@ function todayView() {
       ${weeklyCard()}
       ${mobilityMenu(true)}
       ${coachCard()}
-      ${iosPlatform ? "" : globalThis.RepLiftLink?.card("today") ?? ""}
+      ${iosPlatform ? iosActivityCard() : globalThis.RepLiftLink?.card("today") ?? ""}
     </div>`;
 }
 
@@ -3242,7 +3288,7 @@ function settingsView(page = "settings") {
   const header = `<a class="settings-back" href="#settings" aria-label="設定の一覧へ戻る">‹ 設定</a>
     ${titleBlock(settingsSections[page][0], "")}`;
   if (page === "settings-training") return `${header}<section class="settings-page" aria-label="トレーニングの条件">${profileForm()}</section>`;
-  if (page === "settings-wakeguard") return `${header}${iosPlatform ? `<p class="form-note">iPhone版のアプリ間共有は準備中です。</p>` : globalThis.RepLiftLink?.card("settings") ?? ""}`;
+  if (page === "settings-wakeguard") return `${header}${iosPlatform ? iosActivityCard(true) : globalThis.RepLiftLink?.card("settings") ?? ""}`;
   if (page === "settings-data") return `${header}<section class="settings-page">
     ${section("この端末の記録")}
     <dl class="backup-counts"><div><dt>筋トレ・ストレッチ</dt><dd>${data.workouts.length}件</dd></div>
@@ -3266,10 +3312,10 @@ function settingsView(page = "settings") {
         ${button("休憩通知の許可を確認", "request-rest-notice", { kind: "ghost" })}` : ""}
     </section>
     ${typeof runCueControls === "function" ? `<section class="plan-day">${section("ランの合図")}${runCueControls({ open: true })}</section>` : ""}
-    ${iosPlatform ? "" : `<section class="plan-day">${section("カメラ")}
+    ${`<section class="plan-day">${section("カメラ")}
       ${settingToggle("camera-sounds", "カメラの計測音を鳴らす", data.cameraSounds)}
-      ${settingToggle("camera-vibration", "カメラの区切りを振動で知らせる", data.cameraVibration)}
-      ${settingToggle("camera-hands-free", "カメラで手放し記録を使う", data.cameraHandsFree)}
+      ${iosPlatform ? "" : settingToggle("camera-vibration", "カメラの区切りを振動で知らせる", data.cameraVibration)}
+      ${iosPlatform ? "" : settingToggle("camera-hands-free", "カメラで手放し記録を使う", data.cameraHandsFree)}
     </section>`}
   </div>`;
 }
@@ -4426,6 +4472,8 @@ document.addEventListener("focusin", event => {
 });
 
 const actions = {
+  "ios-share-toggle": () => refreshIOSActivity(!iosActivity?.enabled),
+  "ios-share-refresh": () => refreshIOSActivity(),
   ...experienceActions,
   "mobility-start": startMobilityRoutine,
   "open-mobility-menu": () => {
@@ -4815,6 +4863,7 @@ document.addEventListener("visibilitychange", () => {
   syncTrainingScreenWake(true);
   if (activeMilliseconds && activeDraft()) updateDraft({}, false);
   if (!document.hidden) {
+    refreshIOSActivity();
     sharingAttempts.clear();
     flushSharedDays();
     refreshSchedule();
@@ -4838,6 +4887,7 @@ store.load(readData).then(async (loaded) => {
     }
   }
   updateSystemSurfaces(data);
+  refreshIOSActivity();
   flushSharedDays();
   if (runState.phase === "finished" && data.runs.some(({ id }) => id === runState.id)) tracker.acknowledgeSaved(runState.id);
   route();

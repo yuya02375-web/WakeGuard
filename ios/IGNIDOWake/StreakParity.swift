@@ -20,7 +20,7 @@ final class StreakParityStore: ObservableObject {
     private let legacyDatesKey = "ignido.streak.dates.v2"
     private var loading = false
 
-    init() { loadAndRefresh() }
+    init() { reload() }
 
     var growthDescriptor: String {
         switch growthLevel {
@@ -37,7 +37,17 @@ final class StreakParityStore: ObservableObject {
 
     var visualPower: Double { log1p(Double(max(1, growthLevel))) / log(2.0) }
 
-    func reload() { loadAndRefresh() }
+    func reload() {
+        loadAndRefresh()
+        refreshSharedActivity()
+    }
+
+    func refreshSharedActivity(consent: Bool? = nil) {
+        do {
+            sharedActivity = try IgnidoStreakShare.update(.wake, days: wakeDates().map(IgnidoStreakShare.day), consent: consent)
+            sharingError = false
+        } catch { sharingError = true }
+    }
 
     func recordWake(alarms: [WakeAlarm]) {
         refreshMonthly()
@@ -60,6 +70,7 @@ final class StreakParityStore: ObservableObject {
 
         dates.append(today)
         writeWakeDates(dates)
+        refreshSharedActivity()
         storedStreak = continues ? max(1, storedStreak) + 1 : 1
         bestStreak = max(bestStreak, storedStreak)
         totalWakeups += 1
@@ -221,14 +232,17 @@ struct StreakParityDashboard: View {
                 IgnidoScreenBackground()
                 ScrollView {
                     VStack(spacing:18) {
-                        GrowthCompanionView(level:store.growthLevel, streak:store.displayCurrent(alarms:alarmStore.alarms))
-                            .frame(maxWidth:.infinity)
-                            .frame(height:320)
+                        if store.sharedActivity?.linked != true {
+                            GrowthCompanionView(level: store.growthLevel, streak: store.displayCurrent(alarms: alarmStore.alarms))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 320)
+                        }
+                        WakeActivitySharingCard()
                         HStack(alignment:.bottom) {
                             VStack(alignment:.leading,spacing:3) {
                                 Text("\(store.displayCurrent(alarms:alarmStore.alarms))日")
                                     .font(.system(size:54,weight:.bold)).monospacedDigit()
-                                Text("現在のストリーク").font(.caption).foregroundStyle(.secondary)
+                                Text("Wakeの起床ストリーク").font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Text("Lv.\(store.growthLevel)")

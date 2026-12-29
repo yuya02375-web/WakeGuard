@@ -13,13 +13,18 @@ targets:
     platform: iOS
     sources:
       - path: IGNIDOWake
+        excludes: [ActivitySharing.entitlements]
+      - path: Shared
+      - path: ../rep-lift/replift/src/main/assets/rep-lift/wakeguard-art
+        type: folder
+        buildPhase: resources
     info:
       path: IGNIDOWake/Info.plist
       properties:
         CFBundleDisplayName: IGNIDO Wake
         CFBundleName: IGNIDO Wake
-        CFBundleShortVersionString: "2.9.0"
-        CFBundleVersion: "190"
+        CFBundleShortVersionString: "2.9.1"
+        CFBundleVersion: "191"
         UILaunchScreen: {}
         NSAlarmKitUsageDescription: "IGNIDO Wakeで設定した目覚まし・アラームとタイマーを指定時刻に鳴らすために使用します。"
         NSMotionUsageDescription: "アラーム解除の歩数・シェイク判定にiPhoneのモーションセンサーを使用します。"
@@ -28,6 +33,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: jp.ignido.wake
+        CODE_SIGN_ENTITLEMENTS: IGNIDOWake/ActivitySharing.entitlements
         PRODUCT_NAME: IGNIDOWake
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
@@ -42,6 +48,8 @@ targets:
         excludes:
           - Info.plist
           - TrainingPlatform.js
+          - ActivitySharing.entitlements
+      - path: Shared
       - path: REPLift/TrainingPlatform.js
         buildPhase: resources
       - path: ../rep-lift/replift/src/main/assets/rep-lift
@@ -50,6 +58,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: jp.ignido.replift
+        CODE_SIGN_ENTITLEMENTS: REPLift/ActivitySharing.entitlements
         INFOPLIST_FILE: REPLift/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"

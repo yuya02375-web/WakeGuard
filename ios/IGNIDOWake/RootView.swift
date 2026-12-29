@@ -28,6 +28,7 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 streakStore.reload()
+                streakParityStore.reload()
                 if let alarm = activeAlarm { startForegroundAlarmAudio(alarm) }
                 else { Task { await reconcileDaemonOwnership(); await alarmStore.clearStaleAlertingAlarms(); await consumeSystemActions() } }
             }

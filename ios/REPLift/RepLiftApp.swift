@@ -14,6 +14,7 @@ struct RepLiftApp: App {
 }
 
 struct TrainingWebView: UIViewRepresentable {
+    @Environment(\.scenePhase) private var scenePhase
     func makeCoordinator() -> TrainingBridge { TrainingBridge() }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -32,7 +33,9 @@ struct TrainingWebView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func updateUIView(_ view: WKWebView, context: Context) {
+        if scenePhase == .active { context.coordinator.resumeNativeServices() }
+    }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: TrainingBridge) {
         coordinator.endTracking()
@@ -75,6 +78,36 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
         return manager
     }()
     private var tracking = false
+    private lazy var running: BackgroundRun = {
+        let engine = BackgroundRun()
+        engine.onState = { [weak self] state, route in
+            self?.emit("run", ["state": state, "route": route])
+        }
+        return engine
+    }()
+    func resumeNativeServices() { running.refresh() }
+
+    private var cameraResult: [String: Any]? {
+        get { UserDefaults.standard.dictionary(forKey: "replift.camera.pending") }
+        set { UserDefaults.standard.set(newValue, forKey: "replift.camera.pending") }
+    }
+
+    private func openCamera(_ request: [String: Any]) throws {
+        guard let name = request["exercise"] as? String, let exercise = PoseExercise(rawValue: name),
+              let key = request["setKey"] as? String, !key.isEmpty,
+              let presenter = view?.window?.rootViewController, presenter.presentedViewController == nil else {
+            throw CocoaError(.featureUnsupported)
+        }
+        let target = request["target"] as? Int ?? 0
+        let controller = CameraCounter(exercise: exercise, target: target, sound: request["sound"] as? Bool ?? false) { [weak self] count, milliseconds in
+            guard let self else { return }
+            let result: [String: Any] = ["id": UUID().uuidString, "setKey": key,
+                                        "count": count, "activeMilliseconds": milliseconds]
+            self.cameraResult = result
+            self.emit("camera", result)
+        }
+        presenter.present(controller, animated: true)
+    }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
@@ -94,6 +127,27 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
                 guard let json = request["json"] as? String else { replyHandler(nil, "Missing training data"); return }
                 try Data(json.utf8).write(to: databaseURL(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 replyHandler(true, nil)
+            case "nativeRestore":
+                running.refresh()
+                if let cameraResult { emit("camera", cameraResult) }
+                replyHandler(true, nil)
+            case "runStart":
+                guard let options = request["options"] as? [String: Any] else { replyHandler(nil, "Missing run options"); return }
+                running.start(options)
+                replyHandler(true, nil)
+            case "runPause", "runResume", "runFinish", "runClear", "runLap", "runIndoor":
+                if let id = request["id"] as? String { running.action(action, id: id) }
+                replyHandler(true, nil)
+            case "cameraOpen":
+                try openCamera(request)
+                replyHandler(true, nil)
+            case "cameraAcknowledge":
+                if request["id"] as? String == cameraResult?["id"] as? String { cameraResult = nil }
+                replyHandler(true, nil)
+            case "activityShare":
+                let days = request["days"] as? [String] ?? []
+                let snapshot = try IgnidoStreakShare.update(.training, days: days, consent: request["enabled"] as? Bool)
+                replyHandler(String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self), nil)
             case "watch":
                 tracking = true
                 updateLocationAuthorization()

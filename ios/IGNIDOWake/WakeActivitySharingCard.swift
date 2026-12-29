@@ -1,0 +1,92 @@
+import SwiftUI
+import WebKit
+
+struct WakeActivitySharingCard: View {
+    @EnvironmentObject private var store: StreakParityStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("REP LIFTとの共有", systemImage: "link").font(.headline)
+            if let shared = store.sharedActivity, shared.linked {
+                HStack(spacing: 14) {
+                    SharedDragonPortrait(stage: shared.stage, still: reduceMotion)
+                        .frame(width: 80, height: 80)
+                        .accessibilityLabel("共有ドラゴン")
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("共有ドラゴン Lv.\(shared.level)").font(.headline)
+                        Text("起床 \(shared.wake)日 ・ 運動 \(shared.training)日")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                HStack(alignment: .top, spacing: 14) {
+                    metric("共有の現在", shared.current, shared.currentStart, shared.currentEnd)
+                    Spacer()
+                    metric("共有の最長", shared.best, shared.bestStart, shared.bestEnd)
+                }
+                Text("起床か運動を記録した日を数えます。同じ日は1日です。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(store.sharedActivity?.enabled == true
+                     ? "REP LIFTの設定でも共有を有効にしてください。"
+                     : "このiPhone上で起床日と運動日を共有します。両方のアプリで有効にするとドラゴンが育ちます。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if store.sharingError {
+                Text("共有を更新できませんでした。").font(.caption).foregroundStyle(IgnidoTheme.hot)
+            }
+            HStack {
+                let enabled = store.sharedActivity?.enabled == true
+                Button(enabled ? "共有を解除" : "共有する") { store.refreshSharedActivity(consent: !enabled) }
+                    .buttonStyle(.bordered).tint(IgnidoTheme.ember)
+                if enabled {
+                    Button("最新の記録を確認") { store.refreshSharedActivity() }
+                        .buttonStyle(.bordered).tint(IgnidoTheme.hot)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(IgnidoTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func metric(_ title: String, _ count: Int, _ start: String?, _ end: String?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text("\(count)日").font(.title2.bold()).monospacedDigit()
+            if let start, let end {
+                Text(start == end ? start : "\(start) 〜 \(end)")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .accessibilityLabel(start == end ? start : "\(start)から\(end)まで")
+            }
+        }
+    }
+}
+
+private struct SharedDragonPortrait: UIViewRepresentable {
+    let stage: String
+    let still: Bool
+
+    func makeUIView(context: Context) -> WKWebView {
+        let view = WKWebView()
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.isScrollEnabled = false
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {
+        let name = "ignido_stage_\(stage)_\(still ? "still" : "motion")"
+        guard view.accessibilityIdentifier != name,
+              let url = Bundle.main.url(forResource: name, withExtension: "webp", subdirectory: "wakeguard-art"),
+              let bytes = try? Data(contentsOf: url) else { return }
+        view.accessibilityIdentifier = name
+        let html = """
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>html,body{margin:0;background:transparent}img{height:100vh;width:100vw;object-fit:contain}</style>
+        <img src="data:image/webp;base64,\(bytes.base64EncodedString())" alt="">
+        """
+        view.loadHTMLString(html, baseURL: nil)
+    }
+}
