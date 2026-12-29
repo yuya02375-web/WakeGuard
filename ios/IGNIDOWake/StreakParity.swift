@@ -103,6 +103,15 @@ final class StreakParityStore: ObservableObject {
     }
 
     func isProtected(_ date: Date) -> Bool { protectedDates.contains(dayKey(date)) }
+    func wakeCount(daysAgo: Range<Int>, now: Date = Date()) -> Int {
+        let calendar = Calendar.current
+        let days = Set(wakeDates().map { calendar.startOfDay(for: $0) })
+        return daysAgo.reduce(0) { result, offset in
+            guard let date = calendar.date(byAdding: .day, value: -offset, to: now) else { return result }
+            return result + (days.contains(calendar.startOfDay(for: date)) ? 1 : 0)
+        }
+    }
+
     func isSuccessful(_ date: Date) -> Bool { wakeDates().contains { Calendar.current.isDate($0, inSameDayAs: date) } }
 
     func monthStats(monthDate: Date, alarms: [WakeAlarm]) -> (wins: Int, losses: Int, pending: Int, protected: Int) {
@@ -253,6 +262,13 @@ struct StreakParityDashboard: View {
                         }
                         Divider()
                         HStack { stat("最高",store.bestStreak);stat("成功",store.totalWakeups);stat("保護",store.balance) }
+                        let recent = store.wakeCount(daysAgo: 0..<7)
+                        let prior = store.wakeCount(daysAgo: 7..<14)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("起床した日数").font(.headline)
+                            Text("直近7日間  \(recent)日　前の7日間  \(prior)日").font(.subheadline.monospacedDigit())
+                            ProgressView(value: Double(recent), total: 7).tint(IgnidoTheme.ember)
+                        }
                         protectionCard
                         calendarCard
                         Button("今日の起床を記録") { store.recordWake(alarms:alarmStore.alarms) }.buttonStyle(.borderedProminent).tint(IgnidoTheme.ember)

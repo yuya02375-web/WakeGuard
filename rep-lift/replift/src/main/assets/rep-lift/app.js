@@ -1899,11 +1899,19 @@ function reviewView(draft) {
 }
 
 function mobilityReviewView(draft, count) {
+  const seconds = draft.sets.flat().reduce((sum,set)=>sum+(set?.seconds ?? 0),0);
+  const planned = draft.items.reduce((sum,item)=>sum+item.target*item.sets,0);
+  const done = draft.sets.filter(group=>group?.some(set=>set.seconds>0)).length;
   return `<div class="strength-console strength-review">
     <div class="work-screen-head strength-top">${button("計測に戻る", "back-session", { kind: "ghost" })}</div>
     ${titleBlock("ストレッチを保存", escape(draft.title))}
     <section class="strength-review-section">
-      ${count ? `${setLog(draft)}<form data-form="save-workout">
+      ${count ? `<div class="session-highlights">
+        <h2>${done} / ${draft.items.length}種目を記録</h2>
+        <div><span><strong>${formatSetTime(seconds)}</strong>実施時間</span>
+        <span><strong>${formatSetTime(planned)}</strong>予定時間</span></div>
+        <small>休憩を除く、記録した運動時間の合計です。</small>
+      </div>${setLog(draft)}<form data-form="save-workout">
         <p class="strength-review-message" role="status" ${workoutReviewMessage ? "" : "hidden"}>${escape(workoutReviewMessage)}</p>
         <div class="action-row"><button class="button primary" type="submit">${icon("check")}保存する</button>
           ${button("直前の計測を取り消す", "undo-set", { kind: "ghost" })}</div></form>` :
