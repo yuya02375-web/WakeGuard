@@ -83,8 +83,8 @@ struct AlarmListView: View {
                                             .foregroundStyle(IgnidoTheme.ember)
                                         Spacer()
                                         Button("起きた") {
-                                            streakStore.recordWake()
                                             streakParityStore.recordWake(alarms: store.alarms)
+                                            streakStore.reload()
                                             Task { await store.cancelSnooze(alarm) }
                                         }
                                         .buttonStyle(.borderless)
@@ -202,8 +202,15 @@ struct AlarmEditorView: View {
     @State private var showMediaTest = false
     @State private var importError: String?
 
-    init(existing: WakeAlarm?, day: Date? = nil) {
-        var alarm = existing ?? WakeAlarm(hour: 7, minute: 0, label: AppText.localized("起床"), unlockSentence: AppText.localized("起きました"))
+    init(existing: WakeAlarm?, day: Date? = nil, template: WakeAlarm? = nil) {
+        var alarm = existing ?? template ?? WakeAlarm(hour: 7, minute: 0, label: AppText.localized("起床"), unlockSentence: AppText.localized("起きました"))
+        if existing == nil, template != nil {
+            alarm.id = UUID()
+            alarm.createdAt = Date()
+            alarm.enabled = true
+            alarm.fixedDate = nil
+            alarm.weekdays.removeAll()
+        }
         if ["起床","Wake Up","기상"].contains(alarm.label) { alarm.label = AppText.localized("起床") }
         if ["起きました","I'm awake","일어났습니다"].contains(alarm.unlockSentence) { alarm.unlockSentence = AppText.localized("起きました") }
         isNew = existing == nil

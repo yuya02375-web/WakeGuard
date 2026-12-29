@@ -654,6 +654,7 @@ function regionBoard() {
         <small>${note}${available ? "　›" : ""}</small></button>`;
     }).join("")}</div>
     <p>主に使う部位ごとの本番セット数です。高負荷は今日・昨日に「きつい」か、残り0回を記録した部位です。</p>
+    ${button("鍛える部位・休む部位を選ぶ", "choose-load", { kind: "primary" })}
     ${used.length && recent.length ? button("使っていない部位で組む", "fresh-plan", { kind: "secondary" }) : ""}
   </section>`;
 }
@@ -672,6 +673,52 @@ function regionOptions({ region }) {
     <h3>今日の条件でできる種目</h3>
     ${items.map(ex => button(escape(ex.name), "detail", { kind:"ghost", extra: `data-id="${escape(ex.id)}"` })).join("") ||
       '<p>部位や器具の条件を変更すると選べる種目が増えます。</p>'}`);
+}
+
+function chooseLoad() {
+  const rows = Object.values(C.regionHistory(data.workouts));
+  const profile = coachProfile();
+  const options = resolvedTodayOptions();
+  const locked = new Set(options.excludedRegions ?? profile.excludedRegions ?? []);
+  const available = C.availableExercises(profile, { ...options, regions: [], regionMode: "prefer",
+    includeMobility: profile.primaryGoal === "mobility" });
+  let plan;
+  openDialog("今日の部位を選ぶ", `<p class="form-note">「鍛える」を選ぶと、その部位だけで組みます。変更は今回だけです。</p>
+    <div class="load-picker">${rows.map(row => {
+      const enabled = !locked.has(row.id) && available.some(ex => ex.region === row.id);
+      return `<label><span>${row.name}<small>${row.hard ? "直近に高負荷" : "7日間で " + row.week + " セット"}</small></span>
+        <select data-muscle="${row.id}" ${enabled ? "" : "disabled"}>
+          ${enabled ? `<option value="auto">おまかせ</option><option value="focus">鍛える</option>
+          <option value="off" ${row.hard ? "selected" : ""}>休む</option>` : '<option value="off">対象外</option>'}
+        </select></label>`;
+    }).join("")}
+    <label>強度<select id="load-intensity"><option value="normal">いつも通り</option>
+      <option value="light" ${options.readiness === "light" ? "selected" : ""}>軽め</option></select></label>
+    </div><div id="load-preview" aria-live="polite"></div>
+    ${button("この内容で始める", "confirm", {kind:"primary"})}`, () => {
+      if (plan?.items.length) return beginSession(plan);
+    });
+  const picker = dialog.querySelector(".load-picker");
+  const refresh = () => {
+    const ids = value => Array.from(picker.querySelectorAll("[data-muscle]"))
+      .filter(select => select.value === value).map(select => select.dataset.muscle);
+    const regions = ids("focus");
+    const excludedRegions = [...new Set([...locked, ...ids("off")])];
+    plan = withNextStrengthTarget(C.buildToday(profile, { ...options, regions, excludedRegions,
+      regionMode: regions.length ? "only" : "prefer", readiness: picker.querySelector("#load-intensity").value,
+      expandedCatalog: true, balanceRecent: true }, data.workouts));
+    const feasible = plan.items.length && plan.items.every(item => {
+      const group = T.catalog[item.id].region;
+      return !excludedRegions.includes(group) && (!regions.length || regions.includes(group));
+    });
+    dialog.querySelector('[data-action="confirm"]').disabled = !feasible;
+    dialog.querySelector("#load-preview").innerHTML = feasible ?
+      `<strong>${plan.items.length}種目　合計${plan.items.reduce((n,item)=>n+item.sets,0)}セット</strong>
+      ${plan.items.map(item => { const ex = T.catalog[item.id]; return `<div><b>${escape(ex.name)}</b><span>${usesSides(ex) ? "片側 " : ""}${item.target}${unit(ex)} × ${item.sets}${item.weight ? ` · ${number(item.weight)} kg` : ""}</span></div>`; }).join("")}` : "<p>今の器具と部位に合う種目がありません。部位の選択を変えてください。</p>";
+    if (!feasible) plan = null;
+  };
+  picker.addEventListener("change",refresh);
+  refresh();
 }
 
 function freshPlan() {
@@ -1134,6 +1181,7 @@ function sessionView() {
           <span>セット間の休憩</span>
           <strong id="rest-left" aria-live="off">${R.formatTime(Math.ceil((draft.restUntil - Date.now()) / 1000))}</strong>
           <p class="rest-next"><strong>次は ${escape(ex.name)}</strong><span>${ex.load ? `${number(input.weight ?? item.weight ?? 0)} kg · ` : ""}${sides ? "片側 " : ""}${number(target)}${unit(ex)}</span></p>
+          ${ex.cues?.length ? `<p class="rest-form-cue">${escape(ex.cues[(setNumber - 1) % ex.cues.length])}</p>` : ""}
           <div class="strength-rest-adjust">
             ${button("−15秒", "adjust-rest", { kind: "ghost", extra: 'data-delta="-15" aria-label="休憩を15秒短くする"' })}
             ${button("＋15秒", "adjust-rest", { kind: "ghost", extra: 'data-delta="15" aria-label="休憩を15秒長くする"' })}
@@ -1745,6 +1793,47 @@ async function saveSetEdit(form) {
   }
 }
 
+function sessionHighlights(draft) {
+  const working = workoutDraftItems(draft).flatMap(item => item.sets.filter(T.workingSet)
+    .map(set => ({ ex: T.catalog[item.id], set }))).filter(row => row.ex && !row.ex.mobility);
+  if (!working.length) return "";
+  const groups = new Map();
+  let volume = 0, reps = 0, seconds = 0;
+  for (const {ex,set} of working) {
+    const count = usesSides(ex) ? (set.left ?? 0) + (set.right ?? 0) : set.reps ?? 0;
+    if (ex.unit === "sec") seconds += set.seconds ?? 0;
+    else {
+      reps += count;
+      if (ex.load) volume += count * (set.weight ?? 0);
+    }
+    for (const side of usesSides(ex) ? ["left","right"] : [null]) {
+      const amount = side ? set[side] : ex.unit === "sec" ? set.seconds : set.reps;
+      if (!Number.isFinite(amount) || amount <= 0) continue;
+      const weight = ex.load ? set.weight ?? 0 : 0;
+      const key = JSON.stringify([ex.id,weight,side]);
+      if (!groups.has(key)) groups.set(key,{ex,weight,side,values:[]});
+      groups.get(key).values.push(amount);
+    }
+  }
+  const metrics = [[working.length,"本番セット"],[reps,"合計回数"],[seconds,"秒"],[Math.round(volume*10)/10,"総負荷量 kg"]];
+  let records = 0;
+  const summary = Array.from(groups.values()).map(({ex,weight,side,values}) => {
+    const current = Math.max(...values);
+    const past = T.performance(ex.id,data.workouts,weight,side);
+    const diff = past.best == null ? null : current - past.best;
+    if (diff > 0) records++;
+    const condition = [ex.load ? number(weight)+" kg" : "",side ? side === "left" ? "左" : "右" : ""].filter(Boolean).join(" · ");
+    const label = diff === null ? "初記録" : diff === 0 ? "自己ベストタイ" :
+      diff > 0 ? "最高を +" + number(diff) + unit(ex) + " 更新" : "最高まで " + number(-diff) + unit(ex);
+    return `<li><div><strong>${escape(ex.name)} ${condition}</strong><span>${values.map(value => number(value)).join(" / ")}${unit(ex)}</span></div>
+      <div><span>${past.best == null ? "今回 " + number(current) + unit(ex) : "前の最高 " + number(past.best) + unit(ex)}</span>
+      <b class="${diff > 0 ? "new-best" : ""}">${label}</b></div></li>`;
+  });
+  return `<section class="session-highlights"><h2>${records ? "自己ベスト更新　"+records+"件" : "今回の実績"}</h2>
+    <div>${metrics.filter(([n])=>n>0).map(([n,label])=>`<span><strong>${number(n)}</strong>${label}</span>`).join("")}</div>
+    <ul>${summary.join("")}</ul><small>本番セットの最高値を、同じ重量・同じ側で比較します。</small></section>`;
+}
+
 function reviewView(draft) {
   const count = loggedSets(draft);
   if (isMobilitySession(draft)) return mobilityReviewView(draft, count);
@@ -1757,7 +1846,7 @@ function reviewView(draft) {
     <section class="strength-review-section">
       <p class="strength-review-amount"><strong>${count}</strong><span>セットを保存</span></p>
       <p class="form-note">${remainingLabel}は ${remaining ? `残り${remaining}セット` : "本番セットをすべて実施"}。</p>
-      ${count ? `${setLog(draft)}<form data-form="save-workout"><fieldset class="effort"><legend>運動のきつさ</legend><div class="segmented">
+      ${count ? `${sessionHighlights(draft)}${setLog(draft)}<form data-form="save-workout"><fieldset class="effort"><legend>運動のきつさ</legend><div class="segmented">
         <label><input type="radio" name="effort" value="easy"><span>余裕があった</span></label>
         <label><input type="radio" name="effort" value="normal" checked><span>ちょうどいい</span></label>
         <label><input type="radio" name="effort" value="hard"><span>きつかった</span></label>
@@ -4553,6 +4642,7 @@ document.addEventListener("focusin", event => {
 const actions = {
   "region-options": regionOptions,
   "fresh-plan": freshPlan,
+  "choose-load": chooseLoad,
   "ios-share-toggle": () => refreshIOSActivity(!iosActivity?.enabled),
   "ios-share-refresh": () => refreshIOSActivity(),
   ...experienceActions,

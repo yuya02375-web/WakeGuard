@@ -221,7 +221,21 @@ public class AlarmActivity extends Activity {
             root.addView(missionCard,missionParams);buildMission(type);
         }
 
-        int snoozeMinutes=AlarmProfiles.snoozeMinutes(this,Prefs.activeAlarmId(this));Button snooze=Ui.button(this,"スヌーズ "+snoozeMinutes+"分",false);snooze.setContentDescription(I18n.tr(this,"スヌーズ "+snoozeMinutes+"分"));snooze.setOnClickListener(v->{boolean wasActive=Prefs.active(this);Prefs.active(this,false);try{startService(new Intent(this,AlarmService.class).setAction(AlarmService.ACTION_SNOOZE));}catch(Throwable t){Prefs.active(this,wasActive);try{Prefs.lastAlarmError(this,"SnoozeService: "+t.getClass().getSimpleName());}catch(Throwable ignored){}return;}finishStaleAlarmScreen();});if(Prefs.sessionIsTest(this)||snoozeMinutes<=0)snooze.setVisibility(View.GONE);
+        int snoozeMinutes=AlarmProfiles.snoozeMinutes(this,Prefs.activeAlarmId(this));Button snooze=Ui.button(this,"スヌーズ "+snoozeMinutes+"分",false);snooze.setContentDescription(I18n.tr(this,"スヌーズ "+snoozeMinutes+"分"));if(!Prefs.sessionIsTest(this)&&snoozeMinutes>0){
+            snooze.post(new Runnable(){
+                public void run(){
+                    if(isFinishing()||isDestroyed()||!snooze.isAttachedToWindow())return;
+                    long now=System.currentTimeMillis();
+                    String when=android.text.format.DateFormat.getTimeFormat(AlarmActivity.this)
+                            .format(new java.util.Date(now+snoozeMinutes*60000L));
+                    String caption=I18n.tr(AlarmActivity.this,"スヌーズ "+snoozeMinutes+"分")+"   →   "+when;
+                    snooze.setText(caption);
+                    snooze.setContentDescription(caption);
+                    snooze.postDelayed(this,60000L-now%60000L+50);
+                }
+            });
+        }
+        snooze.setOnClickListener(v->{boolean wasActive=Prefs.active(this);Prefs.active(this,false);try{startService(new Intent(this,AlarmService.class).setAction(AlarmService.ACTION_SNOOZE));}catch(Throwable t){Prefs.active(this,wasActive);try{Prefs.lastAlarmError(this,"SnoozeService: "+t.getClass().getSimpleName());}catch(Throwable ignored){}return;}finishStaleAlarmScreen();});if(Prefs.sessionIsTest(this)||snoozeMinutes<=0)snooze.setVisibility(View.GONE);
         stop = Ui.button(this, "NONE".equals(type)?"アラームを停止":"ミッションを完了してください", true); stop.setContentDescription(I18n.tr(this,"NONE".equals(type)?"アラームを停止":"ミッションを完了してください"));stop.setEnabled("NONE".equals(type));stop.setVisibility(View.VISIBLE);stop.setMinHeight(Ui.dp(this,"NONE".equals(type)?68:64));stop.setTextSize("NONE".equals(type)?17:14);
         stop.setOnClickListener(v -> { String current=sessionType();if("NONE".equals(current))Prefs.missionComplete(this,true);if("NONE".equals(current)||missionDone()) { try { startService(new Intent(this, AlarmService.class).setAction(AlarmService.ACTION_STOP)); } catch (Throwable ignored) {} try { finishAndRemoveTask(); } catch (Throwable ignored) { finish(); } } });
         if(directVideoStop){

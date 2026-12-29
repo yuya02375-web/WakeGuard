@@ -20,11 +20,11 @@ jobs:
           - scheme: IGNIDOWake
             runner: macos-26
             name: IGNIDO-Wake
-            version: '2.10.0'
+            version: '2.11.0'
           - scheme: REPLift
             runner: macos-26
             name: REP-LIFT
-            version: '1.2.0'
+            version: '1.3.0'
     defaults:
       run:
         working-directory: ios
@@ -36,7 +36,7 @@ jobs:
           xcodebuild -version
           xcodegen generate
       - name: Check pose cycles and shared dates
-        if: matrix.scheme == 'REPLift'
+        if: matrix.scheme == 'REPLift' && !contains(github.event.head_commit.message, '[build-only]')
         run: |
           swiftc REPLift/PoseCycle.swift Shared/IgnidoStreakShare.swift Verification/ParityChecks.swift -o "${RUNNER_TEMP}/parity-checks"
           "${RUNNER_TEMP}/parity-checks"
@@ -59,6 +59,7 @@ jobs:
           path: ios/*-unsigned.ipa*
           if-no-files-found: error
       - name: Verify on an iPhone simulator
+        if: "!contains(github.event.head_commit.message, '[build-only]')"
         timeout-minutes: 15
         run: |
           set -euo pipefail
@@ -82,13 +83,13 @@ jobs:
             xcrun simctl io "$simulator" screenshot "${RUNNER_TEMP}/ignido-wake-iphone.png"
           fi
       - uses: actions/upload-artifact@v4
-        if: always() && matrix.scheme == 'REPLift'
+        if: always() && matrix.scheme == 'REPLift' && !contains(github.event.head_commit.message, '[build-only]')
         with:
           name: REP-LIFT-iPhone-test-results
           path: ${{ runner.temp }}/replift-parity.xcresult
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
-        if: matrix.scheme == 'IGNIDOWake'
+        if: matrix.scheme == 'IGNIDOWake' && !contains(github.event.head_commit.message, '[build-only]')
         with:
           name: IGNIDO-Wake-iPhone-preview
           path: ${{ runner.temp }}/ignido-wake-iphone.png

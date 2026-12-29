@@ -27,6 +27,7 @@ struct AlarmAgendaView: View {
                     Button("翌日") { move(1) }
                 }
                 .buttonStyle(.borderless)
+                monthGrid(today: today, now: now)
             }
             Section("設定されているアラーム") {
                 if Set(rows.map { $0.date }).count < rows.count {
@@ -46,6 +47,21 @@ struct AlarmAgendaView: View {
                     }
                 }
                 NavigationLink("この日に追加") { AlarmEditorView(existing: nil, day: day) }
+                if !store.alarms.isEmpty {
+                    DisclosureGroup("既存の設定から追加") {
+                        ForEach(store.alarms) { source in
+                            NavigationLink {
+                                AlarmEditorView(existing: nil, day: day, template: source)
+                            } label: {
+                                HStack {
+                                    Image(systemName: "doc.on.doc")
+                                    Text(String(format: "%02d:%02d",source.hour,source.minute)).monospacedDigit()
+                                    Text(source.label).lineLimit(1)
+                                }
+                            }
+                        }
+                    }
+                }
             }
             Section("7日間の予定") {
                 let start = max(today, calendar.date(byAdding: .day, value: -2, to: calendar.startOfDay(for: day)) ?? day)
@@ -69,6 +85,63 @@ struct AlarmAgendaView: View {
         }
         .navigationTitle("日付別の予定")
         .tint(IgnidoTheme.ember)
+    }
+
+    @ViewBuilder
+    private func monthGrid(today: Date, now: Date) -> some View {
+        if let first = calendar.dateInterval(of: .month, for: day)?.start,
+           let range = calendar.range(of: .day, in: .month, for: day) {
+            let offset = (calendar.component(.weekday, from: first) + 5) % 7
+            VStack(spacing: 8) {
+                HStack {
+                    Button { moveMonth(-1, today) } label: { Image(systemName: "chevron.left").frame(width: 44,height: 40) }
+                        .accessibilityLabel("前月").disabled(first <= today)
+                    Spacer()
+                    Text(first.formatted(.dateTime.year().month())).font(.headline)
+                    Spacer()
+                    Button { moveMonth(1, today) } label: { Image(systemName: "chevron.right").frame(width: 44,height: 40) }
+                        .accessibilityLabel("翌月")
+                }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 7), spacing: 3) {
+                    ForEach(0..<7, id: \.self) { index in
+                        Text(calendar.veryShortWeekdaySymbols[(index + 1) % 7]).foregroundStyle(.secondary).font(.caption)
+                    }
+                    ForEach(0..<(offset + range.count), id: \.self) { index in
+                        if index < offset {
+                            Color.clear.frame(height: 40)
+                        } else if let date = calendar.date(byAdding: .day, value: index-offset, to: first) {
+                            calendarCell(date, today: today, now: now)
+                        }
+                    }
+                }
+                Text("• 予約あり     ! 同じ時刻に重複").font(.caption).foregroundStyle(.secondary)
+            }.buttonStyle(.borderless)
+        }
+    }
+
+    private func calendarCell(_ date: Date, today: Date, now: Date) -> some View {
+        let rows = appointments(on: date, after: now)
+        let conflict = Set(rows.map { $0.date }).count < rows.count
+        let active = calendar.isDate(day, inSameDayAs: date)
+        return Button { day = date } label: {
+            VStack(spacing: 0) {
+                Text(String(calendar.component(.day, from: date))).font(.subheadline.monospacedDigit())
+                Text(conflict ? "!" : rows.isEmpty ? " " : "•").font(.caption.bold())
+                    .foregroundStyle(conflict ? Color.red : IgnidoTheme.ember)
+            }
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .background(IgnidoTheme.ember.opacity(active ? 0.2 : 0), in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }.disabled(date < today)
+        .accessibilityLabel(date.formatted(.dateTime.month().day().weekday()))
+        .accessibilityValue(conflict ? "同時刻の重複あり" : "\(rows.count)件")
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func moveMonth(_ offset: Int, _ today: Date) {
+        if let date = calendar.date(byAdding: .month, value: offset, to: day) {
+            day = max(today, date)
+        }
     }
 
     private func move(_ offset: Int) {

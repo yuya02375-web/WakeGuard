@@ -56,6 +56,7 @@ public class MainActivity extends Activity {
         super.onCreate(b); Ui.prepareActivity(this); builtAppearanceKey=appearanceKey(); AlarmService.ensureNotificationChannel(this);
         if (b != null) {
             pendingDay = b.getLong("pendingDay");
+            templateId = b.getLong("templateId",-1);
             shownAlarms = b.getInt("shownAlarms");
             if (b.containsKey("agendaReturnDay")) agendaReturnDay = LocalDate.ofEpochDay(b.getLong("agendaReturnDay"));
             openEditorAfterNotificationPermission = b.getBoolean("addingAlarm");
@@ -196,11 +197,13 @@ public class MainActivity extends Activity {
     }
     private static final int EDIT_FROM_AGENDA = 42;
     private long pendingDay;
+    private long templateId = -1;
     private LocalDate agendaReturnDay;
 
     private void edit(long id) {
         Intent intent = new Intent(this, AlarmEditorActivity.class).putExtra("alarmId", id);
-        if (id < 0 && pendingDay > 0) intent.putExtra("newAlarmDay", pendingDay);
+        if (id < 0 && pendingDay > 0) intent.putExtra("newAlarmDay", pendingDay).putExtra("templateId",templateId);
+        templateId = -1;
         pendingDay = 0;
         if (agendaReturnDay != null) startActivityForResult(intent, EDIT_FROM_AGENDA);
         else startActivity(intent);
@@ -235,6 +238,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(localized("この日に追加", "Add on this date", "이 날짜에 추가"), (d, which) -> {
                     agendaReturnDay = day;
+                    templateId = -1;
                     pendingDay = day.toEpochDay();
                     onAddAlarmClicked();
                 }).create();
@@ -249,6 +253,7 @@ public class MainActivity extends Activity {
             picker.show();
         });
         List<AlarmStore.Entry> alarms = AlarmProfiles.all(this);
+        addMonth(body, dialog, day, today, alarms);
         addAgendaWeek(body, dialog, day, today, alarms);
         if (!AlarmScheduler.canScheduleExact(this)) {
             body.addView(Ui.text(this, localized("正確なアラームの許可が必要です", "Exact alarm permission required", "정확한 알람 권한이 필요합니다"), 14, Ui.DANGER), Ui.gapTop(this,12));
@@ -271,8 +276,79 @@ public class MainActivity extends Activity {
             if (group.size() > 1) body.addView(Ui.text(this, localized("同じ時刻に複数の設定があります", "Multiple alarms at this time", "같은 시각에 여러 알람이 있습니다"), 13, Ui.ACCENT), Ui.gapTop(this,10));
             for (Button row : group) body.addView(row, Ui.gapTop(this,8));
         }
+        if (!alarms.isEmpty()) {
+            String copyTitle = localized("既存の設定から追加", "Use existing settings", "기존 설정으로 추가");
+            Button copy = Ui.ghostButton(this, copyTitle);
+            copy.setOnClickListener(v -> {
+                String[] names = new String[alarms.size()];
+                for (int i=0;i<names.length;i++) {
+                    AlarmStore.Entry entry=alarms.get(i);
+                    names[i]=String.format(locale,"%02d:%02d   %s",entry.hour,entry.minute,entry.label)
+                            +"\n"+scheduleLabel(entry);
+                }
+                Ui.dialogBuilder(this).setTitle(copyTitle).setItems(names,(d,index)->{
+                    templateId=alarms.get(index).id;
+                    agendaReturnDay=day;
+                    pendingDay=day.toEpochDay();
+                    dialog.dismiss();
+                    onAddAlarmClicked();
+                }).setNegativeButton(android.R.string.cancel,null).show();
+            });
+            body.addView(copy,Ui.gapTop(this,12));
+        }
         if (!day.equals(today)) dialog.setButton(AlertDialog.BUTTON_NEUTRAL, localized("今日へ", "Today", "오늘"), (d, which) -> showAgenda(today));
         dialog.show();
+    }
+
+    private void addMonth(LinearLayout body, AlertDialog dialog, LocalDate selected, LocalDate today, List<AlarmStore.Entry> alarms) {
+        LocalDate first=selected.withDayOfMonth(1);
+        LinearLayout header=Ui.row(this);
+        Button back=Ui.ghostButton(this,"‹"), forward=Ui.ghostButton(this,"›");
+        back.setContentDescription(localized("前月","Previous month","이전 달"));
+        forward.setContentDescription(localized("翌月","Next month","다음 달"));
+        back.setEnabled(first.isAfter(today));
+        back.setOnClickListener(v->{dialog.dismiss();LocalDate prev=selected.minusMonths(1);showAgenda(prev.isBefore(today)?today:prev);});
+        forward.setOnClickListener(v->{dialog.dismiss();showAgenda(selected.plusMonths(1));});
+        TextView month=Ui.title(this,first.format(DateTimeFormatter.ofPattern("MMM yyyy",I18n.locale(this))),16);
+        month.setGravity(Gravity.CENTER);
+        header.addView(back,new LinearLayout.LayoutParams(Ui.dp(this,48),-2));
+        header.addView(month,new LinearLayout.LayoutParams(0,-2,1));
+        header.addView(forward,new LinearLayout.LayoutParams(Ui.dp(this,48),-2));
+        body.addView(header,Ui.gapTop(this,6));
+        int offset=first.getDayOfWeek().getValue()-1;
+        LocalDate start=first.minusDays(offset);
+        for(int r=-1;r*7<offset+first.lengthOfMonth();r++){
+            LinearLayout line=Ui.row(this);
+            for(int c=0;c<7;c++){
+                LocalDate date=start.plusDays(Math.max(0,r)*7L+c);
+                TextView cell=Ui.text(this,"",r<0?11:14,Ui.MUTED);
+                cell.setGravity(Gravity.CENTER);
+                if(r<0) cell.setText(date.getDayOfWeek().getDisplayName(java.time.format.TextStyle.NARROW,I18n.locale(this)));
+                else if(date.getMonth()==first.getMonth()){
+                    cell.setText(String.valueOf(date.getDayOfMonth()));
+                    if(!date.isBefore(today)){
+                        Set<Long> unique=new HashSet<>();
+                        int n=0;
+                        for(AlarmStore.Entry alarm:alarms){
+                            long at=AlarmScheduler.upcomingOn(this,alarm,date);
+                            if(at>0){n++;unique.add(at);}
+                        }
+                        boolean conflict=n>unique.size();
+                        boolean current=date.equals(selected);
+                        String marker=conflict?"!":n>0?"•":"";
+                        cell.setText(date.getDayOfMonth()+"\n"+marker);
+                        cell.setTextColor(conflict?Ui.DANGER:n>0||current?Ui.ACCENT_2:Ui.TEXT);
+                        cell.setSelected(current);
+                        if(current)cell.setBackground(Ui.roundStroke(Ui.SURFACE_2,Ui.ACCENT_2,10,this));
+                        cell.setContentDescription(date.format(DateTimeFormatter.ofPattern("M/d EEE",I18n.locale(this)))+" "+agendaCount(n)+(conflict?localized(" 重複"," conflict"," 중복"):""));
+                        cell.setOnClickListener(v->{dialog.dismiss();showAgenda(date);});
+                    } else cell.setAlpha(.5f);
+                }
+                line.addView(cell,new LinearLayout.LayoutParams(0,Ui.dp(this,r<0?24:46),1));
+            }
+            body.addView(line);
+        }
+        body.addView(Ui.text(this,localized("• 予約あり     ! 同じ時刻に重複","• Scheduled     ! Same time","• 예약     ! 같은 시각"),12,Ui.MUTED));
     }
 
     private void addAgendaWeek(LinearLayout body, AlertDialog dialog, LocalDate selected, LocalDate today, List<AlarmStore.Entry> alarms) {
@@ -312,6 +388,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putLong("pendingDay", pendingDay);
+        state.putLong("templateId", templateId);
         state.putInt("shownAlarms", shownAlarms);
         if (agendaReturnDay != null) state.putLong("agendaReturnDay", agendaReturnDay.toEpochDay());
         state.putBoolean("addingAlarm", openEditorAfterNotificationPermission);

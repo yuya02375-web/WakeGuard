@@ -36,6 +36,18 @@ public class AlarmEditorActivity extends Activity {
         if(savedDraft!=null)alarmId=savedDraft.getLong("alarmId",alarmId);
         if(alarmId>=1000L){draft=AlarmStore.find(this,alarmId);if(draft==null){Toast.makeText(this,editorText("このアラームはすでに削除されています","This alarm has already been deleted","이 알람은 이미 삭제되었습니다"),Toast.LENGTH_LONG).show();finish();return;}}
         else draft=alarmId<0?AlarmProfiles.defaults(this):AlarmProfiles.get(this,alarmId);
+        long templateId=getIntent().getLongExtra("templateId",-1);
+        if(alarmId<0 && templateId>=0){
+            for(AlarmStore.Entry source:AlarmProfiles.all(this)){
+                if(source.id!=templateId)continue;
+                draft=copyEntry(source);
+                draft.id=-1L;
+                draft.enabled=true;
+                draft.dayMask=0;
+                draft.setDate(0);
+                break;
+            }
+        }
         long requestedDay = getIntent().getLongExtra("newAlarmDay",0);
         if (alarmId < 0 && requestedDay >= LocalDate.now().toEpochDay() && requestedDay <= 2932896L) {
             draft.dayMask = 0;
