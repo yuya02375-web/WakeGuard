@@ -7,10 +7,12 @@ final class TrainingSmokeTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         let web = app.webViews.firstMatch
-        XCTAssertTrue(web.staticTexts["今日のメニュー"].waitForExistence(timeout: 20))
-        let start = web.buttons["始める"].firstMatch
-        XCTAssertTrue(start.exists)
-        start.tap()
+        let exercise = web.links["運動"].firstMatch
+        XCTAssertTrue(exercise.waitForExistence(timeout: 20))
+        exercise.tap()
+        let squat = web.buttons["スクワット"].firstMatch
+        XCTAssertTrue(squat.waitForExistence(timeout: 10))
+        squat.tap()
         let increment = web.buttons["回数を1増やす"].firstMatch
         XCTAssertTrue(increment.waitForExistence(timeout: 8))
         let camera = web.buttons["カメラで計測"].firstMatch
@@ -30,10 +32,15 @@ final class TrainingSmokeTests: XCTestCase {
         XCTAssertTrue(save.waitForExistence(timeout: 8))
         if !save.isHittable { web.swipeUp() }
         save.tap()
-        XCTAssertTrue(web.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "運動を記録しました")).firstMatch.waitForExistence(timeout: 10))
+        let result = web.staticTexts.containing(NSPredicate(format: "label MATCHES %@", "運動を記録しました|自己ベスト更新！")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 10))
         app.terminate()
         app.launch()
-        XCTAssertTrue(web.staticTexts["今日の運動を記録済み"].waitForExistence(timeout: 15))
+        let progress = web.links["進捗"].firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 15))
+        progress.tap()
+        web.buttons["履歴"].firstMatch.tap()
+        XCTAssertTrue(web.staticTexts["スクワット"].firstMatch.waitForExistence(timeout: 10))
     }
     @MainActor
     func testOutdoorRunReceivesSimulatedLocationsWhileBackgrounded() {
@@ -93,8 +100,9 @@ final class TrainingSmokeTests: XCTestCase {
         XCTAssertTrue(web.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "IGNIDO Wakeのストリーク画面")).firstMatch.waitForExistence(timeout: 10))
 
         let wake = XCUIApplication(bundleIdentifier: "jp.ignido.wake")
+        wake.launchArguments += ["-AppleLanguages", "(ja)", "-ignido.app.language", "ja"]
         wake.launch()
-        let tab = wake.tabBars.buttons["ストリーク"]
+        let tab = wake.tabBars.buttons["flame"]
         XCTAssertTrue(tab.waitForExistence(timeout: 20))
         tab.tap()
         let wakeAllow = wake.buttons["共有する"]
@@ -106,6 +114,7 @@ final class TrainingSmokeTests: XCTestCase {
         XCTAssertTrue(record.exists)
         record.tap()
         let wakeStats = wake.staticTexts["起床 1日 ・ 運動 1日"]
+        for _ in 0..<5 where !wakeStats.isHittable { wake.swipeDown() }
         XCTAssertTrue(wakeStats.waitForExistence(timeout: 10))
 
         training.activate()
