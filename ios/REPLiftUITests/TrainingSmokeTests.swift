@@ -3,15 +3,25 @@ import XCTest
 
 final class TrainingSmokeTests: XCTestCase {
     @MainActor
+    private func navigate(_ link: XCUIElement, until destination: XCUIElement,
+                          file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<3 {
+            if destination.exists { return }
+            if link.waitForExistence(timeout: 5), link.isHittable { link.tap() }
+            if destination.waitForExistence(timeout: 5) { return }
+        }
+        XCTFail("Destination did not appear after navigation", file: file, line: line)
+    }
+
+    @MainActor
     func testWorkoutCanBeSavedAndRestored() {
         let app = XCUIApplication()
         app.launch()
         let web = app.webViews.firstMatch
         let exercise = web.links["運動"].firstMatch
         XCTAssertTrue(exercise.waitForExistence(timeout: 20))
-        exercise.tap()
         let squat = web.buttons["スクワット"].firstMatch
-        XCTAssertTrue(squat.waitForExistence(timeout: 10))
+        navigate(exercise, until: squat)
         squat.tap()
         let increment = web.buttons["回数を1増やす"].firstMatch
         XCTAssertTrue(increment.waitForExistence(timeout: 8))
@@ -38,8 +48,9 @@ final class TrainingSmokeTests: XCTestCase {
         app.launch()
         let progress = web.links["進捗"].firstMatch
         XCTAssertTrue(progress.waitForExistence(timeout: 15))
-        progress.tap()
-        web.buttons["履歴"].firstMatch.tap()
+        let history = web.buttons["履歴"].firstMatch
+        navigate(progress, until: history)
+        history.tap()
         let savedWorkout = web.buttons.containing(NSPredicate(format: "label CONTAINS %@", "スクワット")).firstMatch
         XCTAssertTrue(savedWorkout.waitForExistence(timeout: 10))
     }
@@ -50,12 +61,10 @@ final class TrainingSmokeTests: XCTestCase {
         let web = app.webViews.firstMatch
         let exercise = web.links["運動"].firstMatch
         XCTAssertTrue(exercise.waitForExistence(timeout: 20))
-        exercise.tap()
         let run = web.links["ラン"].firstMatch
-        XCTAssertTrue(run.waitForExistence(timeout: 10))
-        run.tap()
+        navigate(exercise, until: run)
         let begin = web.buttons["計測を始める"].firstMatch
-        XCTAssertTrue(begin.waitForExistence(timeout: 12))
+        navigate(run, until: begin)
         begin.tap()
         let pause = web.buttons["一時停止"].firstMatch
         XCTAssertTrue(pause.waitForExistence(timeout: 12))

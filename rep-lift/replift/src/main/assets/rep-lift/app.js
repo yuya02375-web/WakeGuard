@@ -215,6 +215,7 @@ const dragonNames = { egg: "竜の卵", ember: "火種", hatchling: "幼炎竜",
 function refreshIOSActivity(enabled) {
   if (!iosPlatform || !database) return;
   iosActivityQueue = iosActivityQueue.then(async () => {
+    const wasEnabled = iosActivity?.enabled;
     try {
       const updated = await iosPlatform.shareActivity(globalThis.repLiftActivityDays(), enabled);
       if (JSON.stringify(iosActivity) === JSON.stringify(updated) && !iosActivityError) return;
@@ -224,7 +225,7 @@ function refreshIOSActivity(enabled) {
       if (iosActivityError) return;
       iosActivityError = true;
     }
-    if (view === "today" || view === "settings-wakeguard") paint();
+    if (view === "settings-wakeguard" || view === "today" && (wasEnabled || iosActivity?.enabled)) paint();
   });
 }
 
