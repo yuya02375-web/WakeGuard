@@ -14,6 +14,8 @@ final class StreakParityStore: ObservableObject {
     @Published private(set) var storedStreak: Int = 0
     @Published private(set) var bestStreak: Int = 0
     @Published private(set) var totalWakeups: Int = 0
+    @Published private(set) var sharedActivity: IgnidoStreakShare.Snapshot?
+    @Published private(set) var sharingError = false
 
     private let defaults = UserDefaults.standard
     private let prefix = "ignido.streak.parity.v1."

@@ -96,7 +96,8 @@ private final class CameraFrames: NSObject, AVCaptureVideoDataOutputSampleBuffer
         let b = CGVector(dx: last.x - vertex.x, dy: last.y - vertex.y)
         let length = hypot(a.dx, a.dy) * hypot(b.dx, b.dy)
         guard length > 0.0009 else { return nil }
-        return acos(max(-1, min(1, (a.dx * b.dx + a.dy * b.dy) / length))) * 180 / .pi
+        let cosine = Double((a.dx * b.dx + a.dy * b.dy) / length)
+        return acos(max(-1.0, min(1.0, cosine))) * 180.0 / Double.pi
     }
 }
 
