@@ -114,12 +114,12 @@ enum IgnidoStreakShare {
         let level = max(1, accepted.count + 1)
         let stage: String
         switch level {
-        case ..<4: stage = "egg"
-        case ..<12: stage = "ember"
-        case ..<30: stage = "hatchling"
-        case ..<80: stage = "flame"
+        case ..<7: stage = "egg"
+        case ..<14: stage = "ember"
+        case ..<30: stage = "flame"
+        case ..<60: stage = "hatchling"
         case ..<180: stage = "adult"
-        case ..<400: stage = "stellar"
+        case ..<600: stage = "stellar"
         default: stage = "infinite"
         }
         let linked = enabled && peerPresent

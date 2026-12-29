@@ -8,7 +8,7 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
     private var state: [String: Any] = [:]
     private var route: [[Any]] = []
     private var pending: [String: Any]?
-    private var clockStart: TimeInterval?
+    private var clockStart: ContinuousClock.Instant?
     private var accumulated: Double = 0
     private var lastFix: CLLocation?
     private var ticker: Timer?
@@ -17,7 +17,9 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
     private var phase: String { state["phase"] as? String ?? "idle" }
     private var needsGPS: Bool { state["source"] as? String == "gps" }
     private var elapsed: Double {
-        accumulated + (clockStart.map { max(0, ProcessInfo.processInfo.systemUptime - $0) } ?? 0)
+        guard let clockStart else { return accumulated }
+        let duration = clockStart.duration(to: .now).components
+        return accumulated + Double(duration.seconds) + Double(duration.attoseconds) / 1e18
     }
     private lazy var manager: CLLocationManager = {
         let manager = CLLocationManager()
@@ -134,7 +136,7 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
     }
 
     private func startClock() {
-        clockStart = ProcessInfo.processInfo.systemUptime
+        clockStart = .now
         if needsGPS {
             if [.authorizedWhenInUse, .authorizedAlways].contains(manager.authorizationStatus),
                manager.accuracyAuthorization == .fullAccuracy {
@@ -213,9 +215,11 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
                 }
             }
             lastFix = fix
-            if state["saveRoute"] as? Bool == true, route.count < 5_000 {
-                route.append([fix.coordinate.latitude, fix.coordinate.longitude,
-                              Int(fix.timestamp.timeIntervalSince1970 * 1000), segmentStart])
+            if state["saveRoute"] as? Bool == true {
+                if route.count < 16_000 {
+                    route.append([fix.coordinate.latitude, fix.coordinate.longitude,
+                                  Int(fix.timestamp.timeIntervalSince1970 * 1000), segmentStart])
+                } else { state["routeTruncated"] = true }
             }
         }
         checkpoint()

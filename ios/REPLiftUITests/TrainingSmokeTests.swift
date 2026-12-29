@@ -40,8 +40,11 @@ final class TrainingSmokeTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         let web = app.webViews.firstMatch
-        let run = web.buttons["ラン"].firstMatch
-        XCTAssertTrue(run.waitForExistence(timeout: 20))
+        let exercise = web.links["運動"].firstMatch
+        XCTAssertTrue(exercise.waitForExistence(timeout: 20))
+        exercise.tap()
+        let run = web.links["ラン"].firstMatch
+        XCTAssertTrue(run.waitForExistence(timeout: 10))
         run.tap()
         let begin = web.buttons["計測を始める"].firstMatch
         XCTAssertTrue(begin.waitForExistence(timeout: 12))
@@ -69,7 +72,7 @@ final class TrainingSmokeTests: XCTestCase {
         let save = web.buttons["保存する"].firstMatch
         if !save.isHittable { web.swipeUp() }
         save.tap()
-        XCTAssertTrue(web.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "保存しました")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(web.staticTexts.containing(NSPredicate(format: "label MATCHES %@", "運動を記録しました|自己ベスト更新！")).firstMatch.waitForExistence(timeout: 10))
     }
 
     @MainActor
@@ -77,10 +80,10 @@ final class TrainingSmokeTests: XCTestCase {
         let training = XCUIApplication()
         training.launch()
         let web = training.webViews.firstMatch
-        let settings = web.buttons["設定"].firstMatch
+        let settings = web.links["設定"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 20))
         settings.tap()
-        let link = web.buttons.containing(NSPredicate(format: "label CONTAINS %@", "WakeGuard連携")).firstMatch
+        let link = web.links["WakeGuard連携"].firstMatch
         for _ in 0..<4 where !link.isHittable { web.swipeUp() }
         XCTAssertTrue(link.exists)
         link.tap()

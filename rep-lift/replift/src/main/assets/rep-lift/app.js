@@ -210,7 +210,7 @@ globalThis.repLiftActivityDays = () => [...activityDays(committedData)].sort();
 let iosActivity = null;
 let iosActivityQueue = Promise.resolve();
 let iosActivityError = false;
-const dragonNames = { egg: "竜の卵", ember: "火種", hatchling: "幼炎竜", flame: "炎竜", adult: "天炎竜", stellar: "恒星炎竜", infinite: "無限炎竜" };
+const dragonNames = { egg: "竜の卵", ember: "火種", hatchling: "幼炎竜", flame: "小さな炎", adult: "天炎竜", stellar: "恒星炎竜", infinite: "無限炎竜" };
 
 function refreshIOSActivity(enabled) {
   if (!iosPlatform || !database) return;
@@ -247,7 +247,7 @@ function iosActivityCard(settings = false) {
     (iosActivityError ? '<p class="form-note" role="status">共有を更新できませんでした。</p>' : '') +
     (settings ? button(state?.enabled ? "共有を解除" : "共有する", "ios-share-toggle", { kind: "secondary" })
       + (state?.enabled ? button("最新の記録を確認", "ios-share-refresh", { kind: "ghost" }) : "")
-      : button("連携設定", "go", { extra: 'data-view="settings-wakeguard"', kind: "ghost" })) + '</section>';
+      : linkButton("連携設定", "settings-wakeguard", "link")) + '</section>';
 }
 
 globalThis.__repliftCameraUnavailable = () => notify("カメラを開けませんでした。手動で回数を入力できます。");
