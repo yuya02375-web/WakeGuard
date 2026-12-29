@@ -40,7 +40,8 @@ final class TrainingSmokeTests: XCTestCase {
         XCTAssertTrue(progress.waitForExistence(timeout: 15))
         progress.tap()
         web.buttons["履歴"].firstMatch.tap()
-        XCTAssertTrue(web.staticTexts["スクワット"].firstMatch.waitForExistence(timeout: 10))
+        let savedWorkout = web.buttons.containing(NSPredicate(format: "label CONTAINS %@", "スクワット")).firstMatch
+        XCTAssertTrue(savedWorkout.waitForExistence(timeout: 10))
     }
     @MainActor
     func testOutdoorRunReceivesSimulatedLocationsWhileBackgrounded() {
