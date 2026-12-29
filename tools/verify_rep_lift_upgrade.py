@@ -145,17 +145,10 @@ def verify_upgraded_run(paused):
 
 
 def select_compact_checkbox(label):
-    tap_settings_control(label)
-    for _ in range(3):
-        nodes = visible_nodes()
-        checkbox = next((item for item in nodes if item.get("checkable") == "true"
-                         and label_matches(item, label, True) and has_screen_bounds(item)), None)
-        if checkbox is not None and checkbox.get("checked") == "true":
-            return
-        if checkbox is not None:
-            tap(checkbox)
-        time.sleep(0.3)
-    raise AssertionError(f"Checkbox was not selected: {label}")
+    read_node(label, scroll=True, package=TRAINING)
+    result = shell("am", "instrument", "-w", "-r", "-e", "checkbox_label", label,
+                   "jp.replift.verification/.TapRestNotification")
+    assert "checkbox_selected=true" in result, result
 
 
 def verify_mobile_actions():

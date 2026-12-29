@@ -27,16 +27,18 @@ public final class TapRestNotification extends Instrumentation {
     private static final String SAVED_SET = "スクワット 1回 を記録";
     private static final String END_REST = "休憩を終了";
     private boolean finishInApp;
+    private String checkboxLabel;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         finishInApp = arguments != null && "true".equals(arguments.getString("finish_in_app"));
+        checkboxLabel = arguments == null ? null : arguments.getString("checkbox_label");
         start();
     }
 
     @Override public void onStart() {
         Bundle result = new Bundle();
-        String status = finishInApp ? "rest_ended_in_app" : "rest_notification_opened";
+        String status = checkboxLabel != null ? "checkbox_selected" : finishInApp ? "rest_ended_in_app" : "rest_notification_opened";
         try {
             UiAutomation automation = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
             AccessibilityServiceInfo info = automation.getServiceInfo();
@@ -47,7 +49,8 @@ public final class TapRestNotification extends Instrumentation {
                 automation.setServiceInfo(info);
             }
 
-            String problem = finishInApp ? verifyInAppRest(automation) : verifyNotification(automation);
+            String problem = checkboxLabel != null ? selectCheckbox(automation, checkboxLabel) :
+                    finishInApp ? verifyInAppRest(automation) : verifyNotification(automation);
             if (problem == null) {
                 result.putString(status, "true");
                 finish(Activity.RESULT_OK, result);
@@ -60,6 +63,30 @@ public final class TapRestNotification extends Instrumentation {
         }
         result.putString(status, "false");
         finish(Activity.RESULT_CANCELED, result);
+    }
+
+    private static String selectCheckbox(UiAutomation automation, String label) {
+        long deadline = SystemClock.uptimeMillis() + 5_000;
+        boolean clicked = false;
+        do {
+            AccessibilityNodeInfo root = trainingScreen(automation);
+            if (root != null) {
+                ArrayDeque<AccessibilityNodeInfo> nodes = new ArrayDeque<>();
+                nodes.add(root);
+                while (!nodes.isEmpty()) {
+                    AccessibilityNodeInfo node = nodes.removeFirst();
+                    if (node.isVisibleToUser() && node.isCheckable()
+                            && (hasText(node.getText(), label, true) || hasText(node.getContentDescription(), label, true))) {
+                        if (node.isChecked()) return null;
+                        if (!clicked) clicked = node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                        break;
+                    }
+                    addChildren(nodes, node);
+                }
+            }
+            SystemClock.sleep(150);
+        } while (SystemClock.uptimeMillis() < deadline);
+        return "Checkbox was not selected: " + label + (clicked ? " (action accepted)" : " (action unavailable)");
     }
 
     private static String verifyNotification(UiAutomation automation) {
