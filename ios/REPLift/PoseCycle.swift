@@ -42,6 +42,8 @@ struct PoseCycle {
 
     private enum Phase { case findStart, lower, returnToStart }
 
+    init(exercise: PoseExercise) { self.exercise = exercise }
+
     mutating func sample(_ metric: Double?, at time: TimeInterval) {
         if let lastValid, time - lastValid > 0.7 { invalidate() }
         guard let metric else { frames = 0; return }
