@@ -24,6 +24,30 @@ struct WakeActivitySharingCard: View {
                     Spacer()
                     metric("共有の最長", shared.best, shared.bestStart, shared.bestEnd)
                 }
+                if let next = [7,14,30,60,180,600].first(where: { $0 > shared.level }) {
+                    let last = [1,7,14,30,60,180,600].last(where: { $0 <= shared.level }) ?? 1
+                    ProgressView(value: Double(shared.level-last), total: Double(next-last))
+                        .tint(IgnidoTheme.ember)
+                    Text("次の姿は Lv.\(next)　あと\(next-shared.level)日分").font(.caption)
+                }
+                if shared.weekSources.count == 7 && shared.weekEnd == IgnidoStreakShare.day(Date()) {
+                    let labels = ["—","起床","運動","両方"]
+                    Text("直近7日間　\(shared.weekSources.filter { $0 > 0 }.count)日記録").font(.subheadline.bold())
+                    HStack(spacing: 3) {
+                        ForEach(0..<7, id: \.self) { i in
+                            let source = shared.weekSources[i]
+                            let day = Calendar.current.date(byAdding: .day, value: i-6, to: Date()) ?? Date()
+                            VStack(spacing: 5) {
+                                Text(i == 6 ? "今日" : day.formatted(.dateTime.day()))
+                                Text(labels[source]).fontWeight(.semibold)
+                            }
+                            .font(.caption)
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .background(IgnidoTheme.ember.opacity(source == 0 ? 0.03 : source == 3 ? 0.24 : 0.12), in: RoundedRectangle(cornerRadius: 8))
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                }
                 Text("起床か運動を記録した日を数えます。同じ日は1日です。")
                     .font(.caption).foregroundStyle(.secondary)
             } else {

@@ -155,6 +155,9 @@ public class AlarmEditorActivity extends Activity {
         enabled=new Switch(this);enabled.setText(I18n.tr(this,"アラームを有効にする"));enabled.setTextSize(13);enabled.setTextColor(Ui.HERO_TEXT);Ui.styleSwitch(enabled,this);timeControls.addView(enabled);timeHero.addView(timeControls);
         time=Ui.ghostButton(this,"07:00");time.setTextSize(58);time.setTextColor(Ui.HERO_TEXT);time.setBackgroundColor(android.graphics.Color.TRANSPARENT);time.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));time.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);time.setPadding(0,0,0,0);time.setOnClickListener(v->new TimePickerDialog(this,(x,h,m)->{draft.hour=h;draft.minute=m;draft.setDate(draft.calendarDay);refreshDaySummary();renderSnooze();time.setText(String.format(Locale.JAPAN,"%02d:%02d",h,m));},draft.hour,draft.minute,true).show());timeHero.addView(time,new LinearLayout.LayoutParams(-1,Ui.dp(this,80)));
         TextView timeHint=Ui.text(this,I18n.tr(this,"タップして時刻を変更"),13,Ui.HERO_TEXT);timeHero.addView(timeHint);
+        Button backwards=Ui.ghostButton(this,editorText("到着時刻から逆算","Plan from arrival","도착 시간에서 역산"));
+        backwards.setOnClickListener(v->planArrival());
+        timeHero.addView(backwards,Ui.gapTop(this,6));
         dateButton=Ui.ghostButton(this,"");
         dateButton.setBackground(Ui.round(Ui.SURFACE_2,14,this));
         dateButton.setTextColor(Ui.TEXT);
@@ -283,6 +286,96 @@ public class AlarmEditorActivity extends Activity {
         picker.show();
     }
 
+    private void planArrival() {
+        SharedPreferences prefs=getSharedPreferences("arrival_plan",MODE_PRIVATE);
+        LocalDate today=LocalDate.now();
+        LocalDate[] day={draft.calendarDay>=today.toEpochDay()?LocalDate.ofEpochDay(draft.calendarDay):today.plusDays(1)};
+        LocalTime[] at={LocalTime.ofSecondOfDay(prefs.getInt("arrival",540)*60L)};
+        LinearLayout box=Ui.card(this);
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(box);
+        Button date=Ui.ghostButton(this,""), clock=Ui.ghostButton(this,"");
+        box.addView(date);box.addView(clock);
+        String[] labels={editorText("支度（分）","Get ready (min)","준비 (분)"),editorText("移動（分）","Travel (min)","이동 (분)"),editorText("余裕（分）","Buffer (min)","여유 (분)")};
+        int[] defaults={30,30,10};
+        EditText[] mins=new EditText[3];
+        for(int i=0;i<3;i++){
+            LinearLayout line=Ui.row(this);
+            line.addView(Ui.text(this,labels[i],15,Ui.TEXT),new LinearLayout.LayoutParams(0,-2,1));
+            EditText field=input("",InputType.TYPE_CLASS_NUMBER);
+            field.setContentDescription(labels[i]);
+            field.setSelectAllOnFocus(true);
+            field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4)});
+            field.setText(String.valueOf(prefs.getInt("minutes"+i,defaults[i])));
+            line.addView(field,new LinearLayout.LayoutParams(Ui.dp(this,94),-2));mins[i]=field;
+            box.addView(line,Ui.gapTop(this,4));
+        }
+        TextView result=Ui.title(this,"",18);box.addView(result,Ui.gapTop(this,12));
+        box.addView(Ui.text(this,editorText("指定日に一度だけ鳴る設定に変更します。保存するまで予約は変わりません。","Sets a one-time alarm. Review before saving.","지정일에 한 번 울립니다. 저장 전에는 변경되지 않습니다."),13,Ui.MUTED),Ui.gapTop(this,8));
+        AlertDialog modal=Ui.dialogBuilder(this).setTitle(editorText("到着時刻から逆算","Plan from arrival","도착 시간에서 역산"))
+                .setView(scroll).setNegativeButton(android.R.string.cancel,null)
+                .setPositiveButton(editorText("時刻を反映","Apply","적용"),null).create();
+        modal.show();
+        Button apply=modal.getButton(AlertDialog.BUTTON_POSITIVE);
+        java.time.format.DateTimeFormatter fmt=java.time.format.DateTimeFormatter.ofPattern("M/d (EEE) HH:mm",I18n.locale(this));
+        ZonedDateTime[] target={null};
+        Runnable update=()->{
+            date.setText(day[0].format(java.time.format.DateTimeFormatter.ofPattern("yyyy/M/d (EEE)",I18n.locale(this))));
+            clock.setText(editorText("到着  ","Arrival  ","도착  ")+at[0].toString());
+            target[0]=null;apply.setEnabled(false);
+            int[] values=new int[3];
+            for(int i=0;i<3;i++){
+                try{values[i]=Integer.parseInt(mins[i].getText().toString());}catch(NumberFormatException e){values[i]=-1;}
+                if(values[i]<0||values[i]>1440){result.setText(editorText("各項目は0〜1440分","Use 0–1440 minutes","0~1440분으로 입력"));return;}
+            }
+            ZonedDateTime arrival=day[0].atTime(at[0]).atZone(ZoneId.systemDefault());
+            ZonedDateTime leave=arrival.minusMinutes(values[1]+values[2]);
+            ZonedDateTime wake=leave.minusMinutes(values[0]);
+            if(!arrival.toLocalTime().equals(at[0]) || !wake.withEarlierOffsetAtOverlap().equals(wake)){
+                result.setText(editorText("時刻変更に重なるため、別の時刻を選んでください","Choose another time due to a clock change","시간 변경과 겹칩니다"));return;
+            }
+            boolean valid=wake.toInstant().toEpochMilli()>System.currentTimeMillis()+2000L;
+            result.setText(editorText("起床  ","Wake  ","기상  ")+wake.format(fmt)+"\n"+editorText("出発  ","Leave  ","출발  ")+leave.format(fmt)
+                +(valid?"":"\n"+editorText("起床時刻が過ぎています","Wake time has passed","기상 시간이 지났습니다")));
+            target[0]=wake;apply.setEnabled(valid);
+        };
+        date.setOnClickListener(v->{
+            DatePickerDialog picker=new DatePickerDialog(this,(x,y,m,d)->{day[0]=LocalDate.of(y,m+1,d);update.run();},day[0].getYear(),day[0].getMonthValue()-1,day[0].getDayOfMonth());
+            picker.getDatePicker().setMinDate(LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli());picker.show();
+        });
+        clock.setOnClickListener(v->new TimePickerDialog(this,(x,h,m)->{at[0]=LocalTime.of(h,m);update.run();},at[0].getHour(),at[0].getMinute(),true).show());
+        for(EditText field:mins)field.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int a,int b,int c){}
+            public void onTextChanged(CharSequence s,int a,int b,int c){}
+            public void afterTextChanged(android.text.Editable s){update.run();}
+        });
+        apply.setOnClickListener(v->{
+            update.run();if(!apply.isEnabled()||target[0]==null)return;
+            SharedPreferences.Editor saved=prefs.edit().putInt("arrival",at[0].toSecondOfDay()/60);
+            for(int i=0;i<3;i++)saved.putInt("minutes"+i,Integer.parseInt(mins[i].getText().toString()));
+            saved.apply();
+            draft.hour=target[0].getHour();draft.minute=target[0].getMinute();
+            time.setText(String.format(Locale.JAPAN,"%02d:%02d",draft.hour,draft.minute));
+            selectDate(target[0].toLocalDate());renderSnooze();modal.dismiss();
+        });
+        update.run();
+    }
+
+    private void appendNearby(long at) {
+        if(at<=0 || !enabled.isChecked())return;
+        LocalDate date=Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate();
+        long nearest=Long.MAX_VALUE;
+        for(AlarmStore.Entry other:AlarmProfiles.all(this)){
+            if(other.id==alarmId || !other.enabled)continue;
+            long candidate=AlarmScheduler.upcomingOn(this,other,date);
+            if(candidate>0 && Math.abs(candidate-at)<Math.abs(nearest))nearest=candidate-at;
+        }
+        if(Math.abs(nearest)>600000L)return;
+        String otherTime=Instant.ofEpochMilli(at+nearest).atZone(ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"));
+        daySummary.append("\n"+(nearest==0?editorText("同じ時刻に別の予約があります","Another alarm at the same time","동일한 시간에 다른 알람이 있습니다"):
+            editorText("近い時刻に別の予約  ","Nearby alarm  ","인접한 알람  ")+otherTime));
+    }
+
     private void selectDate(LocalDate day) {
         applyDayPreset(0);
         draft.setDate(day.toEpochDay());
@@ -311,6 +404,7 @@ public class AlarmEditorActivity extends Activity {
         if(dated){
             String problem=dateError();
             daySummary.setText(problem!=null?problem:editorText("指定日に1回だけ鳴ります。曜日を選ぶと日付指定が解除されます。","Once on this date. Selecting weekdays clears the date.","지정일에 한 번 울립니다. 요일을 선택하면 날짜 지정이 해제됩니다."));
+            if(problem==null)appendNearby(draft.fixedAt);
             updateDayPresetStyles();
             return;
         }
@@ -324,6 +418,7 @@ public class AlarmEditorActivity extends Activity {
         String caption = preview.oneShot() ? editorText("1回のみ", "Once", "한 번") :
                 editorText("次の予定", "Next", "다음 일정");
         daySummary.setText(enabled.isChecked() ? caption + "   " + date : editorText("オフ", "Off", "꺼짐"));
+        appendNearby(at);
         updateDayPresetStyles();
     }
 

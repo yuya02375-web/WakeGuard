@@ -70,9 +70,16 @@ public final class RepLiftProgressProvider extends ContentProvider {
     }
 
     private static Bundle progress(Context context, LocalDate today) {
-        SharedStreak.Summary summary = SharedStreak.summarize(context, today);
+        NavigableMap<LocalDate,Integer> calendar = SharedStreak.daySources(context,today);
+        SharedStreak.Summary summary = SharedStreak.summarize(calendar,today);
         long level = StreakGrowth.level(context);
         Bundle result = new Bundle();
+        if(SharedStreak.isLinked(context)){
+            int[] week=new int[7];
+            for(int i=0;i<7;i++)week[i]=calendar.getOrDefault(today.minusDays(6-i),0);
+            result.putIntArray("weekSources",week);
+            result.putString("weekEnd",today.toString());
+        }
         result.putInt("current", summary.current);
         result.putInt("best", summary.best);
         int wakeCurrent = StreakTracker.displayCurrent(context);

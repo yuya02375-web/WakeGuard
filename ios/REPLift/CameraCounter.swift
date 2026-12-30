@@ -8,19 +8,21 @@ private final class CameraFrames: NSObject, AVCaptureVideoDataOutputSampleBuffer
     let queue = DispatchQueue(label: "jp.ignido.replift.camera")
     let session = AVCaptureSession()
     private let exercise: PoseExercise
+    private let front: Bool
     private let onMetric: @Sendable (Double?) -> Void
     private let request = VNDetectHumanBodyPoseRequest()
     private var lastFrame: TimeInterval = 0
 
-    init(exercise: PoseExercise, onMetric: @escaping @Sendable (Double?) -> Void) {
+    init(exercise: PoseExercise, front: Bool, onMetric: @escaping @Sendable (Double?) -> Void) {
         self.exercise = exercise
+        self.front = front
         self.onMetric = onMetric
     }
 
     func start(onFailure: @escaping @Sendable () -> Void) {
         queue.async { [self] in
             if session.inputs.isEmpty {
-                guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+                guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: front ? .front : .back),
                       let input = try? AVCaptureDeviceInput(device: camera) else { onFailure(); return }
                 let output = AVCaptureVideoDataOutput()
                 output.alwaysDiscardsLateVideoFrames = true
@@ -48,7 +50,7 @@ private final class CameraFrames: NSObject, AVCaptureVideoDataOutputSampleBuffer
         guard now - lastFrame >= 0.075 else { return }
         lastFrame = now
         do {
-            try VNImageRequestHandler(cmSampleBuffer: sampleBuffer, orientation: .right).perform([request])
+            try VNImageRequestHandler(cmSampleBuffer: sampleBuffer, orientation: front ? .leftMirrored : .right).perform([request])
             let people = request.results ?? []
             guard people.count == 1, let person = people.first else { onMetric(nil); return }
             onMetric(measure(try person.recognizedPoints(.all)))
@@ -114,6 +116,17 @@ final class CameraCounter: UIViewController {
     private var preview: AVCaptureVideoPreviewLayer?
     private var cycle: PoseCycle
     private var started: TimeInterval?
+    private var measured: TimeInterval = 0
+    private var front = false
+    private var paused = false
+    private var receivedAt: TimeInterval?
+    private var generation = 0
+    private var returning = false
+    private let progress = UIProgressView(progressViewStyle: .default)
+    private let pause = UIButton(type: .system)
+    private let minus = UIButton(type: .system)
+    private let plus = UIButton(type: .system)
+    private let lens = UIButton(type: .system)
 
     init(exercise: PoseExercise, target: Int, sound: Bool, onDone: @escaping (Int, Int) -> Void) {
         self.exercise = exercise
@@ -159,9 +172,34 @@ final class CameraCounter: UIViewController {
         useButton.isEnabled = false
         useButton.addAction(UIAction { [weak self] _ in self?.finish() }, for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [title, countLabel, cameraContainer, status, useButton, cancel])
+        progress.progressTintColor = .systemOrange
+        progress.trackTintColor = UIColor.white.withAlphaComponent(0.18)
+        progress.isHidden = target <= 0
+        minus.setTitle("−1", for: .normal)
+        minus.accessibilityLabel = "1回減らす"
+        minus.isEnabled = false
+        plus.setTitle("＋1", for: .normal)
+        plus.accessibilityLabel = "1回増やす"
+        pause.setTitle("一時停止", for: .normal)
+        lens.setTitle("前面へ", for: .normal)
+        lens.isEnabled = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) != nil
+        minus.addAction(UIAction { [weak self] _ in self?.changeCount(-1) }, for: .touchUpInside)
+        plus.addAction(UIAction { [weak self] _ in self?.changeCount(1) }, for: .touchUpInside)
+        pause.addAction(UIAction { [weak self] _ in self?.togglePause() }, for: .touchUpInside)
+        lens.addAction(UIAction { [weak self] _ in self?.changeLens() }, for: .touchUpInside)
+        let controls = UIStackView(arrangedSubviews: [minus, pause, plus, lens])
+        controls.distribution = .fillEqually
+        controls.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        controls.tintColor = .white
+        for control in [minus, plus, lens, pause] { control.titleLabel?.adjustsFontSizeToFitWidth = true }
+        countLabel.adjustsFontSizeToFitWidth = true
+        countLabel.minimumScaleFactor = 0.55
+        status.numberOfLines = 3
+        status.adjustsFontSizeToFitWidth = true
+        status.minimumScaleFactor = 0.7
+        let stack = UIStackView(arrangedSubviews: [title, countLabel, progress, cameraContainer, status, controls, useButton, cancel])
         stack.axis = .vertical
-        stack.spacing = 12
+        stack.spacing = 7
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         let safe = view.safeAreaLayoutGuide
@@ -187,13 +225,62 @@ final class CameraCounter: UIViewController {
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        generation += 1
+        stopClock()
         worker?.stop()
         UIApplication.shared.isIdleTimerDisabled = false
         super.viewWillDisappear(animated)
     }
 
+    private func stopClock() {
+        if let started { measured += max(0,ProcessInfo.processInfo.systemUptime - started) }
+        started = nil
+    }
+
+    private func changeCount(_ by: Int) {
+        cycle.correct(by)
+        displayCount()
+        if !paused { status.text = cycle.instruction }
+    }
+
+    private func togglePause() {
+        paused.toggle()
+        cycle.invalidate()
+        receivedAt = nil
+        pause.setTitle(paused ? "再開" : "一時停止", for: .normal)
+        status.text = paused ? "計測を一時停止中" : cycle.instruction
+        if paused { stopClock() }
+    }
+
+    private func changeLens() {
+        generation += 1
+        stopClock()
+        cycle.invalidate()
+        receivedAt = nil
+        front.toggle()
+        lens.setTitle(front ? "背面へ" : "前面へ", for: .normal)
+        let old = worker
+        worker = nil
+        preview?.removeFromSuperlayer()
+        preview = nil
+        status.text = "カメラ切り替え中"
+        let token = generation
+        Task { [weak self] in
+            if let old {
+                old.stop()
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    old.queue.async { continuation.resume() }
+                }
+            }
+            guard let self, token == self.generation, self.viewIfLoaded?.window != nil else { return }
+            await self.requestCamera()
+        }
+    }
+
     private func requestCamera() async {
-        guard AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) != nil else {
+        generation += 1
+        let token = generation
+        guard AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: front ? .front : .back) != nil else {
             status.text = "この端末でカメラを使えません。手動で入力できます。"
             return
         }
@@ -201,13 +288,16 @@ final class CameraCounter: UIViewController {
         let allowed = if permission == .notDetermined {
             await AVCaptureDevice.requestAccess(for: .video)
         } else { permission == .authorized }
-        guard viewIfLoaded?.window != nil, !isBeingDismissed else { return }
+        guard token == generation, viewIfLoaded?.window != nil, !isBeingDismissed else { return }
         guard allowed else {
             status.text = "カメラの使用が許可されていません。設定で許可するか、手動で入力してください。"
             return
         }
-        let worker = CameraFrames(exercise: exercise) { [weak self] metric in
-            Task { @MainActor [weak self] in self?.receive(metric) }
+        let worker = CameraFrames(exercise: exercise, front: front) { [weak self] metric in
+            Task { @MainActor [weak self] in
+                guard let self, token == self.generation, !self.paused, !self.returning else { return }
+                self.receive(metric)
+            }
         }
         self.worker = worker
         preview?.removeFromSuperlayer()
@@ -219,7 +309,7 @@ final class CameraCounter: UIViewController {
         preview = layer
         status.text = "iPhoneを縦に固定し、真横から全身が映る位置に移動してください。"
         worker.start { [weak self] in
-            Task { @MainActor [weak self] in self?.status.text = "カメラを開始できませんでした。手動で入力できます。" }
+            Task { @MainActor [weak self] in if self?.generation == token { self?.status.text = "カメラを開始できませんでした。手動で入力できます。" } }
         }
     }
 
@@ -230,21 +320,34 @@ final class CameraCounter: UIViewController {
         cycle.sample(metric, at: now)
         if metric != nil {
             if started == nil { started = now }
-            status.text = "ゆっくり動き、開始姿勢に戻ると1回になります。"
-        } else {
+            receivedAt = now
+            status.text = cycle.instruction
+        } else if now - (receivedAt ?? 0) > 0.7 {
+            stopClock()
             status.text = "体が見つかりません。真横から全身が映るように調整してください。"
         }
         guard cycle.count != previous else { return }
-        countLabel.text = target > 0 ? "\(cycle.count) / \(target)回" : "\(cycle.count)回"
-        useButton.isEnabled = true
+        displayCount()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if sound { AudioServicesPlaySystemSound(1104) }
     }
 
+    private func displayCount() {
+        countLabel.text = target > 0 ? "\(cycle.count) / \(target)回" : "\(cycle.count)回"
+        let met = target > 0 && cycle.count >= target
+        countLabel.textColor = met ? .systemOrange : .white
+        progress.setProgress(min(1,Float(cycle.count)/Float(max(1,target))), animated: !UIAccessibility.isReduceMotionEnabled)
+        minus.isEnabled = cycle.count > 0
+        plus.isEnabled = cycle.count < 9999
+        useButton.isEnabled = cycle.count > 0
+        useButton.setTitle(met ? "目標達成 · この回数を入力" : "この回数を入力", for: .normal)
+    }
+
     private func finish() {
-        guard cycle.count > 0 else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        onDone(cycle.count, Int((now - (started ?? now)) * 1_000))
+        guard cycle.count > 0, !returning else { return }
+        returning = true
+        stopClock()
+        onDone(cycle.count, Int(measured * 1_000))
         dismiss(animated: true)
     }
 }

@@ -64,6 +64,31 @@ struct PoseCycle {
         }
     }
 
+    var instruction: String {
+        switch phase {
+        case .findStart:
+            switch exercise {
+            case .pushup, .kneePushup, .closePushup: return "腕を伸ばした姿勢で少し静止"
+            case .squat, .dumbbellSquat: return "立った状態で少し静止"
+            case .crunch: return "肩を床に戻した姿勢で少し静止"
+            case .bridge: return "腰を下ろして少し静止"
+            }
+        case .lower:
+            switch exercise {
+            case .pushup, .kneePushup, .closePushup: return "肘を曲げて体を下ろす"
+            case .squat, .dumbbellSquat: return "ゆっくりしゃがむ"
+            case .crunch: return "肩を床から浮かせる"
+            case .bridge: return "腰を上げる"
+            }
+        case .returnToStart: return "開始姿勢に戻ると1回です"
+        }
+    }
+
+    mutating func correct(_ amount: Int) {
+        count = min(9999,max(0,count + amount))
+        invalidate()
+    }
+
     mutating func invalidate() {
         frames = 0
         phase = .findStart

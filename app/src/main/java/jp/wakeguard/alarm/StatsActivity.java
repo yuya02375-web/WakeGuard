@@ -34,6 +34,7 @@ public class StatsActivity extends Activity {
     private LinearLayout recentWeek;
     private TextView currentValue,bestValue,totalValue,monthTitle,monthSummary,growthLevel,growthNext,protectionValue,protectionMetricValue;
     private TextView sharedStreakValue, weekComparison;
+    private LinearLayout sourceWeek;
     private GridLayout calendar;
     private StreakCompanionView companion;
 
@@ -174,6 +175,8 @@ public class StatsActivity extends Activity {
         sharedStreakValue=Ui.text(this,"",13,secondary);
         sharedStreakValue.setVisibility(View.GONE);
         card.addView(sharedStreakValue,Ui.gapTop(this,9));
+        sourceWeek=Ui.row(this);
+        card.addView(sourceWeek,Ui.gapTop(this,8));
 
         View divider=new View(this);
         divider.setBackgroundColor(Ui.BORDER);
@@ -391,6 +394,29 @@ public class StatsActivity extends Activity {
             growthNext.setText(String.format(I18n.locale(this),I18n.tr(this,key),nextName,remaining));
         }
         sharedStreakValue.setVisibility(linked?View.VISIBLE:View.GONE);
+        sourceWeek.setVisibility(linked?View.VISIBLE:View.GONE);
+        sourceWeek.removeAllViews();
+        if(linked){
+            LocalDate end = LocalDate.now();
+            java.util.Map<LocalDate,Integer> marks=SharedStreak.daySources(this,end);
+            String lang=I18n.language(this);
+            String[] names="en".equals(lang)?new String[]{"—","Wake","Fit","Both"}:"ko".equals(lang)?
+                    new String[]{"—","기상","운동","모두"}:new String[]{"—","起床","運動","両方"};
+            for(int i=0;i<7;i++){
+                LocalDate date=end.minusDays(6-i);
+                int source=marks.getOrDefault(date,0)&3;
+                String label=i==6?("en".equals(lang)?"Now":"ko".equals(lang)?"오늘":"今日"):String.valueOf(date.getDayOfMonth());
+                TextView cell=Ui.text(this,label+"\n"+names[source],11,source==0?Ui.MUTED:Ui.TEXT);
+                cell.setContentDescription(date.format(DateTimeFormatter.ofPattern("M/d EEE",I18n.locale(this)))+" "+names[source]);
+                cell.setGravity(Gravity.CENTER);
+                cell.setLineSpacing(Ui.dp(this,5),1f);
+                cell.setBackground(Ui.roundStroke(Ui.SURFACE_2,source==3?Ui.ACCENT_2:Ui.BORDER,8,this));
+                cell.setPadding(0,Ui.dp(this,8),0,Ui.dp(this,8));
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
+                if(i<6)lp.setMarginEnd(Ui.dp(this,3));
+                sourceWeek.addView(cell,lp);
+            }
+        }
         if(linked){
             sharedStreakValue.setText(SharedStreak.displayText(this,SharedStreak.summarize(this,LocalDate.now())));
         }

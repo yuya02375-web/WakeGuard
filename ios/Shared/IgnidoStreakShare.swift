@@ -16,6 +16,8 @@ enum IgnidoStreakShare {
         let currentEnd: String?
         let bestStart: String?
         let bestEnd: String?
+        let weekEnd: String
+        let weekSources: [Int]
     }
 
     private static let group = "group.jp.ignido.activity"
@@ -84,7 +86,10 @@ enum IgnidoStreakShare {
 
     static func makeSnapshot(enabled: Bool = true, own: App = .wake, wake: [String], training: [String],
                              peerPresent: Bool = true, today: String = day(Date())) -> Snapshot {
-        let days = Set(wake + training).sorted()
+        let linked = enabled && peerPresent
+        let wakes = Set((enabled && (linked || own == .wake) ? wake : []).filter { $0 <= today && parse($0) != nil })
+        let workouts = Set((enabled && (linked || own == .training) ? training : []).filter { $0 <= today && parse($0) != nil })
+        let days = wakes.union(workouts).sorted()
         var streak = 0
         var best = 0
         var start: String?
@@ -122,12 +127,23 @@ enum IgnidoStreakShare {
         case ..<600: stage = "stellar"
         default: stage = "infinite"
         }
-        let linked = enabled && peerPresent
+        var week: [Int] = []
+        if linked, let end = parse(today) {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.calendar = utc
+            formatter.timeZone = utc.timeZone
+            formatter.dateFormat = "yyyy-MM-dd"
+            for offset in -6...0 {
+                guard let date = utc.date(byAdding: .day, value: offset, to: end) else { continue }
+                let value = formatter.string(from: date)
+                week.append((wakes.contains(value) ? 1 : 0) + (workouts.contains(value) ? 2 : 0))
+            }
+        }
         return Snapshot(enabled: enabled, linked: linked,
-                        wake: enabled && (linked || own == .wake) ? Set(wake).count : 0,
-                        training: enabled && (linked || own == .training) ? Set(training).count : 0,
+                        wake: wakes.count, training: workouts.count,
                         current: current, best: best, level: level, stage: stage,
                         currentStart: current > 0 ? start : nil, currentEnd: current > 0 ? lastDay : nil,
-                        bestStart: bestStart, bestEnd: bestEnd)
+                        bestStart: bestStart, bestEnd: bestEnd, weekEnd: today, weekSources: week)
     }
 }

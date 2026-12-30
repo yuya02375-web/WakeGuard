@@ -361,6 +361,15 @@ final class WakeGuardLink {
             state.put("enabled", enabled);
             state.put("available", "connected".equals(status) || "disconnected".equals(status));
             state.put("status", status);
+            if(enabled && "connected".equals(status) && progress!=null){
+                int[] sources=progress.getIntArray("weekSources");
+                if(sources!=null && sources.length==7){
+                    JSONArray week=new JSONArray();
+                    for(int value:sources)week.put(value & 3);
+                    state.put("weekSources",week);
+                    state.put("weekEnd",progress.getString("weekEnd",""));
+                }
+            }
             state.put("current", progress == null ? 0 : progress.getInt("current"));
             state.put("best", progress == null ? 0 : progress.getInt("best"));
             state.put("currentStart", progress == null ? "" : progress.getString("currentStart", ""));

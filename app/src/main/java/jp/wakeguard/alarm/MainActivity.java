@@ -25,6 +25,8 @@ public class MainActivity extends Activity {
     private int shownAlarms;
     private TextView nextText,nextMeta;
     private Button tomorrowAction;
+    private LinearLayout dayStrip;
+    private String stripSignature="";
     private LinearLayout heroContent;
     private TextView emptyHeading;
     private StreakCompanionView dragonCompanion;
@@ -155,6 +157,10 @@ public class MainActivity extends Activity {
         tomorrowAction=Ui.ghostButton(this, "");
         tomorrowAction.setOnClickListener(v->showAgenda(LocalDate.now().plusDays(1)));
         nextCard.addView(tomorrowAction,Ui.gapTop(this,6));
+        HorizontalScrollView strip=new HorizontalScrollView(this);
+        dayStrip=Ui.row(this);stripSignature="";
+        strip.addView(dayStrip);
+        nextCard.addView(strip,Ui.gapTop(this,4));
         addDragonGrowthSummary(nextCard);
         LinearLayout.LayoutParams nextLp=new LinearLayout.LayoutParams(-1,-2);
         nextLp.setMargins(Ui.dp(this,16),Ui.dp(this,6),Ui.dp(this,16),Ui.dp(this,5));
@@ -471,6 +477,48 @@ public class MainActivity extends Activity {
         return states;
     }
 
+    private void updateDayStrip(List<AlarmStore.Entry> alarms){
+        LocalDate first=LocalDate.now();
+        StringBuilder key=new StringBuilder(first.toString()).append(AlarmScheduler.canScheduleExact(this));
+        String[] labels=new String[7],descriptions=new String[7];
+        boolean[] active=new boolean[7];
+        for(int i=0;i<7;i++){
+            LocalDate day=first.plusDays(i);
+            long earliest=Long.MAX_VALUE;
+            int total=0;
+            for(AlarmStore.Entry alarm:alarms){
+                long at=AlarmScheduler.upcomingOn(this,alarm,day);
+                if(at<=0)continue;
+                earliest=Math.min(earliest,at);total++;
+            }
+            active[i]=total>0;
+            key.append('/').append(earliest).append(':').append(total);
+            String name=i==0?localized("今日","Today","오늘"):day.format(DateTimeFormatter.ofPattern("d EEE",I18n.locale(this)));
+            String time=total==0?"—":Instant.ofEpochMilli(earliest).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm",I18n.locale(this)));
+            labels[i]=name+"\n"+time;
+            descriptions[i]=name+" "+agendaCount(total)+" "+time;
+        }
+        if(stripSignature.contentEquals(key))return;
+        stripSignature=key.toString();
+        dayStrip.removeAllViews();
+        for(int i=0;i<7;i++){
+            LocalDate day=first.plusDays(i);
+            TextView chip=Ui.text(this,labels[i],13,active[i]?Ui.HERO_TEXT:Ui.MUTED);
+            chip.setGravity(Gravity.CENTER);
+            chip.setLineSpacing(Ui.dp(this,4),1f);
+            chip.setContentDescription(descriptions[i]);
+            chip.setBackground(Ui.roundStroke(Ui.SURFACE_2,i==0?Ui.ACCENT_2:Ui.BORDER,12,this));
+            chip.setTextColor(active[i]?Ui.TEXT:Ui.MUTED);
+            chip.setOnClickListener(v->showAgenda(day));
+            chip.setFocusable(true);
+            LinearLayout.LayoutParams tile=new LinearLayout.LayoutParams(-2,-2);
+            tile.setMarginEnd(Ui.dp(this,6));
+            chip.setMinWidth(Ui.dp(this,67));
+            chip.setPadding(Ui.dp(this,9),Ui.dp(this,10),Ui.dp(this,9),Ui.dp(this,10));
+            dayStrip.addView(chip,tile);
+        }
+    }
+
     private void refreshOverview() {
         String date = LocalDate.now().format(DateTimeFormatter.ofPattern("M/d · EEE",I18n.locale(this)));
         if (!date.contentEquals(dateText.getText())) dateText.setText(date);
@@ -478,7 +526,9 @@ public class MainActivity extends Activity {
         LocalDate tomorrow = LocalDate.now().plusDays(1);
         long first = Long.MAX_VALUE;
         int count = 0;
-        for (AlarmStore.Entry alarm : AlarmProfiles.all(this)) {
+        List<AlarmStore.Entry> upcomingWeek=AlarmProfiles.all(this);
+        updateDayStrip(upcomingWeek);
+        for (AlarmStore.Entry alarm : upcomingWeek) {
             long at = AlarmScheduler.upcomingOn(this, alarm, tomorrow);
             if (at > 0) {
                 first = Math.min(first, at);

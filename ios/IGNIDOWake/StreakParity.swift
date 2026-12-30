@@ -256,7 +256,7 @@ struct StreakParityDashboard: View {
                                 Text("Wakeの起床ストリーク").font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text("Lv.\(store.growthLevel)")
+                            Text("Lv.\(store.sharedActivity?.linked == true ? (store.sharedActivity?.level ?? store.growthLevel) : store.growthLevel)")
                                 .font(.title3.weight(.semibold))
                                 .monospacedDigit()
                         }

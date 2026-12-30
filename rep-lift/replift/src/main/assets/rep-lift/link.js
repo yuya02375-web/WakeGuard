@@ -11,9 +11,9 @@
     { art: "infinite", name: "無限炎竜" },
   ];
   const unavailable = {
-    missing: "対応版の WakeGuard が見つかりません。",
-    incompatible: "WakeGuard を対応版に更新すると連携できます。",
-    unavailable: "WakeGuard に接続できませんでした。WakeGuard を開いてから確認してください。",
+    missing: "対応版の IGNIDO Wake が見つかりません。",
+    incompatible: "IGNIDO Wake を対応版に更新すると連携できます。",
+    unavailable: "IGNIDO Wake に接続できませんでした。IGNIDO Wake を開いてから確認してください。",
   };
   const linkIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a4 4 0 0 0 6 .5l3.5-3.5a4 4 0 0 0-5.7-5.7l-2 2m2.2 4.7a4 4 0 0 0-6-.5L4.5 14a4 4 0 0 0 5.7 5.7l2-2"/></svg>';
   let snapshot = { enabled: false, available: false, status: "pending" };
@@ -130,7 +130,7 @@
       loading: "日別の記録を取得しています。",
       refreshing: "共有ストリークを更新しています。",
       unavailable: "日別の記録を取得できませんでした。",
-      legacy: "日別内訳を見るには WakeGuard を 2.17.55 以降に更新してください。",
+      legacy: "日別内訳を見るには IGNIDO Wake を 2.17.55 以降に更新してください。",
       missing: "この期間の日付を確認できませんでした。",
     }[detail.status];
     const older = ready && detail.first > detail.range.first;
@@ -232,7 +232,7 @@
     const best = Math.max(current, asCount(snapshot.wakeBest));
     const headingId = `wakeguard-wake-streak-title-${placement}`;
     return `<section class="link-wake-streak" aria-labelledby="${headingId}">
-      <h3 id="${headingId}">WakeGuardの起床ストリーク</h3>
+      <h3 id="${headingId}">IGNIDO Wakeの起床ストリーク</h3>
       <dl class="link-metrics">
         <div class="link-metric"><dt>現在</dt><dd><span class="link-count"><strong>${current}</strong>日</span></dd></div>
         <div class="link-metric"><dt>過去最長</dt><dd><span class="link-count"><strong>${best}</strong>日</span></dd></div>
@@ -254,21 +254,22 @@
         <section class="link-companion">
           ${portrait(form)}
           <div class="link-companion-copy"><h3>ドラゴンの成長</h3><p>${formName} <span>Lv. ${level}</span></p>
-            ${settings && remaining ? `<p class="link-next">次の姿は Lv. ${level + remaining}</p>` : ""}
+            ${settings && remaining ? `<p class="link-next">次の姿は Lv. ${level + remaining}　あと${remaining}日分</p>` : ""}
             ${settings ? action("companion-detail", "成長と共有の内訳", "ghost link-companion-action") :
               '<a class="link-companion-link" href="#settings-wakeguard">成長と共有の内訳</a>'}</div>
         </section>
         <details class="link-shared" data-link-accordion ${expanded[settings ? "settings" : "today"] ? "open" : ""}>
-          <summary>WakeGuardとの共有ストリーク</summary>
+          <summary>IGNIDO Wakeとの共有ストリーク</summary>
           <div class="link-shared-content">
           ${wakeStreakSummary(placement)}
+          ${globalThis.repLiftSharedWeek?.(snapshot) ?? ""}
           <div class="link-metrics">
             ${sharedMetric("current", streak, placement)}
             ${sharedMetric("best", best, placement)}
           </div>
           ${detailMarkup(placement)}
           ${deliveryList(placement)}
-          <p class="link-note">WakeGuardの起床成功日とREP LIFTの運動日を合わせた、連続した暦日です。同じ日は1日として数えます。</p>
+          <p class="link-note">IGNIDO Wakeの起床成功日とREP LIFTの運動日を合わせた、連続した暦日です。同じ日は1日として数えます。</p>
           </div>
         </details>
       ${settings ? `${lastSync ? `<p class="link-note">最終確認 <time datetime="${lastSync.toISOString()}">${new Intl.DateTimeFormat("ja-JP", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }).format(lastSync)}</time></p>` : ""}
@@ -276,12 +277,12 @@
   }
 
   function disconnectedContent(bridge) {
-    if (!bridge) return '<p class="link-note">WakeGuard との連携は Android アプリで利用できます。</p>';
-    if (snapshot.status === "pending") return '<p class="link-note">WakeGuard の接続を確認しています。</p>';
+    if (!bridge) return '<p class="link-note">IGNIDO Wake との連携は Android アプリで利用できます。</p>';
+    if (snapshot.status === "pending") return '<p class="link-note">IGNIDO Wake の接続を確認しています。</p>';
     if (snapshot.available && !snapshot.enabled) {
-      return `<p class="link-note">起床と運動を、ひとつのストリークにできます。連携時に、この端末の運動日を WakeGuard に共有します。</p><div class="link-controls">${action("connect", "WakeGuard と連携")}</div>`;
+      return `<p class="link-note">起床と運動を、ひとつのストリークにできます。連携時に、この端末の運動日を IGNIDO Wake に共有します。</p><div class="link-controls">${action("connect", "IGNIDO Wake と連携")}</div>`;
     }
-    const status = unavailable[snapshot.status] ?? "WakeGuard に接続できませんでした。";
+    const status = unavailable[snapshot.status] ?? "IGNIDO Wake に接続できませんでした。";
     return `<p class="link-note">${status}</p><div class="link-controls">${action("refresh", "もう一度確認")}${snapshot.enabled ? action("disconnect", "連携を解除", "ghost") : ""}</div>`;
   }
 
@@ -290,7 +291,7 @@
     const linked = snapshot.enabled === true && snapshot.status === "connected";
     const bridge = globalThis.RepLiftNative;
     return `<section class="card link-card link-${settings ? "settings" : "today"}${linked ? " link-connected" : ""}" data-replift-wakeguard="${settings ? "settings" : "today"}" aria-busy="${Boolean(pending)}">
-      <header class="link-heading"><span class="link-icon">${linkIcon}</span><h2>WakeGuard 連携</h2>${linked ? '<span class="link-badge">連携中</span>' : ""}</header>
+      <header class="link-heading"><span class="link-icon">${linkIcon}</span><h2>IGNIDO Wake 連携</h2>${linked ? '<span class="link-badge">連携中</span>' : ""}</header>
       ${linked ? linkedContent(settings) : disconnectedContent(bridge) + (snapshot.enabled ? deliveryList(placement) : "")}
       <p class="link-feedback" role="status" ${message || pending ? "" : "hidden"}>${message || "処理中です。"}</p>
     </section>`;
@@ -341,7 +342,7 @@
 
   function reportUnreachable() {
     pending = "";
-    message = "WakeGuard の応答を確認できませんでした。";
+    message = "IGNIDO Wake の応答を確認できませんでした。";
     if (snapshot.status === "pending") snapshot = { ...snapshot, status: "unavailable" };
     paint();
   }

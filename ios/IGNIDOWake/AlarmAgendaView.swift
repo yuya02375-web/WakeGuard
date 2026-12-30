@@ -5,10 +5,10 @@ struct AlarmAgendaView: View {
     @State private var day: Date
     private let calendar = Calendar.autoupdatingCurrent
 
-    init(tomorrow: Bool = false) {
+    init(tomorrow: Bool = false, selected: Date? = nil) {
         let calendar = Calendar.autoupdatingCurrent
         let today = calendar.startOfDay(for: Date())
-        _day = State(initialValue: calendar.date(byAdding: .day, value: tomorrow ? 1 : 0, to: today) ?? today)
+        _day = State(initialValue: selected.map { max(today, calendar.startOfDay(for: $0)) } ?? calendar.date(byAdding: .day, value: tomorrow ? 1 : 0, to: today) ?? today)
     }
 
     var body: some View {

@@ -9,12 +9,51 @@ private func ignidoAutoStopText(_ seconds: Int) -> String {
 import UniformTypeIdentifiers
 import AlarmKit
 
+private struct WeeklyAlarmStrip: View {
+    let alarms: [WakeAlarm]
+    private func summary(day: Date, now: Date) -> [Date] {
+        let cal = Calendar.current
+        let start = max(now, cal.startOfDay(for: day).addingTimeInterval(-1))
+        return alarms.compactMap { alarm -> Date? in
+            guard alarm.enabled, let at = alarm.nextFireDate(after: alarm.weekdays.isEmpty ? now : start),
+                  cal.isDate(at, inSameDayAs: day) else { return nil }
+            return at
+        }.sorted()
+    }
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { tick in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(0..<7, id: \.self) { offset in
+                        if let day = Calendar.current.date(byAdding: .day, value: offset, to: tick.date) {
+                            let times = summary(day: day, now: tick.date)
+                            NavigationLink {
+                                AlarmAgendaView(selected: day)
+                            } label: {
+                                VStack(spacing: 6) {
+                                    Text(offset == 0 ? "今日" : day.formatted(.dateTime.day().weekday())).font(.caption)
+                                    Text(times.first?.formatted(.dateTime.hour().minute()) ?? "—").font(.subheadline.monospacedDigit().bold())
+                                }
+                                .frame(minWidth: 62, minHeight: 60)
+                                .background(IgnidoTheme.ember.opacity(offset == 0 ? 0.20 : 0.07), in: RoundedRectangle(cornerRadius: 12))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue("\(times.count)件")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct AlarmListView: View {
     @EnvironmentObject private var store: AlarmStore
     @EnvironmentObject private var streakStore: StreakStore
     @EnvironmentObject private var streakParityStore: StreakParityStore
     @State private var showingAdd = false
     @State private var showingSettings = false
+    @State private var pendingRemoval: WakeAlarm?
 
     var body: some View {
         NavigationStack {
@@ -51,6 +90,7 @@ struct AlarmListView: View {
                                     .frame(minHeight: 44, alignment: .leading)
                             }
                         }
+                        WeeklyAlarmStrip(alarms: store.alarms)
                         NavigationLink("日付別の予定") { AlarmAgendaView() }
                         NavigationLink("明日のアラーム") { AlarmAgendaView(tomorrow: true) }
                     }
@@ -108,25 +148,25 @@ struct AlarmListView: View {
                             }
                             .listRowBackground(IgnidoTheme.background)
                             .listRowSeparator(.visible)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) {
-                                    store.delete(alarm)
+                                    pendingRemoval = alarm
                                 } label: {
                                     Label("削除", systemImage: "trash")
                                 }
                             }
                             .contextMenu {
                                 Button(role: .destructive) {
-                                    store.delete(alarm)
+                                    pendingRemoval = alarm
                                 } label: {
                                     Label("削除", systemImage: "trash")
                                 }
                             }
                             .accessibilityAction(named: "削除") {
-                                store.delete(alarm)
+                                pendingRemoval = alarm
                             }
                         }
-                        .onDelete(perform: store.delete)
+
                     }
                     if let error = store.lastError {
                         Section("エラー") {
@@ -157,6 +197,14 @@ struct AlarmListView: View {
                 }
             }
             .sheet(isPresented: $showingSettings) { AppSettingsView() }
+            .confirmationDialog("アラームを削除しますか？", isPresented: Binding(
+                get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }
+            ), titleVisibility: .visible, presenting: pendingRemoval) { target in
+                Button("削除", role: .destructive) { store.delete(target) }
+                Button("取消", role: .cancel) {}
+            } message: { target in
+                Text(String(format: "%02d:%02d   %@",target.hour,target.minute,target.label))
+            }
         }
     }
 }
@@ -204,6 +252,8 @@ struct AlarmEditorView: View {
     private let isNew: Bool
     @State private var draft: WakeAlarm
     @State private var time: Date
+    @State private var planningArrival = false
+    @State private var confirmRemoval = false
     @State private var scheduledDay: Date
     @State private var usesScheduledDay: Bool
     @State private var dateError = false
@@ -240,6 +290,12 @@ struct AlarmEditorView: View {
                     .frame(maxWidth: .infinity)
                     .tint(IgnidoTheme.ember)
                 TextField("名前", text: $draft.label)
+                Button { planningArrival = true } label: {
+                    Label("到着時刻から逆算", systemImage: "arrow.uturn.backward.circle")
+                }
+                if let warning = nearbyAlarm {
+                    Label(warning, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
+                }
             }
 
             Section("日付") {
@@ -395,8 +451,7 @@ struct AlarmEditorView: View {
             if !isNew {
                 Section {
                     Button("このアラームを削除", role: .destructive) {
-                        store.delete(draft)
-                        dismiss()
+                        confirmRemoval = true
                     }
                 }
             }
@@ -408,6 +463,19 @@ struct AlarmEditorView: View {
         .navigationTitle(isNew ? "アラームを追加" : "アラーム設定")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
+        .confirmationDialog("このアラームを削除しますか？", isPresented: $confirmRemoval, titleVisibility: .visible) {
+            Button("削除", role: .destructive) { store.delete(draft); dismiss() }
+            Button("取消", role: .cancel) {}
+        }
+        .sheet(isPresented: $planningArrival) {
+            ArrivalPlanner(day: usesScheduledDay ? scheduledDay : nil) { result in
+                draft.weekdays.removeAll()
+                draft.enabled = true
+                time = result
+                scheduledDay = result
+                usesScheduledDay = true
+            }
+        }
         .alert("現在より後の有効な日時を選んでください", isPresented: $dateError) { Button("OK", role: .cancel) {} }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -470,6 +538,32 @@ struct AlarmEditorView: View {
         [.steps,.math,.taps,.shake,.hold,.swipe].contains(mission)
     }
 
+    private var nearbyAlarm: String? {
+        guard draft.enabled else { return nil }
+        let calendar = Calendar.autoupdatingCurrent
+        let now = Date()
+        var candidate = draft
+        candidate.hour = calendar.component(.hour, from: time)
+        candidate.minute = calendar.component(.minute, from: time)
+        candidate.fixedDate = nil
+        if usesScheduledDay {
+            candidate.weekdays.removeAll()
+            guard let at = calendar.date(bySettingHour: candidate.hour, minute: candidate.minute, second: 0, of: scheduledDay, matchingPolicy: .strict),
+                  calendar.isDate(at, inSameDayAs: scheduledDay) else { return nil }
+            candidate.fixedDate = at
+        }
+        guard let at = candidate.nextFireDate(after: now) else { return nil }
+        let start = max(now, at.addingTimeInterval(-601))
+        var nearest: Date?
+        for other in store.alarms where other.id != draft.id && other.enabled {
+            let next = other.nextFireDate(after: other.weekdays.isEmpty ? now : start)
+            guard let next, abs(next.timeIntervalSince(at)) <= 600 else { continue }
+            if next == at { return "同じ時刻に別の予約があります" }
+            if abs(next.timeIntervalSince(at)) < abs((nearest ?? .distantFuture).timeIntervalSince(at)) { nearest = next }
+        }
+        return nearest.map { "近い時刻に別の予約  " + $0.formatted(.dateTime.hour().minute()) }
+    }
+
     private func save() {
         let c = Calendar.current.dateComponents([.hour,.minute], from: time)
         draft.hour = c.hour ?? 7
@@ -495,6 +589,70 @@ struct AlarmEditorView: View {
     }
 }
 
+
+private struct ArrivalPlanner: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var arrival: Date
+    @State private var ready: Int
+    @State private var travel: Int
+    @State private var extra: Int
+    let apply: (Date) -> Void
+
+    init(day: Date?, apply: @escaping (Date) -> Void) {
+        let defaults = UserDefaults.standard
+        let calendar = Calendar.current
+        let base = day ?? calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+        let minutes = defaults.object(forKey: "arrival.minutes") as? Int ?? 540
+        _arrival = State(initialValue: calendar.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: base) ?? base)
+        _ready = State(initialValue: defaults.object(forKey: "arrival.ready") as? Int ?? 30)
+        _travel = State(initialValue: defaults.object(forKey: "arrival.travel") as? Int ?? 30)
+        _extra = State(initialValue: defaults.object(forKey: "arrival.extra") as? Int ?? 10)
+        self.apply = apply
+    }
+
+    var body: some View {
+        let leave = arrival.addingTimeInterval(-Double(travel + extra) * 60)
+        let wake = leave.addingTimeInterval(-Double(ready) * 60)
+        let calendar = Calendar.autoupdatingCurrent
+        let projected = calendar.date(bySettingHour: calendar.component(.hour, from: wake), minute: calendar.component(.minute, from: wake), second: 0, of: wake)
+        let ambiguous = projected.map { abs($0.timeIntervalSince(wake)) >= 60 } ?? true
+        NavigationStack {
+            Form {
+                Section("到着予定") {
+                    DatePicker("到着", selection: $arrival, displayedComponents: [.date, .hourAndMinute])
+                    Stepper("支度  \(ready)分", value: $ready, in: 0...1440)
+                    Stepper("移動  \(travel)分", value: $travel, in: 0...1440)
+                    Stepper("余裕  \(extra)分", value: $extra, in: 0...1440)
+                }
+                Section {
+                    LabeledContent("起床", value: wake.formatted(.dateTime.month().day().hour().minute())).foregroundStyle(IgnidoTheme.ember)
+                    LabeledContent("出発", value: leave.formatted(.dateTime.month().day().hour().minute()))
+                    if ambiguous { Text("時刻変更に重なるため、別の時刻を選んでください").foregroundStyle(.red) }
+                    else if wake <= Date() { Text("起床時刻が過ぎています").foregroundStyle(.red) }
+                } footer: {
+                    Text("指定日の1回だけに変更します。アラーム画面で保存するまで予約は変わりません。")
+                }
+            }
+            .navigationTitle("到着時刻から逆算")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("反映") {
+                        guard wake > Date(), !ambiguous else { return }
+                        let defaults = UserDefaults.standard
+                        defaults.set(calendar.component(.hour, from: arrival)*60 + calendar.component(.minute, from: arrival), forKey: "arrival.minutes")
+                        defaults.set(ready, forKey: "arrival.ready")
+                        defaults.set(travel, forKey: "arrival.travel")
+                        defaults.set(extra, forKey: "arrival.extra")
+                        apply(wake)
+                        dismiss()
+                    }.disabled(wake <= Date() || ambiguous)
+                }
+            }
+        }
+    }
+}
 
 private struct SoundPreviewButton: View {
     @ObservedObject private var preview = IgnidoAlarmSoundPreview.shared

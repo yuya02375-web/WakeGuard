@@ -116,6 +116,7 @@ public final class RepCameraActivity extends ComponentActivity {
     private TextView exerciseView;
     private TextView suffixView;
     private TextView targetView;
+    private android.widget.ProgressBar repProgress;
     private TextView instructions;
     private TextView status;
     private CameraSetupFeedback.Stage setupStage = CameraSetupFeedback.Stage.WAITING;
@@ -881,6 +882,10 @@ public final class RepCameraActivity extends ComponentActivity {
         readout.addView(measurement);
         targetView = text(0, 14, 0xffe0d5cb, true);
         readout.addView(targetView);
+        repProgress=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        repProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(0xffff854d));
+        repProgress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        readout.addView(repProgress,new LinearLayout.LayoutParams(dp(100),dp(9)));
         countView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         FrameLayout.LayoutParams badge = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
         badge.topMargin = dp(12);
@@ -974,6 +979,18 @@ public final class RepCameraActivity extends ComponentActivity {
     }
 
     private void showCount() {
+        if(repProgress!=null){
+            repProgress.setVisibility(target>0?View.VISIBLE:View.GONE);
+            repProgress.setMax(Math.max(1,target));
+            int recorded=counter.countsSides()?Math.min(leftCount,rightCount):count;
+            repProgress.setProgress(Math.min(Math.max(1,target),recorded));
+            boolean met=target>0 && targetReached();
+            targetView.setTextColor(met ? 0xff8aefbd : 0xffe0d5cb);
+            if(target>0){
+                int labelId=counter.measuresTime()?R.string.rep_camera_time_target:counter.countsSides()?R.string.rep_camera_side_target:R.string.rep_camera_target;
+                targetView.setText((met?"✓  ":"")+getString(labelId,target));
+            }
+        }
         if (counter.countsSides()) {
             String sides = getString(R.string.rep_camera_side_counts, leftCount, rightCount);
             countView.setText(sides);
