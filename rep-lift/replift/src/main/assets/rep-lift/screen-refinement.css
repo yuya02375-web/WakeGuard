@@ -388,3 +388,23 @@ button.week-day {
 #lap-stack{margin:0;padding:0;max-height:11rem;overflow:auto}
 #lap-stack li{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--border);font-size:.9rem}
 #lap-stack strong{color:var(--accent)}
+
+.source-history{font-variant-numeric:tabular-nums;padding-block:6px}
+.source-history summary{cursor:pointer;padding:13px 0;font-weight:650}
+.source-history-week{border-top:1px solid var(--border)}
+.source-history-week summary,.source-history-week ul li,.source-totals{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.source-history-week summary span:last-child{display:flex;gap:3px}
+.source-history-week summary:before{content:"+"}
+.source-history-week[open] summary:before{content:"−"}
+.source-history-week summary span:first-child{margin-inline-end:auto}
+.source-history-week ul{list-style:none;margin:0;padding:0}
+.source-history-week ul li{flex-direction:row;justify-content:flex-start;margin-bottom:4px;padding-inline:10px;min-height:40px;font-size:.9rem}
+.source-history-week ul li button{margin-inline-start:auto}
+.source-totals{margin:14px 0}
+.source-totals span{font-size:.82rem}
+.source-totals b{display:block;text-align:center;font-size:1.2rem}
+.source-history i{display:inline-block;width:10px;height:12px;border-radius:3px;background:var(--border)}
+.source-totals i{margin-inline-end:4px}
+.source-history [data-source="1"]{background:var(--accent)}
+.source-history [data-source="2"]{background:#5598ce}
+.source-history [data-source="3"]{background:linear-gradient(130deg,var(--accent) 50%,#5598ce 50%)}

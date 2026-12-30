@@ -6,7 +6,7 @@
   let route = [];
   let cameraResult;
   let vibration = false;
-  const supported = new Set(["pushup", "kneePushup", "closePushup", "squat", "dumbbellSquat", "crunch", "bridge"]);
+  const supported = new Set(["pushup", "kneePushup", "closePushup", "squat", "dumbbellSquat", "crunch", "bridge", "plank", "reverseLunge"]);
   const send = request => post(request).catch(error => console.warn("REP LIFT native", request.op, error));
   const start = options => {
     const parsed = JSON.parse(options);

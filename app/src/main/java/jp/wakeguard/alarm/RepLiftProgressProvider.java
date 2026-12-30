@@ -78,6 +78,10 @@ public final class RepLiftProgressProvider extends ContentProvider {
             int[] week=new int[7];
             for(int i=0;i<7;i++)week[i]=calendar.getOrDefault(today.minusDays(6-i),0);
             result.putIntArray("weekSources",week);
+            int[] history=new int[84];
+            for(int i=0;i<history.length;i++)history[i]=calendar.getOrDefault(today.minusDays(83-i),0);
+            result.putIntArray("historySources",history);
+            result.putInt("uniqueDays",calendar.size());
             result.putString("weekEnd",today.toString());
         }
         result.putInt("current", summary.current);

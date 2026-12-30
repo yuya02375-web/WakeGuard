@@ -57,15 +57,38 @@ private final class CameraFrames: NSObject, AVCaptureVideoDataOutputSampleBuffer
         } catch { onMetric(nil) }
     }
 
+    private var standing: (left:CGFloat,right:CGFloat,hip:CGFloat,torso:CGFloat)?
     private func measure(_ points: [VNHumanBodyPoseObservation.JointName: VNRecognizedPoint]) -> Double? {
         typealias Joint = VNHumanBodyPoseObservation.JointName
         let left: [Joint]
         let right: [Joint]
+        if exercise == .reverseLunge {
+            let joints:[Joint] = [.leftShoulder,.leftHip,.leftKnee,.leftAnkle,.rightShoulder,.rightHip,.rightKnee,.rightAnkle]
+            let p = joints.compactMap { name -> CGPoint? in
+                guard let joint = points[name], joint.confidence >= 0.38 else { return nil }
+                return CGPoint(x:joint.location.x*0.75,y:joint.location.y)
+            }
+            guard p.count == 8, let a = angle(p[1],p[2],p[3]), let b = angle(p[5],p[6],p[7]) else { return nil }
+            let hip = (p[1].y+p[5].y)/2
+            let torso = (p[0].y+p[4].y)/2 - hip
+            guard torso > 0.08, hip > max(p[3].y,p[7].y) else { return nil }
+            let gap = abs(p[3].x-p[7].x)
+            if min(a,b) >= 150 && gap < torso*0.55 {
+                standing = (p[3].x,p[7].x,hip,torso)
+                return 0
+            }
+            guard let base = standing else { return nil }
+            let l = abs(p[3].x-base.left), r = abs(p[7].x-base.right)
+            guard gap > base.torso*0.95, base.hip-hip >= base.torso*0.15,
+                (64...133).contains(a), (64...133).contains(b), abs(l-r) > base.torso*0.30 else { return 2 }
+            return l > r ? -1 : 1
+        }
         switch exercise {
+        case .reverseLunge: return nil
         case .pushup, .kneePushup, .closePushup:
             left = [.leftWrist, .leftElbow, .leftShoulder, .leftHip]
             right = [.rightWrist, .rightElbow, .rightShoulder, .rightHip]
-        case .squat, .dumbbellSquat, .bridge, .crunch:
+        case .squat, .dumbbellSquat, .bridge, .crunch, .plank:
             left = [.leftShoulder, .leftHip, .leftKnee, .leftAnkle]
             right = [.rightShoulder, .rightHip, .rightKnee, .rightAnkle]
         }
@@ -81,6 +104,11 @@ private final class CameraFrames: NSObject, AVCaptureVideoDataOutputSampleBuffer
         case .pushup, .kneePushup, .closePushup:
             guard abs(p[2].x - p[3].x) > 0.06, abs(p[2].y - p[3].y) < 0.19 else { return nil }
             return angle(p[0], p[1], p[2])
+        case .reverseLunge: return nil
+        case .plank:
+            guard let hip = angle(p[0],p[1],p[3]), let knee = angle(p[1],p[2],p[3]) else { return nil }
+            let width = abs(p[0].x-p[3].x)
+            return width > 0.21 && abs(p[0].y-p[3].y) < width*0.48 && hip >= 158 && knee >= 152 ? 1 : 0
         case .squat, .dumbbellSquat:
             guard p[0].y > p[1].y, p[1].y > p[3].y else { return nil }
             return angle(p[1], p[2], p[3])
@@ -110,6 +138,8 @@ final class CameraCounter: UIViewController {
         let target: Int
         let rest: Int
         let initialCount: Int
+        let initialLeft: Int
+        let initialRight: Int
 
         init?(_ source: [String: Any]) {
             guard let raw = source["exercise"] as? String, let ex = PoseExercise(rawValue: raw),
@@ -118,6 +148,8 @@ final class CameraCounter: UIViewController {
             exercise = ex
             target = min(9999,max(0,source["target"] as? Int ?? 0))
             rest = min(3600,max(0,source["restSeconds"] as? Int ?? 0))
+            initialLeft = min(9999,max(0,source["initialLeft"] as? Int ?? 0))
+            initialRight = min(9999,max(0,source["initialRight"] as? Int ?? 0))
             initialCount = min(9999,max(0,source["initialCount"] as? Int ?? 0))
         }
     }
@@ -155,6 +187,7 @@ final class CameraCounter: UIViewController {
     private var returning = false
     private let progress = UIProgressView(progressViewStyle: .default)
     private let pause = UIButton(type: .system)
+    private let sideControl = UISegmentedControl(items:["左を修正","右を修正"])
     private let minus = UIButton(type: .system)
     private let plus = UIButton(type: .system)
     private let lens = UIButton(type: .system)
@@ -169,7 +202,10 @@ final class CameraCounter: UIViewController {
         self.onResult = onResult
         cycle = PoseCycle(exercise: queue[0].exercise)
         super.init(nibName: nil, bundle: nil)
-        cycle.correct(queue[0].initialCount)
+        if queue[0].exercise == .reverseLunge {
+            cycle.correct(queue[0].initialLeft)
+            cycle.correct(queue[0].initialRight,leftSide:false)
+        } else { cycle.correct(queue[0].initialCount) }
         lastSavedCount = cycle.count
         modalPresentationStyle = .fullScreen
     }
@@ -190,6 +226,8 @@ final class CameraCounter: UIViewController {
         title.textAlignment = .center
         countLabel.textColor = .white
         countLabel.font = .monospacedDigitSystemFont(ofSize: 36, weight: .bold)
+        countLabel.adjustsFontSizeToFitWidth = true
+        countLabel.minimumScaleFactor = 0.45
         countLabel.textAlignment = .center
         countLabel.text = target > 0 ? "0 / \(target)回" : "0回"
         countLabel.accessibilityIdentifier = "camera-rep-count"
@@ -234,7 +272,9 @@ final class CameraCounter: UIViewController {
         status.numberOfLines = 3
         status.adjustsFontSizeToFitWidth = true
         status.minimumScaleFactor = 0.7
-        let stack = UIStackView(arrangedSubviews: [title, countLabel, progress, cameraContainer, status, controls, useButton, cancel])
+        sideControl.selectedSegmentIndex = 0
+        sideControl.addAction(UIAction { [weak self] _ in self?.displayCount() },for:.valueChanged)
+        let stack = UIStackView(arrangedSubviews: [title, countLabel, progress, cameraContainer, status, sideControl, controls, useButton, cancel])
         stack.axis = .vertical
         stack.spacing = 7
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -283,7 +323,7 @@ final class CameraCounter: UIViewController {
     private func changeCount(_ by: Int) {
         guard restDeadline == nil else { return }
         autoTask?.cancel(); autoTask = nil
-        cycle.correct(by)
+        cycle.correct(by,leftSide:sideControl.selectedSegmentIndex == 0)
         displayCount()
         persistProgress()
         if !paused { status.text = cycle.instruction }
@@ -369,6 +409,7 @@ final class CameraCounter: UIViewController {
     private func receive(_ metric: Double?) {
         if preview?.connection?.isVideoRotationAngleSupported(90) == true { preview?.connection?.videoRotationAngle = 90 }
         let now = ProcessInfo.processInfo.systemUptime
+        let before = achieved
         let previous = cycle.count
         cycle.sample(metric, at: now)
         if metric != nil {
@@ -382,30 +423,42 @@ final class CameraCounter: UIViewController {
         guard cycle.count != previous else { return }
         displayCount()
         persistProgress()
-        if vibrate { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
-        if automatic && target > 0 && previous < target && cycle.count >= target {
+        if vibrate && (exercise != .plank || cycle.count.isMultiple(of:5) || achieved == target) { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        if automatic && target > 0 && before < target && achieved >= target {
             status.text = "目標達成。2秒後に記録します"
             autoTask?.cancel(); autoTask = nil
             autoTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled, let self, !self.paused, self.restDeadline == nil,
-                      self.cycle.count >= self.target, self.viewIfLoaded?.window != nil else { return }
+                      self.achieved >= self.target, self.viewIfLoaded?.window != nil else { return }
                 self.finish()
             }
         }
-        if sound { AudioServicesPlaySystemSound(1104) }
+        if sound && (exercise != .plank || cycle.count.isMultiple(of:5) || achieved == target) { AudioServicesPlaySystemSound(1104) }
     }
 
+    private var achieved: Int { exercise == .reverseLunge ? min(cycle.left,cycle.right) : cycle.count }
+    private var unit: String { exercise == .plank ? "秒" : "回" }
+    private var measurement: [String:Any] {
+        var value: [String:Any] = ["setKey":queue[position].key,"count":cycle.count]
+        if exercise == .reverseLunge { value["left"] = cycle.left; value["right"] = cycle.right }
+        return value
+    }
     private func displayCount() {
-        countLabel.text = target > 0 ? "\(cycle.count) / \(target)回" : "\(cycle.count)回"
+        let sides = exercise == .reverseLunge
+        sideControl.isHidden = !sides
+        let labelValue = sides ? "左 \(cycle.left)　右 \(cycle.right)" : "\(cycle.count)"
+        countLabel.text = labelValue + (target > 0 ? (sides ? " / 各" : " / ") + "\(target)" : "") + unit
+        minus.accessibilityLabel = "1" + unit + "減らす"
+        plus.accessibilityLabel = "1" + unit + "増やす"
         heading.text = (practice ? "練習 · " : queue.count > 1 ? "\(position+1) / \(queue.count)　" : "") + exercise.title
-        let met = target > 0 && cycle.count >= target
+        let met = target > 0 && achieved >= target
         countLabel.textColor = met ? .systemOrange : .white
-        progress.setProgress(min(1,Float(cycle.count)/Float(max(1,target))), animated: !UIAccessibility.isReduceMotionEnabled)
-        minus.isEnabled = cycle.count > 0
+        progress.setProgress(min(1,Float(achieved)/Float(max(1,target))), animated: !UIAccessibility.isReduceMotionEnabled)
+        minus.isEnabled = sides ? (sideControl.selectedSegmentIndex == 0 ? cycle.left : cycle.right) > 0 : cycle.count > 0
         plus.isEnabled = cycle.count < 9999
         useButton.isEnabled = cycle.count > 0
-        let label = practice ? "回数をリセット" : queue.count == 1 ? "この回数を入力" :
+        let label = practice ? "計測をリセット" : queue.count == 1 ? "この記録を入力" :
             position+1 == queue.count ? "記録して確認へ" : "記録して次のセットへ"
         useButton.setTitle((met ? "達成 · " : "") + label, for: .normal)
     }
@@ -414,8 +467,8 @@ final class CameraCounter: UIViewController {
         guard !practice else { return }
         let live = started.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
         var value: [String:Any] = ["id":sessionID,"activeMilliseconds":Int((measured + max(0,live))*1000)]
-        let current: [String:Any] = ["setKey":queue[position].key, "count":cycle.count]
-        if queue.count == 1 && !automatic {
+        let current = measurement
+        if queue.count == 1 && !automatic && exercise != .reverseLunge && exercise != .plank {
             guard cycle.count > 0 else { onResult([:],false); return }
             value["setKey"] = queue[position].key
             value["count"] = cycle.count
@@ -439,7 +492,7 @@ final class CameraCounter: UIViewController {
         stopClock()
         restTask?.cancel()
         autoTask?.cancel(); autoTask = nil
-        if !practice && (!completed.isEmpty || cycle.count != lastSavedCount) { persistProgress(final:true) }
+        if !practice && (!completed.isEmpty || cycle.count != lastSavedCount || (exercise == .reverseLunge && cycle.left != queue[position].initialLeft)) { persistProgress(final:true) }
         else if !practice { onResult([:],false) }
         dismiss(animated:true)
     }
@@ -457,7 +510,7 @@ final class CameraCounter: UIViewController {
             return
         }
         if queue.count > 1 || automatic {
-            completed.append(["setKey":queue[position].key,"count":cycle.count])
+            completed.append(measurement)
         }
         if position+1 == queue.count {
             returning = true
@@ -479,11 +532,12 @@ final class CameraCounter: UIViewController {
         persistProgress()
         cancel.setTitle("記録済みのセットを引き継いで終了",for:.normal)
         restDeadline = ProcessInfo.processInfo.systemUptime + Double(delay)
+        sideControl.isHidden = true
         for button in [minus,plus,pause,lens] { button.isEnabled = false }
         useButton.isEnabled = true
         useButton.setTitle("休憩を終えて次へ",for:.normal)
         heading.text = "次は " + exercise.title
-        status.text = "\(position)セット記録済み　次の目標 \(target)回"
+        status.text = "\(position)セット記録済み　次の目標 \(exercise == .reverseLunge ? "各" : "")\(target)\(unit)"
         countLabel.textColor = .white
         restTask = Task { [weak self] in
             while !Task.isCancelled {

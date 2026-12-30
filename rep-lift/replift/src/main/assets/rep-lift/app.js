@@ -229,6 +229,30 @@ function refreshIOSActivity(enabled) {
   });
 }
 
+function activityBreakdown(state) {
+  const values = state.historySources;
+  if (!Array.isArray(values) || values.length !== 84 || !values.every(n=>Number.isInteger(n)&&n>=0&&n<=3)) return "";
+  const names = ["なし","起床","運動","両方"];
+  const count = (rows,n) => rows.filter(v=>v===n).length;
+  const weeks = Array.from({length:12},(_,i) => {
+    const chunk = values.slice(i*7,i*7+7);
+    const start = C.offset(state.weekEnd,i*7-83);
+    return `<details class="source-history-week"><summary><span>${displayDay(start)}〜${displayDay(C.offset(start,6))}</span>
+      <strong>${chunk.filter(Boolean).length}日</strong><span aria-hidden="true">${chunk.map(n=>`<i data-source="${n}"></i>`).join("")}</span></summary>
+      <ul>${chunk.map((n,j)=>{
+        const day = C.offset(start,j);
+        const canOpen = (n&2) && activityDays(committedData).has(day);
+        return `<li><span>${dayDisplay(day,{month:"numeric",day:"numeric",weekday:"short"})}</span><strong>${names[n]}</strong>
+          ${canOpen ? button("記録を開く","history-day",{kind:"ghost",extra:`data-day="${day}"`}) : ""}</li>`;
+      }).join("")}</ul></details>`;
+  });
+  const total = Number.isSafeInteger(state.uniqueDays) ? state.uniqueDays : values.filter(Boolean).length;
+  return `<details class="source-history"><summary>日別内訳を見る　累計 ${total}日</summary>
+    <p>直近12週間に記録した日　${values.filter(Boolean).length}日</p>
+    <div class="source-totals">${["起床のみ","運動のみ","両方"].map((name,i)=>`<span><i data-source="${i+1}"></i>${name}<b>${count(values,i+1)}日</b></span>`).join("")}</div>
+    ${weeks.reverse().join("")}</details>`;
+}
+
 globalThis.repLiftSharedWeek = function(state){
   const sources=state?.weekSources;
   if(!Array.isArray(sources) || sources.length!==7 || !sharingModel.isDay(state.weekEnd) ||
@@ -241,7 +265,7 @@ globalThis.repLiftSharedWeek = function(state){
     <ol>${sources.map((n,i)=>`<li data-mark="${n}" aria-label="${dates[i]} ${n ? names[n] : "記録なし"}">
        <time datetime="${dates[i]}">${today===dates[i]?"今日":Number(dates[i].slice(-2))}</time><b>${names[n]}</b>
     </li>`).join("")}</ol>
-    <small>${today===state.weekEnd ? "同じ日に起床と運動を記録しても1日です。" : escape(state.weekEnd)+" 時点"}</small></div>`;
+    <small>${today===state.weekEnd ? "同じ日に起床と運動を記録しても1日です。" : escape(state.weekEnd)+" 時点"}</small>${activityBreakdown(state)}</div>`;
 };
 
 function iosActivityCard(settings = false) {

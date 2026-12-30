@@ -48,6 +48,13 @@ struct WakeActivitySharingCard: View {
                         }
                     }
                 }
+                if shared.historySources.count == 84 {
+                    NavigationLink {
+                        WakeHistorySources(snapshot:shared)
+                    } label: {
+                        Label("日別内訳を見る　累計 \(shared.uniqueDays)日",systemImage:"calendar")
+                    }
+                }
                 Text("起床か運動を記録した日を数えます。同じ日は1日です。")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
@@ -84,6 +91,53 @@ struct WakeActivitySharingCard: View {
                     .accessibilityLabel(start == end ? start : "\(start)から\(end)まで")
             }
         }
+    }
+}
+
+private struct WakeHistorySources: View {
+    let snapshot: IgnidoStreakShare.Snapshot
+    private let labels = ["記録なし","起床のみ","運動のみ","両方"]
+    private var dates: [Date] {
+        let f = DateFormatter()
+        f.locale = Locale(identifier:"en_US_POSIX")
+        f.calendar = Calendar(identifier:.gregorian)
+        f.dateFormat = "yyyy-MM-dd"
+        guard let end = f.date(from:snapshot.weekEnd) else { return [] }
+        return (-83...0).compactMap { Calendar.current.date(byAdding:.day,value:$0,to:end) }
+    }
+    var body: some View {
+        let days = dates
+        let values = snapshot.historySources
+        List {
+            Section("直近12週間") {
+                ForEach(1...3,id:\.self) { n in
+                    LabeledContent(labels[n],value:"\(values.filter { $0 == n }.count)日")
+                }
+                LabeledContent("記録した日",value:"\(values.filter { $0 > 0 }.count)日").bold()
+            }
+            if days.count == values.count {
+                ForEach((0..<12).reversed(),id:\.self) { week in
+                    let start = week*7
+                    let end = start+6
+                    DisclosureGroup {
+                        ForEach(start...end,id:\.self) { i in
+                            LabeledContent(days[i].formatted(.dateTime.month().day().weekday()),value:labels[values[i]])
+                                .foregroundStyle(values[i] == 0 ? Color.secondary : Color.primary)
+                        }
+                    } label: {
+                        VStack(alignment:.leading,spacing:6) {
+                            Text(days[start].formatted(.dateTime.month().day())+" 〜 "+days[end].formatted(.dateTime.month().day()))
+                            HStack {
+                                ForEach(start...end,id:\.self) { n in
+                                    Capsule().fill(values[n] == 0 ? Color.secondary.opacity(0.2) : IgnidoTheme.ember).frame(height:7)
+                                }
+                                Text("\(values[start...end].filter { $0 > 0 }.count)日").font(.caption.bold())
+                            }
+                        }
+                    }
+                }
+            }
+        }.navigationTitle("起床と運動の内訳").navigationBarTitleDisplayMode(.inline)
     }
 }
 

@@ -35,6 +35,8 @@ public class StatsActivity extends Activity {
     private TextView currentValue,bestValue,totalValue,monthTitle,monthSummary,growthLevel,growthNext,protectionValue,protectionMetricValue;
     private TextView sharedStreakValue, weekComparison;
     private LinearLayout sourceWeek;
+    private Button historySources;
+    private java.util.Map<LocalDate,Integer> monthSources = java.util.Collections.emptyMap();
     private GridLayout calendar;
     private StreakCompanionView companion;
 
@@ -177,6 +179,9 @@ public class StatsActivity extends Activity {
         card.addView(sharedStreakValue,Ui.gapTop(this,9));
         sourceWeek=Ui.row(this);
         card.addView(sourceWeek,Ui.gapTop(this,8));
+        historySources=Ui.ghostButton(this,"");
+        historySources.setOnClickListener(v->showSourceHistory());
+        card.addView(historySources,Ui.gapTop(this,8));
 
         View divider=new View(this);
         divider.setBackgroundColor(Ui.BORDER);
@@ -394,12 +399,14 @@ public class StatsActivity extends Activity {
             growthNext.setText(String.format(I18n.locale(this),I18n.tr(this,key),nextName,remaining));
         }
         sharedStreakValue.setVisibility(linked?View.VISIBLE:View.GONE);
+        historySources.setVisibility(linked?View.VISIBLE:View.GONE);
         sourceWeek.setVisibility(linked?View.VISIBLE:View.GONE);
         sourceWeek.removeAllViews();
         if(linked){
             LocalDate end = LocalDate.now();
             java.util.Map<LocalDate,Integer> marks=SharedStreak.daySources(this,end);
             String lang=I18n.language(this);
+            historySources.setText("en".equals(lang)?"Daily details · "+marks.size()+" days total":"ko".equals(lang)?"일별 내역 · 총 "+marks.size()+"일":"日別内訳を見る　累計 "+marks.size()+"日");
             String[] names="en".equals(lang)?new String[]{"—","Wake","Fit","Both"}:"ko".equals(lang)?
                     new String[]{"—","기상","운동","모두"}:new String[]{"—","起床","運動","両方"};
             for(int i=0;i<7;i++){
@@ -498,6 +505,45 @@ public class StatsActivity extends Activity {
         if(protectionAuto!=null){updatingProtection=true;protectionAuto.setChecked(StreakProtection.autoEnabled(this));updatingProtection=false;}
     }
 
+    private void showSourceHistory(){
+        if(!SharedStreak.isLinked(this))return;
+        LocalDate end=LocalDate.now();
+        java.util.Map<LocalDate,Integer> sources=SharedStreak.daySources(this,end);
+        String lang=I18n.language(this);
+        boolean en="en".equals(lang),ko="ko".equals(lang);
+        String[] labels=en?new String[]{"—","Wake","Exercise","Both"}:ko?
+            new String[]{"—","기상","운동","모두"}:new String[]{"—","起床","運動","両方"};
+        DateTimeFormatter fmt=DateTimeFormatter.ofPattern("M/d",I18n.locale(this));
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout rows=Ui.card(this);scroll.addView(rows);
+        int[] totals=new int[4];
+        for(int i=0;i<84;i++)totals[sources.getOrDefault(end.minusDays(i),0)&3]++;
+        rows.addView(Ui.text(this,(en?"Wake only ":ko?"기상만 ":"起床のみ ")+totals[1]+
+            (en?"   Exercise only ":ko?"   운동만 ":"　運動のみ ")+totals[2]+"    "+labels[3]+" "+totals[3],14,Ui.TEXT));
+        for(int w=0;w<12;w++){
+            LocalDate last=end.minusWeeks(w),first=last.minusDays(6);
+            LinearLayout week=Ui.row(this);
+            int n=0;
+            for(int d=0;d<7;d++){
+                LocalDate day=first.plusDays(d);
+                int mark=sources.getOrDefault(day,0)&3;
+                if(mark!=0)n++;
+                TextView item=Ui.text(this,day.getDayOfMonth()+"\n"+labels[mark],en?10:12,mark>0?Ui.TEXT:Ui.MUTED);
+                item.setGravity(Gravity.CENTER);
+                item.setPadding(0,Ui.dp(this,8),0,Ui.dp(this,8));
+                item.setBackground(Ui.roundStroke(Ui.SURFACE_2,mark==3?Ui.ACCENT_2:Ui.BORDER,9,this));
+                item.setContentDescription(day.format(fmt)+" "+labels[mark]);
+                item.setOnClickListener(v->showDayRecord(day,end,(mark&1)!=0,StreakProtection.protectedDays(this).contains(day.toString()),fmt));
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
+                lp.setMarginEnd(Ui.dp(this,2));week.addView(item,lp);
+            }
+            rows.addView(Ui.text(this,first.format(fmt)+" – "+last.format(fmt)+"     "+n+"/7",14,Ui.TEXT),Ui.gapTop(this,14));
+            rows.addView(week,Ui.gapTop(this,6));
+        }
+        Ui.dialogBuilder(this).setTitle(en?"Last 12 weeks":ko?"최근 12주":"直近12週間の内訳").setView(scroll)
+            .setPositiveButton(android.R.string.ok,null).show();
+    }
+
     private void renderCalendar(){
         if(calendar==null)return;
         calendar.removeAllViews();
@@ -513,13 +559,15 @@ public class StatsActivity extends Activity {
         for(int i=0;i<blanks;i++)addCalendarCell(new View(this),52);
 
         LocalDate today=LocalDate.now();
-        int successCount=0,protectedCount=0;
+        monthSources=SharedStreak.isLinked(this)?SharedStreak.daySources(this,today):java.util.Collections.emptyMap();
+        int successCount=0,protectedCount=0,exerciseCount=0;
         DateTimeFormatter dateFormat=DateTimeFormatter.ofPattern(I18n.datePattern(this,"short"),I18n.locale(this));
         Set<String> protectedDays=StreakProtection.protectedDays(this);
         for(int day=1;day<=month.lengthOfMonth();day++){
             LocalDate date=month.atDay(day);
             boolean success=Prefs.wasSuccessful(this,date);
             boolean protectedDay=!success&&protectedDays.contains(date.toString());
+            if((monthSources.getOrDefault(date,0)&2)!=0)exerciseCount++;
             if(success)successCount++;
             if(protectedDay)protectedCount++;
             addDateCell(date,today,success,protectedDay,dateFormat);
@@ -527,7 +575,7 @@ public class StatsActivity extends Activity {
         int total=blanks+month.lengthOfMonth();
         int trailing=(7-(total%7))%7;
         for(int i=0;i<trailing;i++)addCalendarCell(new View(this),52);
-        monthSummary.setText(I18n.tr(this,"この月の成功")+"  "+successCount+"  ·  "+I18n.tr(this,"保護")+"  "+protectedCount);
+        monthSummary.setText(I18n.tr(this,"この月の成功")+"  "+successCount+"  ·  "+I18n.tr(this,"保護")+"  "+protectedCount+(monthSources.isEmpty()?"":"  ·  "+("en".equals(I18n.language(this))?"Exercise ":"ko".equals(I18n.language(this))?"운동 ":"運動 ")+exerciseCount));
     }
 
     private void addDateCell(LocalDate date,LocalDate today,boolean success,boolean protectedDay,DateTimeFormatter dateFormat){
@@ -546,7 +594,14 @@ public class StatsActivity extends Activity {
         markerLp.topMargin=Ui.dp(this,1);
         content.addView(marker,markerLp);
         frame.addView(content,new FrameLayout.LayoutParams(-1,-2,Gravity.CENTER));
-        frame.setContentDescription(dateDescription(date,today,success,protectedDay,dateFormat));
+        boolean trained=(monthSources.getOrDefault(date,0)&2)!=0;
+        if(trained){
+            View dot=new View(this);
+            dot.setBackground(Ui.round(0xff5498d0,4,this));
+            FrameLayout.LayoutParams corner=new FrameLayout.LayoutParams(Ui.dp(this,7),Ui.dp(this,7),Gravity.TOP|Gravity.END);
+            corner.topMargin=Ui.dp(this,4);corner.setMarginEnd(Ui.dp(this,4));frame.addView(dot,corner);
+        }
+        frame.setContentDescription(dateDescription(date,today,success,protectedDay,dateFormat)+(trained?" REP LIFT":""));
         frame.setScreenReaderFocusable(true);
         if(!date.isAfter(today)) frame.setOnClickListener(view -> showDayRecord(date,today,success,protectedDay,dateFormat));
         addCalendarCell(frame,52);

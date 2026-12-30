@@ -235,6 +235,30 @@ struct StreakParityDashboard: View {
     @EnvironmentObject private var store: StreakParityStore
     @EnvironmentObject private var alarmStore: AlarmStore
     @State private var month = Date()
+    @State private var dayNote: String?
+    private func calendarDay(_ date: Date, number:Int, trained:Bool) -> some View {
+        let success = store.isSuccessful(date)
+        let protected = store.isProtected(date)
+        let wake = success ? "起床成功" : protected ? "ストリーク保護" : "起床成功の記録なし"
+        let exercise = store.sharedActivity?.linked == true ? (trained ? "・運動あり" : "・運動なし") : ""
+        let title = date.formatted(.dateTime.year().month().day().weekday())
+        return Button {
+            dayNote = title + "\n" + wake + exercise
+        } label: {
+            VStack(spacing:3) {
+                Text("\(number)").font(.subheadline.monospacedDigit()).foregroundStyle(success ? IgnidoTheme.text : IgnidoTheme.secondaryText)
+                HStack(spacing:3) {
+                    if success || protected {
+                        Image(systemName:success ? "diamond.fill" : "diamond").font(.system(size:8)).foregroundStyle(IgnidoTheme.ember)
+                    }
+                    if trained { Circle().fill(.blue).frame(width:7,height:7) }
+                }.frame(height:9)
+            }.frame(maxWidth:.infinity,minHeight:44)
+            .overlay { if Calendar.current.isDateInToday(date) { RoundedRectangle(cornerRadius:9).stroke(IgnidoTheme.ember) } }
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(date > Date())
+            .accessibilityLabel(title+" "+wake+exercise)
+    }
     private let columns=Array(repeating:GridItem(.flexible(),spacing:5),count:7)
 
     var body: some View {
@@ -299,21 +323,32 @@ struct StreakParityDashboard: View {
         let days=cal.range(of:.day,in:.month,for:month)!
         let firstWeekday=(cal.component(.weekday,from:first)+5)%7
         let stats=store.monthStats(monthDate:month,alarms:alarmStore.alarms)
+        let training = store.sharedActivity?.trainingDates ?? []
+        let monthKey = String(IgnidoStreakShare.day(first).prefix(7))
+        let count = training.filter { $0.hasPrefix(monthKey) }.count
         return VStack(spacing:10){
-            HStack{Button{"month".isEmpty ? () : (month=cal.date(byAdding:.month,value:-1,to:month)!)}label:{Image(systemName:"chevron.left")};Spacer();Text(month.formatted(.dateTime.year().month(.wide))).font(.headline);Spacer();Button{month=cal.date(byAdding:.month,value:1,to:month)!}label:{Image(systemName:"chevron.right")}}
+            HStack{Button{month=cal.date(byAdding:.month,value:-1,to:first) ?? month}label:{Image(systemName:"chevron.left")};Spacer();Text(month.formatted(.dateTime.year().month(.wide))).font(.headline);Spacer();Button{month=cal.date(byAdding:.month,value:1,to:first) ?? month}label:{Image(systemName:"chevron.right")}}
             LazyVGrid(columns:columns,spacing:7){
                 ForEach(["月","火","水","木","金","土","日"],id:\.self){Text(AppText.localized($0)).font(.caption).foregroundStyle(IgnidoTheme.secondaryText)}
                 ForEach(0..<firstWeekday,id:\.self){_ in Color.clear.frame(height:34)}
                 ForEach(Array(days),id:\.self){d in
                     let date=cal.date(byAdding:.day,value:d-1,to:first)!
-                    let success=store.isSuccessful(date), protected=store.isProtected(date)
-                    VStack(spacing:2){Text("\(d)").font(.caption).foregroundStyle(success ? IgnidoTheme.text : (protected ? IgnidoTheme.hot : IgnidoTheme.secondaryText));Text(success ? "◆" : (protected ? "◇" : " ")).font(.caption2).foregroundStyle(success ? IgnidoTheme.ember : IgnidoTheme.hot)}.frame(height:38)
+                    calendarDay(date,number:d,trained:training.contains(IgnidoStreakShare.day(date)))
                 }
+            }
+            if store.sharedActivity?.linked == true {
+                Label("REP LIFT 運動 \(count)日",systemImage:"circle.fill").font(.caption).foregroundStyle(.blue)
+            }
+            if !cal.isDate(month,equalTo:Date(),toGranularity:.month) {
+                Button("今月に戻る") { month = Date() }
             }
             Text(AppText.format("成功 %d ・ 保護 %d ・ 失敗 %d ・ 予定 %d", stats.wins, stats.protected, stats.losses, stats.pending)).font(.caption).foregroundStyle(IgnidoTheme.secondaryText)
         }
         .padding(14)
         .background(IgnidoTheme.surface, in: RoundedRectangle(cornerRadius:10))
+        .alert("この日の記録",isPresented:Binding(get:{ dayNote != nil },set:{ if !$0 {dayNote = nil} })) {
+            Button("閉じる",role:.cancel) {}
+        } message: { Text(dayNote ?? "") }
     }
 }
 

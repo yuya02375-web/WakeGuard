@@ -18,6 +18,9 @@ enum IgnidoStreakShare {
         let bestEnd: String?
         let weekEnd: String
         let weekSources: [Int]
+        let historySources: [Int]
+        let uniqueDays: Int
+        let trainingDates: Set<String>
     }
 
     private static let group = "group.jp.ignido.activity"
@@ -134,7 +137,7 @@ enum IgnidoStreakShare {
             formatter.calendar = utc
             formatter.timeZone = utc.timeZone
             formatter.dateFormat = "yyyy-MM-dd"
-            for offset in -6...0 {
+            for offset in -83...0 {
                 guard let date = utc.date(byAdding: .day, value: offset, to: end) else { continue }
                 let value = formatter.string(from: date)
                 week.append((wakes.contains(value) ? 1 : 0) + (workouts.contains(value) ? 2 : 0))
@@ -144,6 +147,8 @@ enum IgnidoStreakShare {
                         wake: wakes.count, training: workouts.count,
                         current: current, best: best, level: level, stage: stage,
                         currentStart: current > 0 ? start : nil, currentEnd: current > 0 ? lastDay : nil,
-                        bestStart: bestStart, bestEnd: bestEnd, weekEnd: today, weekSources: week)
+                        bestStart: bestStart, bestEnd: bestEnd, weekEnd: today, weekSources: Array(week.suffix(7)),
+                        historySources: week, uniqueDays: linked ? days.count : 0,
+                        trainingDates: linked && own == .wake ? workouts : [])
     }
 }

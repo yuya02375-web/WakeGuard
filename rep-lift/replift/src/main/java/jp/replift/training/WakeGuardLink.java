@@ -367,6 +367,13 @@ final class WakeGuardLink {
                     JSONArray week=new JSONArray();
                     for(int value:sources)week.put(value & 3);
                     state.put("weekSources",week);
+                    int[] history=progress.getIntArray("historySources");
+                    if(history!=null && history.length==84){
+                        JSONArray values=new JSONArray();
+                        for(int value:history)values.put(value & 3);
+                        state.put("historySources",values);
+                        state.put("uniqueDays",progress.getInt("uniqueDays",0));
+                    }
                     state.put("weekEnd",progress.getString("weekEnd",""));
                 }
             }
