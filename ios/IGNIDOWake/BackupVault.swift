@@ -13,6 +13,7 @@ enum IgnidoBackupVault {
     private static let keychainAccount = "full-state-v1"
 
     private static let excludedExact: Set<String> = [
+        "ignido.activity-sharing.enabled",
         "ignido.alarm.testExpiresAt.v194",
         "ignido.alarm.escapeGuards.v196",
         "ignido.timeLog.activeFolder",

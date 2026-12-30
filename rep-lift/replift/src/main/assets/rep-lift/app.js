@@ -4913,11 +4913,22 @@ function deleteRoutine(id) {
   });
 }
 
-async function fileExport() {
+function chooseBackupExport() {
+  const routes = data.runs.filter(row=>row.route?.length).length;
+  if (!routes) return fileExport(false);
+  openDialog("走行ルートを含めますか？",`<p>${routes}件のランに位置情報が含まれています。ルートを除いても距離・時間・ラップは残ります。端末の記録は変わりません。</p>
+    <div class="dialog-actions">${button("ルートを除いて保存","backup-metrics",{kind:"primary"})}
+      ${button("ルートを含めて保存","backup-all",{kind:"ghost"})}
+      ${button("戻る","close",{kind:"ghost"})}</div>`);
+}
+
+async function fileExport(routes = false) {
+  closeDialog();
   await writes;
   const { sharedSync, pendingSharedDays, recordUndo, importUndo, ...portable } = committedData;
+  if (!routes) portable.runs = portable.runs.map(({route,routeTruncated,...metrics})=>metrics);
   const backup = JSON.stringify({ ...portable, app: "REP LIFT", version: 5 }, null, 2);
-  if (nativeApp) {
+  if (typeof nativeApp?.saveBackup === "function") {
     nativeApp.saveBackup(backup);
     return;
   }
@@ -4944,17 +4955,23 @@ function downloadDocument(mime, name, content) {
 
 async function csvExport() {
   await writes;
-  const rows = [["種類", "日付", "メニュー", "種目", "セット", "区分", "回数", "左", "右", "秒数", "重量 kg", "きつさ", "メモ", "距離 km", "場所"]];
+  const rows = [["種類", "日付", "メニュー", "種目", "セット", "区分", "回数", "左", "右", "秒数", "重量 kg", "きつさ", "メモ", "距離 km", "場所", "ペース 秒/km", "目標距離 m", "目標時間 秒", "目標ペース 秒/km", "腹囲 cm", "自動1kmラップ 秒", "手動区間 秒", "手動区間 m"]];
   for (const entry of committedData.workouts) {
     const place = committedData.places.find(row => row.id === entry.placeId)?.name;
-    for (const item of entry.items) item.sets.forEach((set, index) => rows.push(["筋トレ", T.activityDay(entry), entry.title,
+    for (const item of entry.items) item.sets.forEach((set, index) => rows.push([isMobilitySession(entry) ? "ストレッチ" : "筋トレ", T.activityDay(entry), entry.title,
       T.catalog[item.id]?.name ?? item.id, index + 1, set.kind === "warmup" ? "ウォームアップ" : "本番",
       set.reps, set.left, set.right, set.seconds, set.weight, set.effort ?? entry.effort, set.note, "", place]));
   }
-  for (const run of committedData.runs) rows.push(["ラン", T.activityDay(run), run.name, "", "", "", "", "", "", run.duration, "", "", "", run.distance, ""]);
+  for (const run of committedData.runs) {
+    const laps = R.laps(run.manualLaps) ?? [];
+    const intervals = i => laps.map((lap,index)=>lap[i]-(laps[index-1]?.[i] ?? 0)).join(" / ");
+    rows.push(["ラン", T.activityDay(run), run.name, "", "", "", "", "", "", run.duration, "", run.effort, run.note, run.distance, "",
+      run.distance>0 ? Math.round(run.duration/run.distance) : "",run.goalMeters,run.goalSeconds,run.goalPaceSeconds,"",
+      (run.lapSeconds ?? []).join(" / "),intervals(0),intervals(1)]);
+  }
   for (const row of committedData.measurements) {
     if (row.kg != null) rows.push(["体重", row.day, "", "", "", "", "", "", "", "", row.kg]);
-    if (row.cm != null) rows.push(["腹囲", row.day, `${row.cm} cm`]);
+    if (row.cm != null) rows.push(["腹囲", row.day, ...Array(17).fill(""),row.cm]);
   }
   const quote = value => {
     const text = String(value ?? "");
@@ -5546,7 +5563,9 @@ const actions = {
   "edit-record": ({ type, id }) => editRecord(type, id),
   close: closeDialog,
   confirm: () => confirmAction?.(),
-  export: fileExport,
+  export: chooseBackupExport,
+  "backup-metrics": () => fileExport(false),
+  "backup-all": () => fileExport(true),
   "export-csv": csvExport,
   import: () => { if (nativeApp?.openBackup) nativeApp.openBackup(); else $("#import-file")?.click(); },
   "undo-backup-import": undoBackupImport,

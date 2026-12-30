@@ -265,12 +265,17 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
             case "export":
                 guard let contents = request["text"] as? String, let name = request["name"] as? String,
                       ["json", "csv", "gpx"].contains(URL(fileURLWithPath: name).pathExtension),
-                      let presenter = view?.window?.rootViewController else {
+                      let presenter = view?.window?.rootViewController, presenter.presentedViewController == nil else {
                     replyHandler(nil, "Export unavailable"); return
                 }
-                let file = FileManager.default.temporaryDirectory.appendingPathComponent(URL(fileURLWithPath: name).lastPathComponent)
-                try Data(contents.utf8).write(to: file, options: .atomic)
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("replift-export-"+UUID().uuidString,isDirectory:true)
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                let file = folder.appendingPathComponent(URL(fileURLWithPath:name).lastPathComponent)
+                try Data(contents.utf8).write(to:file,options:[.atomic,.completeFileProtection])
                 let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+                sheet.completionWithItemsHandler = { _,_,_,_ in
+                    try? FileManager.default.removeItem(at:folder)
+                }
                 if let popover = sheet.popoverPresentationController, let view {
                     popover.sourceView = view
                     popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)

@@ -92,14 +92,17 @@ struct AlarmListView: View {
                 IgnidoScreenBackground()
                 List {
                     Section {
-                        if let next = store.alarms.filter({ $0.enabled }).compactMap({ alarm in
-                            alarm.nextFireDate().map { (alarm, $0) }
-                        }).min(by: { $0.1 < $1.1 }) {
+                        if !store.registrationSnapshotReady && store.authorizationState == .authorized && store.alarms.contains(where: { $0.enabled }) {
+                            Button { store.refreshSystemState() } label: {
+                                Label("本体の予約状況を再確認",systemImage:"arrow.clockwise")
+                            }
+                        }
+                        if let next = store.nextRegisteredAlarm {
                             NavigationLink {
                                 AlarmEditorView(existing: next.0)
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text("次のアラーム").font(.caption.weight(.semibold))
+                                    Text(store.snoozingAlarms.isEmpty ? "次のアラーム" : "次の通常アラーム").font(.caption.weight(.semibold))
                                     Text(next.1.formatted(.dateTime.hour().minute())).font(.largeTitle.monospacedDigit().bold())
                                     Text(next.1.formatted(.dateTime.month().day().weekday()))
                                     TimelineView(.periodic(from: .now, by: 30)) { tick in
@@ -286,8 +289,8 @@ struct AlarmListView: View {
 
 private struct WakeWeekReview: View {
     @EnvironmentObject private var store: AlarmStore
-    @AppStorage("wake.rest.minutes") private var minutes = 480
-    @AppStorage("wake.rest.prep") private var prep = 20
+    @AppStorage("ignido.wake.rest.minutes") private var minutes = 480
+    @AppStorage("ignido.wake.rest.prep") private var prep = 20
     @State private var offset = 0
     private var calendar: Calendar { .autoupdatingCurrent }
 
@@ -400,7 +403,7 @@ struct AlarmEditorView: View {
     @State private var savedSnooze = 5
     @State private var planningArrival = false
     @State private var relativeSheet = false
-    @AppStorage("wake.relative.delay") private var relativeDelay = 20
+    @AppStorage("ignido.wake.relative.delay") private var relativeDelay = 20
     private var relativeTarget: Date {
         Calendar.current.dateInterval(of:.minute,for:Date())!.start.addingTimeInterval(TimeInterval(max(1,min(720,relativeDelay))*60))
     }

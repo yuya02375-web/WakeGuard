@@ -264,6 +264,7 @@ final class AlarmStore: ObservableObject {
 
     func refreshSystemState() {
         if let x = try? AlarmManager.shared.alarms { applySystemAlarms(x) }
+        else { registrationSnapshotReady = false }
     }
     func beginForegroundAlarmSession(_ item: WakeAlarm, sourceSystemID: UUID, sourceAlreadyStopped: Bool) async {
         purgeLegacyEscapeGuards()
@@ -389,6 +390,16 @@ final class AlarmStore: ObservableObject {
 
     @Published private(set) var restoringRegistrations = false
     @Published private(set) var registrationSnapshotReady = false
+
+    var nextRegisteredAlarm: (WakeAlarm,Date)? {
+        guard authorizationState == .authorized, registrationSnapshotReady else { return nil }
+        let now = Date()
+        return alarms.compactMap { alarm -> (WakeAlarm,Date)? in
+            guard alarm.enabled, systemAlarmStates[alarm.id] == .scheduled,
+                  let date = alarm.nextFireDate(after:now) else { return nil }
+            return (alarm,date)
+        }.min { $0.1 < $1.1 }
+    }
 
     var missingRegistrations: [WakeAlarm] {
         guard authorizationState == .authorized, registrationSnapshotReady else { return [] }
