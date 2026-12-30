@@ -131,7 +131,7 @@ function readNextStrengthTarget(value) {
 
 function withNextStrengthTarget(plan) {
   const suggestion = data.nextStrengthTarget;
-  if (!plan || !suggestion || plan.programId || plan.slotId || !data.workouts.some(row => row.id === suggestion.sourceId)) return plan;
+  if (!plan || plan.manualPreview || !suggestion || plan.programId || plan.slotId || !data.workouts.some(row => row.id === suggestion.sourceId)) return plan;
   if (!plan.items.some(item => item.id === suggestion.exercise && (Number(item.weight) || 0) === suggestion.weight)) return plan;
   return { ...plan, items: plan.items.map(item => item.id === suggestion.exercise && (Number(item.weight) || 0) === suggestion.weight ?
     { ...item, target: suggestion.target } : item) };
@@ -1292,6 +1292,7 @@ function sessionView() {
         <div class="strength-set-options">
          ${ex.load ? `<label class="strength-weight-field"><span>使用重量（kg）</span><input id="weight-input" type="number"
           min="0" max="500" step="0.1" inputmode="decimal" value="${escape(input.weight ?? 0)}"></label>` : ""}
+         ${ex.load && ex.devices?.includes("barbell") && !draft.elapsedStart ? button("プレートの組み方","plate-guide",{kind:"ghost"}) : ""}
          ${previousWorking && !draft.elapsedStart ? button("前セットと同じ値を入力", "copy-last-set", { kind: "ghost" }) : ""}
          ${pastSet ? button(`<strong>前回の${pastSet.ordinal}セット目を入力</strong><small>${escape(setValue(ex, pastSet.set))} · ${displayDay(T.activityDay(pastSet.entry))}</small>`,
            "copy-prior-set", { kind: "ghost", extra: `data-key="${escape(setCommitKey(draft))}"` }) : ""}
@@ -1701,6 +1702,71 @@ function copyWorkoutSetValues(set, defaultWeight) {
 function exerciseRest(draft, item = currentItem(draft)) {
   const seconds = draft.exerciseRest?.[item.id];
   return Number.isInteger(seconds) && seconds >= 0 && seconds <= 3600 ? seconds : draft.rest;
+}
+
+function plateGuide() {
+  const draft=activeDraft();
+  if(!draft||draft.reviewing||draft.elapsedStart||!T.catalog[currentItem(draft).id].devices?.includes("barbell"))return;
+  const key=setCommitKey(draft);
+  const sizes=[25,20,15,10,5,2.5,1.25,1,0.5,0.25];
+  let saved={};
+  try{saved=JSON.parse(localStorage.getItem("replift.plates.v1"))??{};}catch{}
+  const bar=Number.isFinite(saved.bar)&&saved.bar>=0&&saved.bar<=100?saved.bar:20;
+  const pairs=sizes.map((size,i)=>Number.isInteger(saved.pairs?.[i])?Math.min(12,Math.max(0,saved.pairs[i])):size===20?6:size>1&&size<20?1:0);
+  const weight=$("#weight-input")?.valueAsNumber;
+  let actual=null;
+  openDialog("プレートの組み方",`<p class="form-note">バー込みの総重量から、左右に同じ枚数を付ける組み合わせを計算します。</p>
+    <div class="focus-fields">
+      <label><span>総重量 kg</span><input id="plate-goal" type="number" inputmode="decimal" min="0" max="500" required step="0.1" value="${Number.isFinite(weight)&&weight>0?weight:bar}"></label>
+      <label><span>バー kg</span><input id="plate-bar" type="number" inputmode="decimal" min="0" max="100" required step="0.1" value="${bar}"></label>
+    </div>
+    <div id="plate-result" class="pace-preview" aria-live="polite"></div>
+    <details><summary>使えるプレートを変更（片側の枚数）</summary>
+      <div class="plate-options">${sizes.map((size,i)=>`<label>${size} kg<input data-plate-pairs type="number" inputmode="numeric" min="0" max="12" step="1" required value="${pairs[i]}"></label>`).join("")}</div>
+    </details><p class="form-note">表示は片側分です。使用できる枚数を確認してください。設定はこの端末に保存します。</p>
+    ${button("この重量を入力","confirm",{kind:"primary"})}`, async()=>{
+      const live=activeDraft();
+      if(!live||key!==setCommitKey(live)||actual==null||pendingWorkoutSet||pendingWorkoutSave)return;
+      const current=dialog.querySelector("#plate-bar").valueAsNumber;
+      try{localStorage.setItem("replift.plates.v1",JSON.stringify({bar:current,pairs}));}catch{}
+      if(await updateWorkoutInput({weight:actual},true))closeDialog();
+    });
+  const fields=[...dialog.querySelectorAll("[data-plate-pairs]")];
+  const refresh=()=>{
+    const result=dialog.querySelector("#plate-result");
+    const apply=dialog.querySelector('[data-action="confirm"]');
+    actual=null;apply.disabled=true;
+    if(dialog.querySelector("input:invalid")){result.textContent="重量と枚数を確認してください。";return;}
+    const base=dialog.querySelector("#plate-bar").valueAsNumber;
+    const goal=dialog.querySelector("#plate-goal").valueAsNumber;
+    fields.forEach((field,i)=>pairs[i]=field.valueAsNumber);
+    const capacity=Math.round((goal-base)*10);
+    if(capacity<0){result.textContent="総重量がバーの重さを下回っています。";return;}
+    // Weights are tenths of a kilogram for a pair. Prefer fewer plates.
+    const dp=Array(capacity+1).fill(null);
+    dp[0]=[];
+    for(const [index,size] of sizes.entries()){
+      const step=Math.round(size*20);
+      for(let n=0;n<pairs[index];n++){
+        for(let sum=capacity;sum>=step;sum--){
+          const prev=dp[sum-step];
+          if(prev&&(!dp[sum]||dp[sum].length>prev.length+1))dp[sum]=[...prev,size];
+        }
+      }
+    }
+    let sum=capacity;
+    while(sum>0&&!dp[sum])sum--;
+    const selected=dp[sum];
+    const plates=sizes.map(size=>[size,selected.filter(value=>value===size).length]).filter(([,count])=>count);
+    actual=Math.round(base*10+sum)/10;
+    result.innerHTML=`<strong>${number(actual)} kg</strong><small>${sum===capacity?"指定した重量":"指定重量以下で最も近い組み合わせ"}</small>
+      <p>片側 ${number(sum/20,2)} kg　${selected.length}枚</p>
+      ${plates.map(([size,count])=>`<b class="plate-piece">${size} kg × ${count}</b>`).join("")||"バーのみ"}`;
+    apply.disabled=false;
+    apply.textContent=number(actual)+" kg を入力";
+  };
+  dialog.querySelectorAll("input").forEach(field=>field.addEventListener("input",refresh));
+  refresh();
 }
 
 function restPicker() {
@@ -3768,11 +3834,33 @@ globalThis.__repliftCloseDialog = () => {
   return false;
 };
 
+function exerciseSnapshot(ex){
+  if(ex.mobility)return "";
+  const sessions=data.workouts.filter(entry=>T.activityDay(entry)<=T.localDate())
+    .sort((a,b)=>Date.parse(b.date)-Date.parse(a.date))
+    .flatMap(entry=>{
+      const sets=entry.items.filter(item=>item.id===ex.id).flatMap(item=>item.sets.filter(T.workingSet));
+      return sets.length?[{entry,sets}]:[];
+    });
+  if(!sessions.length)return "";
+  const current=sessions[0];
+  const last=current.sets.at(-1);
+  const memo=current.sets.findLast(set=>set.note)?.note;
+  const weight=last.weight??0;
+  const best=usesSides(ex)?null:T.performance(ex.id,data.workouts,weight).best;
+  return `<section class="exercise-snapshot"><div><b>前回　${displayDay(T.activityDay(current.entry))}</b><small>${current.sets.length}セット</small></div>
+    <p>${current.sets.map(s=>escape(setValue(ex,s))).join(" ／ ")}</p>
+    ${best!=null?`<p>${ex.load?number(weight)+"kgでの":""}自己ベスト　<strong>${number(best)}${unit(ex)}</strong></p>`:""}
+    ${memo?`<p class="form-note">${escape(memo)}</p>`:""}
+    ${button("この種目の推移","history-exercise",{kind:"ghost",extra:`data-id="${escape(ex.id)}" data-weight="${number(weight)}"`})}</section>`;
+}
+
 function detail(id) {
   const ex = T.catalog[id];
   if (!ex) return;
   const isCurrent = view === "session" && activeDraft() && currentItem(activeDraft()).id === id;
   openDialog(escape(ex.name), `<p class="form-note">${escape(ex.group)} · ${escape(C.equipmentLabel(ex.id))}</p>
+    ${exerciseSnapshot(ex)}
     ${T.movementDiagram?.(id) ?? ""}
     <p>${escape(ex.description)}</p>
     <h3>フォームのポイント</h3>
@@ -4337,7 +4425,8 @@ async function confirmCoachSetup() {
 
 function startFocusSetup() {
   focusReturn = view === "train" ? "train" : "today";
-  focusDraft = { ...coachProfile(), readiness: todayReadiness() };
+  focusPlan = null;
+  focusDraft = { ...coachProfile(), ...resolvedTodayOptions(), readiness: todayReadiness(), minutes: null };
   go("focus");
 }
 
@@ -4345,23 +4434,109 @@ function focusView() {
   const values = focusDraft ?? coachProfile();
   return `<div class="work-screen-head">${button("戻る", "focus-exit", { kind: "ghost" })}</div>
     ${titleBlock("今日の筋トレ", "")}<form class="setup-form" data-form="focus">
+    ${select("primaryGoal","今日の目的",C.goalNames,values.primaryGoal)}
     ${selectionFields(values)}${select("readiness", "今日の調子", readinessNames, values.readiness)}
+    ${timeField(values)}
     <p class="field-error" data-field-error="form" role="alert" hidden></p>
-    <div id="focus-menu"></div><div class="screen-actions"><button class="button primary" type="submit">メニューを見る</button></div></form>`;
+    <div class="screen-actions"><button class="button primary" type="submit">メニューを組む</button></div></form><div id="focus-menu"></div>`;
 }
 
 let focusPlan = null;
 function previewFocus(form) {
   const values = readSetupFields(form);
-  const options = { ...coachProfile(), regions: values.regions, devices: values.devices, regionMode: values.regionMode, readiness: values.readiness };
+  const options = { ...coachProfile(), primaryGoal:values.primaryGoal, minutes:values.minutes, regions: values.regions,
+    devices: values.devices, regionMode: values.regionMode, readiness: values.readiness };
   focusDraft = options;
   if (values.regionMode === "only" && !values.regions.length) return showFieldError(form, "regions", "鍛えたい部位を1つ以上選んでください。");
-  focusPlan = C.buildToday(options, { readiness: values.readiness }, data.workouts);
+  focusPlan = withNextStrengthTarget(C.buildToday(options, { readiness: values.readiness, expandedCatalog:true, balanceRecent:true }, data.workouts));
+  focusPlan = {...focusPlan,manualPreview:true};
   if (!focusPlan.items.length) return showFieldError(form, "form", "今の条件で選べる種目がありません。部位または器具を変更してください。");
-  const menu = $("#focus-menu");
-  menu.innerHTML = `<section class="plan-section"><h2>今日のメニュー</h2><div class="exercise-list">${workoutList(focusPlan.items)}</div>
-    ${button("このメニューで始める", "focus-start", { kind: "primary", glyph: "play" })}</section>`;
-  menu.scrollIntoView({ block: "start" });
+  renderFocusPlan();
+  $("#focus-menu").scrollIntoView({block:"start"});
+}
+
+function renderFocusPlan(){
+  const menu=$("#focus-menu");
+  if(!menu||!focusPlan)return;
+  const items=focusPlan.items;
+  const prescribed=C.availableExercises(focusDraft,{includeMobility:focusDraft.primaryGoal==="mobility"})
+    .filter(ex=>Boolean(ex.mobility)===(focusDraft.primaryGoal==="mobility") && !items.some(item=>item.id===ex.id));
+  const itemOptions=ex=>`<option value="${escape(ex.id)}">${escape(ex.name)} · ${escape(C.equipmentLabel(ex.id))}</option>`;
+  const field=(label,name,value,min,max,step=1)=>`<label><span>${label}</span><input data-field="${name}" type="number" min="${min}" max="${max}" step="${step}" inputmode="${step===1?"numeric":"decimal"}" value="${escape(value)}" required></label>`;
+  menu.innerHTML=`<section class="focus-editor">
+    <div class="load-heading"><h2>今日のメニュー</h2><span>${escape(C.goalNames[focusDraft.primaryGoal]??"")}</span></div>
+    <p class="form-note">今日の分だけ調整できます。プロフィールはそのままです。</p>
+    ${items.map((item,i)=>{
+      const ex=T.catalog[item.id];
+      const alternatives=prescribed.filter(other=>other.region===ex.region);
+      const change=(label,dir,disabled)=>`<button type="button" data-order="${dir}" ${disabled?"disabled":""} aria-label="${escape(ex.name)}を${label}">${label}</button>`;
+      return `<div class="focus-row" data-focus-index="${i}">
+        <div class="focus-name"><b>${String(i+1).padStart(2,"0")}</b>${button(escape(ex.name),"detail",{kind:"ghost",extra:`data-id="${escape(item.id)}"`})}</div>
+        <div class="focus-fields">${field("セット","sets",item.sets,1,C.MAX_SETS)}
+          ${field(ex.unit==="sec"?"秒数":usesSides(ex)?"片側の回数":"回数","target",item.target,1,C.MAX_TARGET)}
+          ${ex.load?field("重量 kg","weight",item.weight??0,0,500,0.1):""}</div>
+        <div class="focus-reorder">${change("上へ",-1,i===0)}${change("下へ",1,i===items.length-1)}${change("外す",0,items.length===1)}</div>
+        ${alternatives.length?`<select aria-label="${escape(ex.name)}の入れ替え" data-substitute><option value="">同じ部位の種目に替える</option>${alternatives.map(itemOptions).join("")}</select>`:""}
+      </div>`;
+    }).join("")}
+    ${prescribed.length && items.length<C.MAX_ITEMS ? `<select aria-label="種目を追加" data-add-focus><option value="">＋ 種目を追加</option>${prescribed.map(itemOptions).join("")}</select>`:""}
+    <div class="focus-fields">${field("休憩（秒）","rest",focusPlan.rest,0,3600)}</div>
+    <p class="focus-estimate" aria-live="polite"></p>
+    ${button("このメニューで始める","focus-start",{kind:"primary",glyph:"play"})}
+    ${button("マイメニューに保存する","focus-save",{kind:"ghost"})}
+    </section>`;
+  const estimate=()=>{
+    const bad=menu.querySelector("input:invalid");
+    menu.querySelector(".focus-estimate").textContent=bad?"入力した数値を確認してください":menuEstimate(items,focusPlan.rest);
+    for(const btn of menu.querySelectorAll('[data-action="focus-start"],[data-action="focus-save"]')) btn.disabled=Boolean(bad);
+  };
+  const replace=(id,index)=>{
+    const ex=prescribed.find(x=>x.id===id);
+    if(!ex)return;
+    const source=items[index];
+    const reference=latestWorkoutSetReference(ex,null,()=>true);
+    const last=reference?.sets?.[0];
+    const amount=ex.mobility?ex.base:ex.unit==="sec"?last?.seconds:usesSides(ex)?Math.min(last?.left??0,last?.right??0):last?.reps;
+    const target=Math.min(C.MAX_TARGET,Math.max(1,amount||ex.base||1));
+    items.splice(index,source?1:0,{id,sets:source?.sets??1,target,weight:ex.load?last?.weight??0:0});
+    renderFocusPlan();
+  };
+  menu.oninput=event=>{
+    const input=event.target;
+    if(!input.matches("input[data-field]"))return;
+    const field=input.dataset.field;
+    if(input.validity.valid){
+      if(field==="rest")focusPlan.rest=input.valueAsNumber;
+      else {
+        const item=items[Number(input.closest("[data-focus-index]").dataset.focusIndex)];
+        item[field]=input.valueAsNumber;
+        if(field==="target"){delete item.targetMin;delete item.targetMax;}
+      }
+    }
+    estimate();
+  };
+  menu.onchange=event=>{
+    const select=event.target;
+    if(!select.matches("select")||!select.value)return;
+    const invalid=menu.querySelector("input:invalid");
+    if(invalid){select.value="";invalid.reportValidity();return;}
+    const row=select.closest("[data-focus-index]");
+    replace(select.value,row?Number(row.dataset.focusIndex):items.length);
+  };
+  menu.onclick=event=>{
+    const btn=event.target.closest("button[data-order]");
+    if(!btn)return;
+    const invalid=menu.querySelector("input:invalid");
+    if(invalid){invalid.reportValidity();return;}
+    const i=Number(btn.closest("[data-focus-index]").dataset.focusIndex);
+    const by=Number(btn.dataset.order);
+    if(by===0 && items.length===1)return;
+    const [item]=items.splice(i,1);
+    if(by)items.splice(i+by,0,item);
+    renderFocusPlan();
+    menu.querySelectorAll(".focus-name button")[Math.min(items.length-1,i+by)]?.focus();
+  };
+  estimate();
 }
 
 function coachSchedule() {
@@ -4961,6 +5136,7 @@ const actions = {
   "copy-prior-set": copyPriorWorkoutSet,
   "move-exercise": moveToExercise,
   "rest-picker": restPicker,
+  "plate-guide": plateGuide,
   "defer-exercise": deferExercise,
   "request-rest-notice": () => nativeApp?.requestReminderPermissions?.(),
   "coach-setup": startCoachSetup,
@@ -4974,6 +5150,11 @@ const actions = {
   "focus-setup": startFocusSetup,
   "focus-exit": () => go(focusReturn),
   "focus-start": () => beginSession(focusPlan),
+  "focus-save": () => {
+    if(!focusPlan?.items?.length)return;
+    if(currentRoutines().length>=C.MAX_ROUTINES)return notify("マイメニューの保存上限に達しました。");
+    editRoutine({id:newId(),name:focusPlan.title,rest:focusPlan.rest,mode:"straight",items:focusPlan.items.map(item=>({...item}))});
+  },
   "undo-adjustments": undoAdjustments,
   "coach-schedule": coachSchedule,
   "coach-move": ({ id }) => coachMove(id),
@@ -5145,7 +5326,7 @@ const actions = {
   },
   "current-record-month": () => { historyMonth=null;paint(); },
   "history-day": ({ day }) => openRecordDay(day),
-  "history-exercise": ({ id }) => historyExercise(id),
+  "history-exercise": ({ id, weight }) => historyExercise(id, weight == null ? undefined : Number(weight)),
   record: ({ type, id }) => openRecord(type, id),
   "record-source": ({ type, id, ...evidence }) => openRecord(type, id, evidence),
   "edit-record": ({ type, id }) => editRecord(type, id),
@@ -5169,7 +5350,7 @@ document.addEventListener("input", (event) => {
   if (input.form?.dataset.form === "coach-setup") updateCoachSetupPreview(input.form);
   if (input.form?.dataset.form === "focus") {
     const values = readSetupFields(input.form);
-    focusDraft = { ...focusDraft, regions: values.regions, regionMode: values.regionMode, devices: values.devices, readiness: values.readiness };
+    focusDraft = { ...focusDraft, primaryGoal:values.primaryGoal,minutes:values.minutes, regions: values.regions, regionMode: values.regionMode, devices: values.devices, readiness: values.readiness };
     focusPlan = null;
     $("#focus-menu").replaceChildren();
   }

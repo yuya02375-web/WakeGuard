@@ -21,7 +21,7 @@
         data.entries.push({ ...entry, type });
         if (type === "workout") {
           data.workouts += 1;
-          data.sets += entry.items.reduce((sum, item) => sum + item.sets.filter(set => set.kind !== "warmup").length, 0);
+          data.sets += entry.items.reduce((sum, item) => sum + (training.catalog[item.id]?.mobility ? 0 : item.sets.filter(training.workingSet).length), 0);
         } else {
           data.runs += 1;
           data.distance += Number(entry.distance) || 0;

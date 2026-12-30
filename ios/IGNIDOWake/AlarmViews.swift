@@ -54,6 +54,36 @@ struct AlarmListView: View {
     @State private var showingAdd = false
     @State private var showingSettings = false
     @State private var pendingRemoval: WakeAlarm?
+    @State private var alarmQuery = ""
+    @State private var filter: Filter = .all
+
+    private enum Filter: String, CaseIterable {
+        case all = "すべて", enabled = "オン", disabled = "オフ", fixed = "日付指定"
+        case repeatDays = "繰り返し", once = "日付なしの1回", challenge = "ミッションあり", snoozing = "スヌーズ中"
+    }
+
+    private var visibleAlarms: [WakeAlarm] {
+        let words = alarmQuery.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let now = Date()
+        return store.alarms.filter { alarm in
+            switch filter {
+            case .all: break
+            case .enabled: if !alarm.enabled { return false }
+            case .disabled: if alarm.enabled { return false }
+            case .fixed: if alarm.fixedDate == nil { return false }
+            case .repeatDays: if alarm.weekdays.isEmpty { return false }
+            case .once: if !alarm.weekdays.isEmpty || alarm.fixedDate != nil { return false }
+            case .challenge: if alarm.mission == .none { return false }
+            case .snoozing: if !store.isSystemAlarmSnoozing(id: alarm.id) { return false }
+            }
+            let text = [alarm.label, alarm.timeText, alarm.timeText.replacingOccurrences(of: ":", with: ""),alarm.repeatText].joined(separator: " ")
+            return words.allSatisfy { text.localizedCaseInsensitiveContains($0) }
+        }.sorted { left, right in
+            let a = left.enabled ? left.nextFireDate(after: now) ?? .distantFuture : .distantFuture
+            let b = right.enabled ? right.nextFireDate(after: now) ?? .distantFuture : .distantFuture
+            return a == b ? left.timeText < right.timeText : a < b
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -118,7 +148,25 @@ struct AlarmListView: View {
                         .listRowBackground(IgnidoTheme.surface)
                     }
                     Section {
-                        ForEach(store.alarms) { alarm in
+                        let shown = visibleAlarms
+                        if store.alarms.count > 1 || !alarmQuery.isEmpty || filter != .all {
+                            HStack {
+                                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                                TextField("名前・時刻で検索",text: $alarmQuery)
+                                    .autocorrectionDisabled()
+                                if !alarmQuery.isEmpty {
+                                    Button { alarmQuery = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                        .buttonStyle(.borderless).accessibilityLabel("検索をクリア")
+                                }
+                            }
+                            Picker("表示するアラーム （\(shown.count)件）",selection: $filter) {
+                                ForEach(Filter.allCases, id: \.self) { type in Text(type.rawValue).tag(type) }
+                            }
+                            if shown.isEmpty {
+                                Button("絞り込みを解除") { filter = .all; alarmQuery = "" }
+                            }
+                        }
+                        ForEach(shown) { alarm in
                             VStack(spacing: 0) {
                                 NavigationLink {
                                     AlarmEditorView(existing: alarm)

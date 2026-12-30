@@ -49,7 +49,8 @@ public class ClockActivity extends Activity {
     private String mode = "world";
     private final LinkedHashMap<String, WorldRow> worldRows = new LinkedHashMap<>();
 
-    private TextView stopwatchDisplay, stopwatchStateHint, lapList;
+    private TextView stopwatchDisplay, stopwatchStateHint, lapList, lapStats;
+    private Button copySplits;
     private Button stopwatchStartPause, stopwatchLapReset, stopwatchImport, stopwatchLapImport;
     private FrameLayout stopwatchStage;
     private ClockFaceActivity.AnalogFace stopwatchAnalog;
@@ -1014,6 +1015,17 @@ public class ClockActivity extends Activity {
         stopwatchImport=Ui.button(this,"時間記録に追加",false);stopwatchImport.setOnClickListener(v->importStoppedStopwatch());importRow.addView(stopwatchImport,new LinearLayout.LayoutParams(0,Ui.dp(this,48),1));
         stopwatchLapImport=Ui.ghostButton(this,"ラップから追加");stopwatchLapImport.setOnClickListener(v->showLapImportPicker());importRow.addView(stopwatchLapImport,new LinearLayout.LayoutParams(0,Ui.dp(this,48),1));body.addView(importRow);
         Button timeLog=Ui.ghostButton(this,"時間記録を開く");timeLog.setOnClickListener(v->startActivity(new Intent(this,TimeLogActivity.class)));LinearLayout.LayoutParams tlp=new LinearLayout.LayoutParams(-1,Ui.dp(this,48));tlp.setMargins(0,Ui.dp(this,4),0,0);body.addView(timeLog,tlp);
+        lapStats=text("",15,Ui.TEXT);
+        lapStats.setTypeface(Typeface.DEFAULT_BOLD);
+        body.addView(lapStats,Ui.gapTop(this,14));
+        copySplits=Ui.ghostButton(this,lapLanguage("ラップ一覧をコピー","Copy all laps","랩 복사"));
+        copySplits.setOnClickListener(v->{
+            android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+            if(clipboard==null||lapList==null)return;
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("IGNIDO Wake",lapStats.getText()+"\n"+lapList.getText()));
+            if(android.os.Build.VERSION.SDK_INT<33)Toast.makeText(this,lapLanguage("コピーしました","Copied","복사했습니다"),Toast.LENGTH_SHORT).show();
+        });
+        body.addView(copySplits,Ui.gapTop(this,6));
         lapList=text("",15,Ui.MUTED); lapList.setTypeface(Typeface.MONOSPACE); lapList.setPadding(0,Ui.dp(this,18),0,Ui.dp(this,8)); body.addView(lapList); renderLaps();
         applyStopwatchFaceMode();updateStopwatch();
     }
@@ -1042,7 +1054,24 @@ public class ClockActivity extends Activity {
         updateStopwatch(); syncStopwatchNotification(); try{WidgetSuite.refreshAll(this);}catch(Throwable ignored){}
     }
 
+    private String lapLanguage(String ja,String en,String ko){
+        String lang=I18n.language(this);
+        return "ko".equals(lang)?ko:"en".equals(lang)?en:ja;
+    }
+
     private void lapOrReset() {
+        if(!p().getBoolean(KEY_SW_RUNNING,false)&&!loadLaps().isEmpty()){
+            Ui.dialogBuilder(this).setTitle(lapLanguage("ラップも消去しますか？","Clear all laps?","랩 기록도 지울까요?"))
+                .setMessage(lapStats.getText())
+                .setNegativeButton(android.R.string.cancel,null)
+                .setPositiveButton(I18n.tr(this,"リセット"),(d,w)->{if(!p().getBoolean(KEY_SW_RUNNING,false))applyLapOrReset();})
+                .show();
+            return;
+        }
+        applyLapOrReset();
+    }
+
+    private void applyLapOrReset() {
         android.content.SharedPreferences sp = p();
         if (sp.getBoolean(KEY_SW_RUNNING,false)) {
             ArrayList<Long> laps = loadLaps(); laps.add(stopwatchElapsed()); saveLaps(laps);
@@ -1096,9 +1125,21 @@ public class ClockActivity extends Activity {
             long split=laps.get(i)-(i==0?0:laps.get(i-1));
             if(split>0 && split<fastestTime){fastestTime=split;fastest=i;}
         }
+        copySplits.setVisibility(laps.isEmpty()?View.GONE:View.VISIBLE);
+        lapStats.setVisibility(laps.isEmpty()?View.GONE:View.VISIBLE);
+        if(!laps.isEmpty()){
+            long average=laps.get(laps.size()-1)/laps.size();
+            lapStats.setText(lapLanguage("平均  ","Average  ","평균  ")+formatStopwatch(average)+"\n"+
+                I18n.tr(this,"最速")+"  "+formatStopwatch(fastest<0?0:fastestTime)+"  ·  #"+(fastest<0?1:fastest+1));
+        }
         for(int i=laps.size()-1;i>=0;i--){
             long total=laps.get(i), split=total-(i==0?0:laps.get(i-1));
             rows.append(I18n.tr(this,"ラップ "+(i+1))).append("  ").append(formatStopwatch(split));
+            if(i>0){
+                long prior=laps.get(i-1)-(i>1?laps.get(i-2):0L);
+                long diff=split-prior;
+                rows.append("\n").append(lapLanguage("前周差 ","Change ","직전 랩 대비 ")).append(diff>0?"+":diff<0?"−":"±").append(formatStopwatch(Math.abs(diff)));
+            }
             if(i==fastest && laps.size()>1) rows.append("  ").append(I18n.tr(this,"最速"));
             rows.append('\n').append(I18n.tr(this,"合計")).append("  ").append(formatStopwatch(total)).append("\n\n");
         }
@@ -1402,7 +1443,10 @@ public class ClockActivity extends Activity {
         LinearLayout controls=new LinearLayout(this);controls.setGravity(Gravity.CENTER_VERTICAL);controls.setPadding(0,Ui.dp(this,4),0,0);
         if(preset&&!e.running){TextView use=timerTextAction("今すぐ開始",14,Ui.ACCENT);use.setOnClickListener(v->startPreset(e.id));controls.addView(use);}
         else{String startText=e.running?"一時停止":(e.finished()?"もう一度":(e.remainingMs<e.durationMs?"再開":"スタート"));TextView startPause=timerTextAction(startText,14,Ui.ACCENT);startPause.setOnClickListener(v->toggleTimer(e.id));controls.addView(startPause);}
-        if(!preset||e.running){TextView plus=timerTextAction("＋1分",14,Ui.TEXT);plus.setOnClickListener(v->addMinute(e.id));controls.addView(plus);}
+        if(!preset||e.running){TextView plus=timerTextAction("＋1分",14,Ui.TEXT);plus.setOnClickListener(v->extendCountdown(e.id,60000L));
+            plus.setOnLongClickListener(v->{chooseExtension(e.id);return true;});
+            plus.setContentDescription(lapLanguage("1分延長。長押しで延長時間を選ぶ","Add one minute. Hold for options.","1분 연장. 길게 눌러 시간 선택"));
+            controls.addView(plus);}
         row.addView(controls);LinearLayout.LayoutParams rowLp=Ui.cardParams(this);rowLp.setMargins(0,0,0,Ui.dp(this,10));destination.addView(row,rowLp);
     }
 
@@ -1721,9 +1765,20 @@ public class ClockActivity extends Activity {
         renderTimers();
     }
 
-    private void addMinute(long id) {
-        TimerStore.Entry e=TimerStore.find(this,id);if(e==null)return;e.durationMs+=60000L;
-        if(e.running){e.endMs+=60000L;e.remainingMs=e.remaining();TimerReceiver.schedule(this,id,e.endMs);}else if(e.finished())e.remainingMs=60000L;else e.remainingMs+=60000L;
+    private void chooseExtension(long id){
+        long[] seconds={10,15,30,45,60,90,120,180,300,600};
+        String[] options=new String[seconds.length];
+        for(int i=0;i<options.length;i++)options[i]="＋ "+durationLabel(seconds[i]*1000L);
+        Ui.dialogBuilder(this).setTitle(lapLanguage("タイマーを延長","Extend timer","타이머 연장"))
+            .setItems(options,(d,index)->extendCountdown(id,seconds[index]*1000L))
+            .setNegativeButton(android.R.string.cancel,null).show();
+    }
+
+    private void extendCountdown(long id,long delta) {
+        TimerStore.Entry e=TimerStore.find(this,id);if(e==null)return;
+        boolean ended=e.finished();
+        e.durationMs+=delta;
+        if(e.running){e.endMs+=delta;e.remainingMs=e.remaining();TimerReceiver.schedule(this,id,e.endMs);}else if(ended)e.remainingMs=delta;else e.remainingMs+=delta;
         TimerStore.update(this,e);renderTimers();
     }
 

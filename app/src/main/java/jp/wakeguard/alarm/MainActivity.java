@@ -23,6 +23,8 @@ public class MainActivity extends Activity {
     private android.widget.GridLayout tileGrid;
     private int tileColumnCount=2;
     private int shownAlarms;
+    private int scheduleFilter;
+    private String alarmQuery="";
     private TextView nextText,nextMeta;
     private Button tomorrowAction;
     private LinearLayout dayStrip;
@@ -60,6 +62,8 @@ public class MainActivity extends Activity {
             pendingDay = b.getLong("pendingDay");
             templateId = b.getLong("templateId",-1);
             shownAlarms = b.getInt("shownAlarms");
+            scheduleFilter=b.getInt("scheduleFilter");
+            alarmQuery=b.getString("alarmQuery","");
             if (b.containsKey("agendaReturnDay")) agendaReturnDay = LocalDate.ofEpochDay(b.getLong("agendaReturnDay"));
             openEditorAfterNotificationPermission = b.getBoolean("addingAlarm");
         }
@@ -410,6 +414,8 @@ public class MainActivity extends Activity {
         state.putLong("pendingDay", pendingDay);
         state.putLong("templateId", templateId);
         state.putInt("shownAlarms", shownAlarms);
+        state.putInt("scheduleFilter",scheduleFilter);
+        state.putString("alarmQuery",alarmQuery);
         if (agendaReturnDay != null) state.putLong("agendaReturnDay", agendaReturnDay.toEpochDay());
         state.putBoolean("addingAlarm", openEditorAfterNotificationPermission);
         super.onSaveInstanceState(state);
@@ -604,6 +610,23 @@ public class MainActivity extends Activity {
         addAlarmFilter(filters,1,localized("オン","On","켜짐"));
         addAlarmFilter(filters,2,localized("オフ","Off","꺼짐"));
         list.addView(filters,Ui.gapTop(this,8));
+        boolean filtered=!alarmQuery.isEmpty()||scheduleFilter!=0;
+        if(alarms.size()>2 || filtered){
+            LinearLayout tools=Ui.row(this);
+            String label=filtered?scheduleLabels()[scheduleFilter]+(alarmQuery.isEmpty()?"":"  ·  "+alarmQuery):localized("名前・時刻・種類で探す","Find by name, time or type","이름·시간·유형으로 찾기");
+            Button find=Ui.ghostButton(this,label);
+            find.setSingleLine(true);
+            find.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            find.setOnClickListener(v->searchAlarms());
+            tools.addView(find,new LinearLayout.LayoutParams(0,-2,1));
+            if(filtered){
+                Button reset=Ui.ghostButton(this,localized("解除","Clear","초기화"));
+                reset.setOnClickListener(v->{scheduleFilter=0;alarmQuery="";render();});
+                tools.addView(reset);
+            }
+            list.addView(tools,Ui.gapTop(this,5));
+        }
+        if(filtered)alarms.removeIf(entry->!matchesAlarm(entry,alarmQuery,scheduleFilter));
         if(shownAlarms != 0) alarms.removeIf(alarm -> alarm.enabled != (shownAlarms == 1));
         if(alarms.isEmpty()){
             list.addView(Ui.text(this,localized("この条件のアラームはありません","No matching alarms","해당하는 알람이 없습니다"),15,Ui.MUTED),Ui.gapTop(this,12));
@@ -621,6 +644,67 @@ public class MainActivity extends Activity {
         }
         tileGrid=null;
         for(AlarmStore.Entry e:alarms)addAlarmRow(e);
+    }
+
+    private String[] scheduleLabels(){
+        return new String[]{localized("すべての種類","All types","전체 유형"),localized("日付指定","Dated","날짜 지정"),
+            localized("繰り返し","Repeating","반복"),localized("日付なしの1回","Once","한 번"),
+            localized("ミッションあり","Mission","미션"),localized("スヌーズ中","Snoozed","다시 알림 중")};
+    }
+
+    private boolean matchesAlarm(AlarmStore.Entry e,String text,int kind){
+        if(kind==1 && e.calendarDay<=0 || kind==2 && e.oneShot() || kind==3 && (!e.oneShot()||e.calendarDay>0)
+            ||kind==4 && "NONE".equals(AlarmStore.normalizeMission(e.missionType))
+            ||kind==5 && !renderedSnoozes.containsKey(e.id))return false;
+        if(text.isEmpty())return true;
+        String time=String.format(Locale.ROOT,"%02d:%02d",e.hour,e.minute);
+        String haystack=(e.label+" "+time+" "+time.replace(":","")+" "+scheduleLabel(e)).toLowerCase(Locale.ROOT);
+        for(String word:text.toLowerCase(Locale.ROOT).split("[\\s　]+"))if(!haystack.contains(word))return false;
+        return true;
+    }
+
+    private void searchAlarms(){
+        LinearLayout content=Ui.card(this);
+        EditText query=new EditText(this);
+        query.setSingleLine(true);
+        query.setHint(localized("名前、07:30、0730","Name, 07:30, 0730","이름, 07:30, 0730"));
+        query.setText(alarmQuery);
+        query.setSelection(query.length());
+        Ui.styleInput(query,this,Ui.SURFACE_2,12);
+        content.addView(query);
+        RadioGroup group=new RadioGroup(this);
+        String[] labels=scheduleLabels();
+        for(int i=0;i<labels.length;i++){
+            RadioButton option=new RadioButton(this);
+            option.setId(100+i);
+            option.setText(labels[i]);option.setTextColor(Ui.TEXT);
+            option.setMinHeight(Ui.dp(this,44));
+            group.addView(option);
+        }
+        group.check(100+scheduleFilter);
+        content.addView(group);
+        TextView count=Ui.text(this,"",14,Ui.ACCENT_2);
+        content.addView(count,Ui.gapTop(this,8));
+        List<AlarmStore.Entry> all=AlarmProfiles.all(this);
+        Runnable refresh=()->{
+            String phrase=query.getText().toString().trim();
+            long hits=all.stream().filter(item->matchesAlarm(item,phrase,group.getCheckedRadioButtonId()-100)).count();
+            count.setText(agendaCount(hits));
+        };
+        query.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int a,int b,int c){}
+            public void onTextChanged(CharSequence s,int a,int b,int c){}
+            public void afterTextChanged(android.text.Editable s){refresh.run();}
+        });
+        group.setOnCheckedChangeListener((g,id)->refresh.run());refresh.run();
+        ScrollView scroll=new ScrollView(this);scroll.addView(content);
+        Ui.dialogBuilder(this).setTitle(localized("アラームを探す","Find alarms","알람 찾기")).setView(scroll)
+            .setNegativeButton(android.R.string.cancel,null)
+            .setNeutralButton(localized("リセット","Reset","초기화"),(d,w)->{scheduleFilter=0;shownAlarms=0;alarmQuery="";render();})
+            .setPositiveButton(localized("表示","Show","보기"),(d,w)->{
+                alarmQuery=query.getText().toString().trim();scheduleFilter=group.getCheckedRadioButtonId()-100;
+                shownAlarms=0;render();
+            }).show();
     }
 
     private void addAlarmFilter(LinearLayout filters, int value, String label){

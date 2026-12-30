@@ -142,7 +142,34 @@ private struct FullTimerView: View {
     }
 }
 
+private struct LapStatsView: View {
+    let laps: [StopwatchLap]
+    @State private var copied = false
+
+    var body: some View {
+        let average = laps.reduce(0.0) { $0 + $1.lap } / Double(max(1,laps.count))
+        let fastest = laps.min { $0.lap < $1.lap }
+        VStack(alignment: .leading,spacing: 6) {
+            Text("平均　"+formatStopwatch(average)).monospacedDigit()
+            if let fastest {
+                Text("最速　"+formatStopwatch(fastest.lap)+"  ·  #"+String(fastest.index))
+                    .monospacedDigit().foregroundStyle(IgnidoTheme.ember)
+            }
+            Button {
+                let rows = laps.map { lap in
+                    String(lap.index)+"\t"+formatStopwatch(lap.lap)+"\t"+formatStopwatch(lap.total)
+                }
+                UIPasteboard.general.string = (["ラップ\t区間\t合計"] + rows).joined(separator:"\n")
+                copied = true
+            } label: {
+                Label(copied ? "コピーしました" : "ラップ一覧をコピー", systemImage: copied ? "checkmark" : "doc.on.doc")
+            }.buttonStyle(.bordered)
+        }.onChange(of: laps.count) { _,_ in copied = false }
+    }
+}
+
 struct StopwatchView: View {
+    @State private var resetPrompt = false
     @EnvironmentObject private var store: StopwatchStore
     @State private var displayMode = 0
     @State private var fullScreen = false
@@ -168,7 +195,13 @@ struct StopwatchView: View {
                 HStack(spacing: 14) {
                     Button(store.running ? "停止" : (store.accumulated > 0 ? "再開" : "開始")) { store.toggle() }.buttonStyle(.borderedProminent)
                     Button("ラップ") { store.lap() }.buttonStyle(.bordered).disabled(!store.running)
-                    Button("リセット") { store.reset() }.buttonStyle(.bordered)
+                    Button("リセット") {
+                        if store.running || !store.laps.isEmpty { resetPrompt = true } else { store.reset() }
+                    }.buttonStyle(.bordered)
+                    .confirmationDialog("計測とラップをリセットしますか？",isPresented:$resetPrompt,titleVisibility:.visible) {
+                        Button("リセット",role:.destructive) { store.reset() }
+                        Button("取消",role:.cancel) {}
+                    }
                 }
 
                 HStack(spacing: 10) {
@@ -189,11 +222,17 @@ struct StopwatchView: View {
                 }
 
                 List {
+                    if !store.laps.isEmpty { LapStatsView(laps: store.laps) }
                     ForEach(store.laps.reversed()) { lap in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(AppText.format("ラップ %d", lap.index))
                                 Text(formatStopwatch(lap.lap)).monospacedDigit()
+                                if lap.index >= 2, store.laps.indices.contains(lap.index-2) {
+                                    let delta = lap.lap - store.laps[lap.index-2].lap
+                                    Text("前周差 " + (delta<0 ? "−" : delta>0 ? "+" : "±") + formatStopwatch(abs(delta)))
+                                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
                             }
                             Spacer()
                             Text(formatStopwatch(lap.total)).monospacedDigit().foregroundStyle(.secondary)

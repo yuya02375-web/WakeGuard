@@ -380,7 +380,15 @@ private struct TimerRowV186: View {
                                 .tint(IgnidoTheme.ember)
                         }
 
-                        Button("+1分") { Task { await store.addTime(item, seconds: 60) } }
+                        Menu {
+                            ForEach([10,15,30,45,60,90,120,180,300,600],id: \.self) { amount in
+                                Button(amount % 60 == 0 ? "+\(amount / 60)分" : "+\(amount)秒") {
+                                    Task { await store.addTime(item,seconds: TimeInterval(amount)) }
+                                }
+                            }
+                        } label: {
+                            Label("+1分",systemImage:"chevron.down")
+                        } primaryAction: { Task { await store.addTime(item,seconds:60) } }
                             .buttonStyle(.bordered)
                             .tint(IgnidoTheme.ember)
 
