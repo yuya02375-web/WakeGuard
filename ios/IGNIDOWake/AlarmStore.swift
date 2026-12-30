@@ -356,13 +356,35 @@ final class AlarmStore: ObservableObject {
         defaults.set(true, forKey: v193MigrationKey)
     }
 
-    func restoreMissingEnabledAlarms() async {
-        guard authorizationState == .authorized else { return }
-        refreshSystemState()
-        for item in alarms where item.enabled && systemAlarmStates[item.id] == nil {
-            await schedule(item, replacingExisting: false)
+    @Published private(set) var restoringRegistrations = false
+    @Published private(set) var registrationSnapshotReady = false
+
+    var missingRegistrations: [WakeAlarm] {
+        guard authorizationState == .authorized, registrationSnapshotReady else { return [] }
+        let now = Date()
+        return alarms.filter { alarm in
+            alarm.enabled && systemAlarmStates[alarm.id] == nil && alarm.nextFireDate(after: now) != nil
         }
-        refreshSystemState()
+    }
+
+    func restoreMissingEnabledAlarms() async {
+        guard authorizationState == .authorized, !restoringRegistrations else { return }
+        restoringRegistrations = true
+        defer { restoringRegistrations = false }
+        do {
+            applySystemAlarms(try AlarmManager.shared.alarms)
+            let missing = missingRegistrations.map(\.id)
+            for id in missing {
+                guard let current = alarm(id: id), current.enabled, current.nextFireDate() != nil else { continue }
+                let registered = try AlarmManager.shared.alarms
+                guard !registered.contains(where: { $0.id == id }) else { continue }
+                await schedule(current, replacingExisting: false)
+            }
+            applySystemAlarms(try AlarmManager.shared.alarms)
+        } catch {
+            registrationSnapshotReady = false
+            lastError = error.localizedDescription
+        }
     }
 
     func reloadFromBackupAndReschedule() async {
@@ -407,6 +429,7 @@ final class AlarmStore: ObservableObject {
 
     private func applySystemAlarms(_ incoming: [Alarm]) {
         systemAlarmStates = Dictionary(uniqueKeysWithValues: incoming.map { ($0.id, $0.state) })
+        registrationSnapshotReady = true
     }
 
     private func cancelScheduling(for id: UUID) async {

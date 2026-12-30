@@ -634,6 +634,7 @@ function todayView() {
           ${!scheduledRun ? button(selectedPlace() ? escape(selectedPlace().name) : "場所を変える", "today-place", { kind: "ghost", glyph: "pin" }) : ""}
           ${complete && !program ? button(plan?.items.length ? "このメニューを始める" : "筋トレを追加", "start-plan", { kind: "ghost", glyph: "add" }) : ""}
         </div>` : ""}
+        ${!draft&&!run&&!scheduledRun&&!restDay&&!complete ? button("目的・部位から組み直す","focus-setup",{kind:"ghost"}) : ""}
         ${showShort || previous ? `<div class="home33-start-options" aria-label="始め方を選ぶ">
           ${showShort ? `<div class="home33-option"><p>${shortItems.map(item => escape(T.catalog[item.id].name)).join("・")}を各1セット</p>${button("短縮版で始める", "start-plan-short", { kind: "ghost" })}</div>` : ""}
           ${previous ? `<div class="home33-option"><p>${escape(previous.name)} · ${previous.items.length}種目</p>${button("前回と同じ", "routine-previous", { kind: "ghost" })}</div>` : ""}
@@ -643,7 +644,7 @@ function todayView() {
           ${button("ストレッチを選ぶ", "today-mobility", { kind: "ghost" })}</div>` : ""}
       </article>
       ${weeklyCard()}
-      ${data.workouts.length ? regionBoard() : ""}
+      ${data.workouts.length ? `<details class="home-load"><summary>部位別の運動量と前週比</summary>${regionBoard()}</details>` : ""}
       ${mobilityMenu(true)}
       ${coachCard()}
       ${iosPlatform ? iosActivityCard() : globalThis.RepLiftLink?.card("today") ?? ""}
@@ -2828,15 +2829,34 @@ function historyRanges() {
 
 function historyTotals(entries) {
   const days = new Set(entries.map(entry => T.activityDay(entry)).filter(Boolean));
-  let seconds = 0, sets = 0, distance = 0;
+  let seconds=0,sets=0,distance=0,warmups=0,mobility=0,reps=0,volume=0,runSeconds=0;
   for (const entry of entries) {
     seconds += entry.duration || 0;
-    if (entry.type === "run") distance += entry.distance || 0;
-    else for (const item of entry.items) sets += item.sets.length;
+    if(entry.type==="run"){
+      if(entry.distance>0){distance+=entry.distance;runSeconds+=entry.duration||0;}
+      continue;
+    }
+    for(const item of entry.items){
+      const ex=T.catalog[item.id];
+      for(const set of item.sets){
+        if(set.kind==="warmup"){warmups++;continue;}
+        if(ex?.mobility){mobility+=set.seconds??0;continue;}
+        if(!T.workingSet(set))continue;
+        sets++;
+        const count=ex?.unilateral && set.left!=null && set.right!=null ? set.left+set.right : set.reps??0;
+        reps+=count;
+        if(ex?.load)volume+=count*(set.weight??0);
+      }
+    }
   }
   const values = [["運動日", days.size + "日"], ["合計時間", R.formatTime(seconds)]];
-  if (historyFilter !== "runs") values.push(["セット", number(sets)]);
-  if (["all", "runs"].includes(historyFilter)) values.push(["距離", number(distance, 2) + " km"]);
+  if(sets)values.push(["本番セット", number(sets)]);
+  if(warmups)values.push(["準備セット",number(warmups)]);
+  if(reps)values.push(["合計回数",number(reps)+"回"]);
+  if(volume)values.push(["総負荷量",number(volume)+" kg"]);
+  if(mobility)values.push(["ストレッチ実施",R.formatTime(mobility)]);
+  if(distance>0)values.push(["走行距離",number(distance,3)+" km"]);
+  if(distance>0 && runSeconds>0)values.push(["平均ペース",R.formatTime(Math.round(runSeconds/distance))+" /km"]);
   return `<section class="history-totals" aria-live="polite"><h3>該当する記録 ${entries.length}件の合計</h3>
     <dl>${values.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("")}</dl></section>`;
 }
@@ -3023,7 +3043,7 @@ function historyTrendsView() {
 function openRecordDay(day) {
   const entries = recordsModel.activityIndex(data.workouts, data.runs).get(day)?.entries;
   if (!entries) return;
-  openDialog(dayDisplay(day), recordRows(entries.sort((left, right) => new Date(right.date) - new Date(left.date))));
+  openDialog(dayDisplay(day), historyTotals(entries) + recordRows(entries.sort((left, right) => new Date(right.date) - new Date(left.date))));
 }
 
 function historyExercise(id, preferredWeight, preferredSide) {
@@ -4498,7 +4518,7 @@ function renderFocusPlan(){
     const last=reference?.sets?.[0];
     const amount=ex.mobility?ex.base:ex.unit==="sec"?last?.seconds:usesSides(ex)?Math.min(last?.left??0,last?.right??0):last?.reps;
     const target=Math.min(C.MAX_TARGET,Math.max(1,amount||ex.base||1));
-    items.splice(index,source?1:0,{id,sets:source?.sets??1,target,weight:ex.load?last?.weight??0:0});
+    items.splice(index,source?1:0,{id,sets:source?.sets??1,target,weight:ex.load?last?.weight??0:0, ...(ex.unilateral ? {unilateral:true} : {})});
     renderFocusPlan();
   };
   menu.oninput=event=>{

@@ -225,6 +225,13 @@ public final class AlarmScheduler {
         }
     }
 
+    private static void registrationIssue(Context c,boolean failed){
+        c.getSharedPreferences("wake_registration",Context.MODE_PRIVATE).edit().putBoolean("needs_retry",failed).apply();
+    }
+    static boolean needsRetry(Context c){
+        return c.getSharedPreferences("wake_registration",Context.MODE_PRIVATE).getBoolean("needs_retry",false);
+    }
+
     public static synchronized void reschedule(Context c) {
         try {
             AlarmManager manager=c.getSystemService(AlarmManager.class);
@@ -232,13 +239,34 @@ public final class AlarmScheduler {
                 ZoneId zone=ZoneId.systemDefault();
                 LocalDate today=LocalDate.now(zone);
                 Instant now=Instant.now();
-                cancelLegacyPrimary(c,manager,today);
-                cancelForRebuild(c,manager,PRIMARY_ALARM_ID,today,now.toEpochMilli(),true);
-                for(long id:AlarmStore.knownIds(c)) cancelForRebuild(c,manager,id,today,now.toEpochMilli(),true);
-                if(Prefs.primaryConfigured(c)) scheduleAlarm(c,manager,PRIMARY_ALARM_ID,zone,today,now);
-                for(AlarmStore.Entry e:AlarmStore.all(c)) scheduleEntry(c,manager,e,zone,today,now);
+                // Rebuild one identifier at a time. A failed registration must not
+                // leave every later alarm cancelled.
+                java.util.Map<Long,AlarmStore.Entry> active=new java.util.LinkedHashMap<>();
+                for(AlarmStore.Entry e:AlarmStore.all(c))active.put(e.id,e);
+                java.util.Set<Long> ids=new java.util.LinkedHashSet<>();
+                ids.add(PRIMARY_ALARM_ID);
+                for(long id:AlarmStore.knownIds(c))ids.add(id);
+                ids.addAll(active.keySet());
+                RuntimeException issue=null;
+                for(long id:ids){
+                    try {
+                        if(id==PRIMARY_ALARM_ID)cancelLegacyPrimary(c,manager,today);
+                        cancelForRebuild(c,manager,id,today,now.toEpochMilli(),true);
+                        if(id==PRIMARY_ALARM_ID){
+                            if(Prefs.primaryConfigured(c))scheduleAlarm(c,manager,id,zone,today,now);
+                        } else {
+                            AlarmStore.Entry entry=active.get(id);
+                            if(entry!=null)scheduleEntry(c,manager,entry,zone,today,now);
+                        }
+                    } catch(RuntimeException failure){issue=failure;}
+                }
+                registrationIssue(c,issue!=null);
+                if(issue!=null)Prefs.lastAlarmError(c,"AlarmScheduler: "+issue.getClass().getSimpleName());
+            } else if(manager==null) {
+                registrationIssue(c,true);
             }
         } catch(RuntimeException failure) {
+            registrationIssue(c,true);
             Prefs.lastAlarmError(c,"AlarmScheduler: " + failure.getClass().getSimpleName());
         }
         refreshWidgets(c);
@@ -257,6 +285,7 @@ public final class AlarmScheduler {
                 scheduleAlarm(c,manager,id,zone,now.atZone(zone).toLocalDate(),now);
             }
         } catch (RuntimeException failure) {
+            registrationIssue(c,true);
             Prefs.lastAlarmError(c,"AlarmReplenish: " + failure.getClass().getSimpleName());
         }
         refreshWidgets(c);

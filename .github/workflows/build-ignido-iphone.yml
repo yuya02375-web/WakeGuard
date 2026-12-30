@@ -20,11 +20,11 @@ jobs:
           - scheme: IGNIDOWake
             runner: macos-26
             name: IGNIDO-Wake
-            version: '2.14.0'
+            version: '2.15.0'
           - scheme: REPLift
             runner: macos-26
             name: REP-LIFT
-            version: '1.6.0'
+            version: '1.7.0'
     defaults:
       run:
         working-directory: ios

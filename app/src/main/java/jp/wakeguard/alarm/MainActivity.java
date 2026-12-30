@@ -19,6 +19,7 @@ public class MainActivity extends Activity {
     private Boolean exactAlarmsAvailable;
     private LinearLayout list;
     private LinearLayout readinessCard;
+    private Button retryBooking;
     private TextView readinessMessage, dateText;
     private android.widget.GridLayout tileGrid;
     private int tileColumnCount=2;
@@ -456,6 +457,14 @@ public class MainActivity extends Activity {
         Button settings = Ui.ghostButton(this, localized("設定を開く", "Open settings", "설정 열기"));
         settings.setOnClickListener(v ->
                 Ui.launchNoAnimation(this, new Intent(this, SystemSettingsActivity.class)));
+        retryBooking=Ui.ghostButton(this,localized("アラームを再登録","Retry scheduling","알람 다시 등록"));
+        retryBooking.setOnClickListener(v->{
+            AlarmScheduler.reschedule(this);
+            render();
+            if(!AlarmScheduler.needsRetry(this)&&AlarmScheduler.canScheduleExact(this))
+                Toast.makeText(this,localized("予約を更新しました","Schedule updated","예약을 갱신했습니다"),Toast.LENGTH_SHORT).show();
+        });
+        readinessCard.addView(retryBooking,Ui.gapTop(this,4));
         readinessCard.addView(settings, Ui.gapTop(this, 4));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.setMargins(Ui.dp(this,16), Ui.dp(this,5), Ui.dp(this,16), Ui.dp(this,4));
@@ -473,6 +482,9 @@ public class MainActivity extends Activity {
         } else if (Build.VERSION.SDK_INT >= 34 && manager != null && !manager.canUseFullScreenIntent()) {
             issues.add(localized("ロック画面の全画面表示が許可されていません。", "Full-screen alerts on the lock screen are disabled.", "잠금 화면의 전체 화면 알림이 허용되지 않았습니다."));
         }
+        boolean failed=AlarmScheduler.needsRetry(this);
+        retryBooking.setVisibility(failed&&AlarmScheduler.canScheduleExact(this)?View.VISIBLE:View.GONE);
+        if(failed)issues.add(localized("一部の予約処理に失敗しました。再登録してください。","Some alarms could not be scheduled. Please retry.","일부 알람 예약에 실패했습니다. 다시 등록하세요."));
         readinessCard.setVisibility(issues.isEmpty() ? View.GONE : View.VISIBLE);
         readinessMessage.setText(String.join("\n", issues));
     }

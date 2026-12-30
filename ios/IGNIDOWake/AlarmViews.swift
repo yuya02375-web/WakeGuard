@@ -125,6 +125,18 @@ struct AlarmListView: View {
                         NavigationLink("明日のアラーム") { AlarmAgendaView(tomorrow: true) }
                     }
                     .listRowBackground(IgnidoTheme.surface)
+                    if !store.missingRegistrations.isEmpty {
+                        Section {
+                            ForEach(store.missingRegistrations) { item in
+                                Text(item.timeText + "　" + item.displayLabel).monospacedDigit()
+                            }
+                            Button(store.restoringRegistrations ? "登録中…" : "未登録のアラームを再登録") {
+                                Task { await store.restoreMissingEnabledAlarms() }
+                            }.disabled(store.restoringRegistrations)
+                        } header: { Text("本体に未登録のアラーム") } footer: {
+                            Text("アプリ内の設定と本体の予約に差があります。日時を確認してください。")
+                        }
+                    }
                     if store.authorizationState != .authorized {
                         Section {
                             Button("アラーム権限を許可") { Task { _ = await store.requestAuthorization() } }
@@ -228,6 +240,7 @@ struct AlarmListView: View {
                 .scrollContentBackground(.hidden)
             }
             .navigationTitle("アラーム")
+            .onAppear { store.refreshSystemState() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {

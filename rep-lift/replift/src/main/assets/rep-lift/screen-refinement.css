@@ -368,3 +368,8 @@ button.week-day {
 .exercise-snapshot{padding:12px 0;border-block:1px solid var(--border);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .exercise-snapshot>div{display:flex;justify-content:space-between;flex-wrap:wrap;align-items:center}
 .exercise-snapshot p{margin:6px 0}
+
+.home-load{border-block:1px solid var(--border);padding-inline:2px}
+.home-load summary{font-size:1rem;font-weight:700;padding:16px 0;color:var(--text)}
+.home-load .load-board{border-top:0;padding-top:0}
+.history-totals dd{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}

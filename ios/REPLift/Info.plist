@@ -6,8 +6,8 @@
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleName</key><string>REP LIFT</string>
 <key>CFBundleDisplayName</key><string>REP LIFT</string>
-<key>CFBundleShortVersionString</key><string>1.6.0</string>
-<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleShortVersionString</key><string>1.7.0</string>
+<key>CFBundleVersion</key><string>8</string>
 <key>UILaunchScreen</key><dict/>
 <key>NSLocationWhenInUseUsageDescription</key><string>開始した屋外ランの距離を、画面ロック中も計測するために使用します。</string>
 <key>NSCameraUsageDescription</key><string>筋トレの姿勢を端末内で解析し、動作の回数を測るためにカメラを使用します。</string>
