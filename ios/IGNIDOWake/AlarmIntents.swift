@@ -158,3 +158,59 @@ enum WakeIntentState {
         return pending
     }
 }
+
+
+@MainActor
+enum WakeShortcutRoute {
+    static let changed = Notification.Name("ignido.Wake.shortcut")
+    static var pending: String?
+    static func open(_ destination:String) {
+        pending = destination
+        NotificationCenter.default.post(name:changed,object:nil)
+    }
+}
+
+struct AddWakeShortcut: AppIntent {
+    static let title: LocalizedStringResource = "アラームを追加"
+    static let openAppWhenRun = true
+    @MainActor func perform() async throws -> some IntentResult {
+        WakeShortcutRoute.open("add")
+        return .result()
+    }
+}
+
+struct TomorrowWakeShortcut: AppIntent {
+    static let title: LocalizedStringResource = "明日のアラームを確認"
+    static let openAppWhenRun = true
+    @MainActor func perform() async throws -> some IntentResult {
+        WakeShortcutRoute.open("tomorrow")
+        return .result()
+    }
+}
+
+struct ShowWakeTimerShortcut: AppIntent {
+    static let title: LocalizedStringResource = "タイマーを開く"
+    static let openAppWhenRun = true
+    @MainActor func perform() async throws -> some IntentResult {
+        WakeShortcutRoute.open("timer")
+        return .result()
+    }
+}
+
+struct ShowWakeHistoryShortcut: AppIntent {
+    static let title: LocalizedStringResource = "起床記録を開く"
+    static let openAppWhenRun = true
+    @MainActor func perform() async throws -> some IntentResult {
+        WakeShortcutRoute.open("records")
+        return .result()
+    }
+}
+
+struct WakeCommands: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent:AddWakeShortcut(),phrases:["\(.applicationName)でアラームを追加"],shortTitle:"アラームを追加",systemImageName:"alarm")
+        AppShortcut(intent:TomorrowWakeShortcut(),phrases:["\(.applicationName)で明日のアラームを確認"],shortTitle:"明日のアラームを確認",systemImageName:"calendar")
+        AppShortcut(intent:ShowWakeTimerShortcut(),phrases:["\(.applicationName)でタイマーを開く"],shortTitle:"タイマーを開く",systemImageName:"timer")
+        AppShortcut(intent:ShowWakeHistoryShortcut(),phrases:["\(.applicationName)で起床記録を開く"],shortTitle:"起床記録を開く",systemImageName:"flame")
+    }
+}

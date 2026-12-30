@@ -408,3 +408,15 @@ button.week-day {
 .source-history [data-source="1"]{background:var(--accent)}
 .source-history [data-source="2"]{background:#5598ce}
 .source-history [data-source="3"]{background:linear-gradient(130deg,var(--accent) 50%,#5598ce 50%)}
+
+.saved-stretches{margin-block:12px}
+.saved-stretches summary{padding-block:14px;font-weight:700}
+.saved-stretches article,#stretch-order li{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--border)}
+.saved-stretches article>span,#stretch-order span{flex:1;min-width:0;overflow-wrap:anywhere}
+.saved-stretches small{display:block;color:var(--muted)}
+#stretch-order{padding:0;margin:8px 0 16px;font-variant-numeric:tabular-nums}
+#stretch-order button{font-size:1.15rem;border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:12px;min-height:44px;min-width:44px}
+#stretch-order button:disabled{opacity:.38}
+#stretch-store{margin:12px 0;width:100%}
+#stretch-transfer{color:var(--accent);font-variant-numeric:tabular-nums}
+#stretch-transfer:empty{display:none}

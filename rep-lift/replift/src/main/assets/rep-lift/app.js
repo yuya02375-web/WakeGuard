@@ -865,8 +865,19 @@ function mobilityMenu(compact = false) {
         <small>${escape(routine.focus)}</small>`, "mobility-start",
         { kind: "ghost", extra: `data-menu="${key}" aria-label="${routine.name}を始める"` });
     }).join("")}</div>
+    ${savedStretches(compact)}
     ${compact ? button("すべてのストレッチメニュー", "open-mobility-menu", { kind: "ghost" }) : button("種目と秒数を自分で選ぶ","stretch-builder",{kind:"secondary"})}
   </section>`;
+}
+
+function savedStretches(compact) {
+  const matches = currentRoutines().filter(isMobilitySession);
+  if(!matches.length) return "";
+  return `<details class="saved-stretches" ${compact ? "" : "open"}><summary>保存したストレッチ　${matches.length}件</summary>
+    ${matches.map(row => `<article><span><strong>${escape(row.name)}</strong>
+      <small>${row.items.length}種目 · 運動 ${compactSeconds(row.items.reduce((t,item)=>t+item.target*item.sets,0))}</small></span>
+      ${button("編集","routine-edit",{kind:"ghost",extra:`data-id="${escape(row.id)}"`})}
+      ${button("開始","routine-start",{extra:`data-id="${escape(row.id)}"`})}</article>`).join("")}</details>`;
 }
 
 function stretchBuilder(){
@@ -884,20 +895,56 @@ function stretchBuilder(){
       <label><input type="checkbox" ${selected.has(ex.id)?"checked":""}><span>${escape(ex.name)}${ex.switchAtHalf?"<small>左右で半分ずつ</small>":""}</span></label>
       <input type="number" aria-label="${escape(ex.name)}の秒数" min="5" max="600" step="1" inputmode="numeric" value="${selected.get(ex.id)??ex.base}"><span>秒</span>
     </div>`).join("")}</div>
-    <div role="status" id="stretch-summary"></div>${button("この順番で始める","confirm",{kind:"primary"})}`,()=>{
+    <div role="status" id="stretch-summary"></div>
+    <ol id="stretch-order"></ol>
+    <label class="field"><span>メニュー名</span><input id="stretch-name" maxlength="60" placeholder="例　朝の肩と胸"></label>
+    <button class="button secondary" type="button" id="stretch-store">マイメニューに保存</button>
+    ${button("この順番で始める","confirm",{kind:"primary"})}`,()=>{
     const items=choose();
     if (!items.length || items.some(i=>!Number.isInteger(i.target)||i.target<5||i.target>600))return;
     try{localStorage.setItem(key,JSON.stringify(items));}catch{}
-    return beginSession({title:"マイストレッチ",readiness:"normal",equipment:"body",devices:[],rest:0,items});
+    return beginSession({title:dialog.querySelector("#stretch-name").value.trim() || "マイストレッチ",readiness:"normal",equipment:"body",devices:[],rest:0,items});
   });
   const rows=dialog.querySelectorAll("[data-stretch-id]");
   const refresh=()=>{
     const items=choose();
     const valid=items.every(i=>Number.isInteger(i.target)&&i.target>=5&&i.target<=600);
     dialog.querySelector('[data-action="confirm"]').disabled=!valid||!items.length;
+    dialog.querySelector("#stretch-store").disabled=!valid||!items.length||items.length>C.MAX_ITEMS;
+    dialog.querySelector("#stretch-order").innerHTML=items.map((item,i)=>`<li><span>${i+1}　${escape(T.catalog[item.id].name)}　${Number.isInteger(item.target)?item.target:"—"}秒</span>
+      <button type="button" data-from="${i}" data-step="-1" aria-label="${escape(T.catalog[item.id].name)}を上へ" ${i===0?"disabled":""}>↑</button>
+      <button type="button" data-from="${i}" data-step="1" aria-label="${escape(T.catalog[item.id].name)}を下へ" ${i===items.length-1?"disabled":""}>↓</button></li>`).join("");
     dialog.querySelector("#stretch-summary").textContent=valid?
-      items.length+"種目 · "+compactSeconds(items.reduce((n,i)=>n+i.target,0))+"　"+items.map(item=>T.catalog[item.id].name).join(" → "):"各種目は5〜600秒で指定してください。";
+      items.length+"種目 · "+compactSeconds(items.reduce((n,i)=>n+i.target,0))+(items.length>C.MAX_ITEMS?"　保存は"+C.MAX_ITEMS+"種目まで":""):"各種目は5〜600秒で指定してください。";
   };
+  dialog.querySelector("#stretch-order").addEventListener("click",event=>{
+    const control=event.target.closest("[data-from]");
+    if(!control || control.disabled)return;
+    const index=Number(control.dataset.from),to=index+Number(control.dataset.step);
+    const items=choose();
+    if(!items[index]||!items[to])return;
+    [items[index],items[to]]=[items[to],items[index]];
+    selected.clear();
+    for(const item of items)selected.set(item.id,item.target);
+    refresh();
+    dialog.querySelector(`[data-from="${to}"]:not(:disabled)`)?.focus({preventScroll:true});
+  });
+  dialog.querySelector("#stretch-store").addEventListener("click",async event=>{
+    const name=dialog.querySelector("#stretch-name");
+    const summary=dialog.querySelector("#stretch-summary");
+    if(!name.value.trim()){summary.textContent="保存するメニュー名を入力してください。";name.focus();return;}
+    const current=currentRoutines();
+    if(current.length>=C.MAX_ROUTINES){summary.textContent="マイメニューが上限です。不要なものを整理してください。";return;}
+    if(current.some(item=>item.name===name.value.trim())){summary.textContent="同じ名前があります。別の名前を入力してください。";name.focus();return;}
+    const routine=C.readRoutine({id:newId(),name:name.value.trim(),items:choose(),rest:0});
+    if(!routine)return;
+    const control=event.currentTarget;
+    control.disabled=true;
+    if(await saveData({...data,routines:[routine,...current]})){
+      try{localStorage.setItem(key,JSON.stringify(routine.items));}catch{}
+      if(control.isConnected){closeDialog();paint();notify("ストレッチを保存しました。");}
+    }else{control.disabled=false;summary.textContent="保存できませんでした。もう一度お試しください。";}
+  });
   for(const row of rows){
     const id=row.dataset.stretchId;
     const [box,field]=row.querySelectorAll("input");
@@ -1375,6 +1422,44 @@ function mobilityRemaining(draft,left) {
   },0);
 }
 
+let stretchAutoId = null;
+let stretchCountdown = null;
+function stopStretchFlow() {
+  stretchAutoId = null;
+  stretchCountdown = null;
+  const option = $("#stretch-flow");
+  if(option) option.checked=false;
+  const note = $("#stretch-transfer");
+  if(note) note.textContent="";
+}
+
+async function nextStretch(draft) {
+  if(stretchAutoId !== draft.id || document.hidden || dialog.open || workoutRecovery(draft) || draft.single) return;
+  if(draft.elapsedStart && mobilitySeconds(draft) === currentItem(draft).target) {
+    const key = setCommitKey(draft);
+    await logSet({key});
+    const next=activeDraft();
+    if(!next || next.id!==stretchAutoId || next.reviewing || next.restUntil || view!=="session" ||
+       setCommitKey(next)===key || workoutRecovery(next) || document.hidden) { stopStretchFlow(); return; }
+    stretchCountdown={key:setCommitKey(next),until:performance.now()+5000};
+  } else if(stretchCountdown) {
+    if(stretchCountdown.key!==setCommitKey(draft) || draft.elapsedStart || draft.countEdited) {
+      stretchCountdown=null;
+      return;
+    }
+    const left=Math.ceil((stretchCountdown.until-performance.now())/1000);
+    if(left>0) {
+      const note=$("#stretch-transfer");
+      if(note) note.textContent=left+"秒後に開始 · 自動送りをオフにすると止まります";
+      return;
+    }
+    stretchCountdown=null;
+    if(left < -1){stopStretchFlow();return;}
+    if(await updateWorkoutInput({count:0,countEdited:true,elapsedStart:Date.now()},true))playWorkoutFeedback(true);
+    else stopStretchFlow();
+  }
+}
+
 function mobilitySessionView(draft) {
   const recovery = workoutRecovery(draft);
   const input = recovery ? { ...draft, ...recovery.inputs } : draft;
@@ -1400,6 +1485,9 @@ function mobilitySessionView(draft) {
           "set-timer", { glyph: "clock", extra: left ? "" : "disabled" })}
         <p class="mobility-phase" data-mobility-phase>${mobilityPhase(exercise, item.target, left)}</p>
       </div>
+      ${!draft.single && !draft.rest && !alternatingMode(draft) ? `<label class="check-line">
+        <input type="checkbox" id="stretch-flow" ${stretchAutoId===draft.id?"checked":""}>
+        時間が来たら記録し、5秒後に次を開始</label><p id="stretch-transfer" role="status"></p>` : ""}
       <ol class="cue-list">${exercise.cues.map(cue => `<li>${escape(cue)}</li>`).join("")}</ol>
       <p class="mobility-next">全体の残り目安 <strong id="stretch-total">${formatSetTime(mobilityRemaining(draft,left))}</strong>
       ${following ? `　次は ${escape(following.name)}` : "　最後の種目"}</p>
@@ -5045,6 +5133,7 @@ const rememberedViews = new Set(["train", "library", "plans", "history"]);
 
 function route() {
   if (!database) return;
+  if(location.hash!=="#session")stopStretchFlow();
   const page = location.hash.slice(1);
   if (page === "content") return;
   if (/^rest-[a-zA-Z0-9_-]{1,100}$/.test(page) || page === "home-workout") return globalThis.__repliftOpenSurface(page);
@@ -5119,6 +5208,7 @@ async function updateSessionDOM() {
     }
   }
   if (draft.elapsedStart) updateMobilityClock(draft, true);
+  if (stretchAutoId===draft.id && $("#stretch-flow")?.checked && !draft.reviewing && !draft.restUntil) await nextStretch(draft);
 }
 
 function adjustSessionRest({ delta }) {
@@ -5576,7 +5666,15 @@ dialog.addEventListener("close", () => {
   dialogReturnFocus = null;
 });
 window.addEventListener("hashchange", route);
+document.addEventListener("change",event=>{
+  if(event.target.id !== "stretch-flow")return;
+  const draft=activeDraft();
+  if(!event.target.checked || !draft || !isMobilitySession(draft)) {stopStretchFlow();return;}
+  stretchAutoId=draft.id;
+  $("#stretch-transfer").textContent=draft.elapsedStart?"この種目から自動で進みます。":"タイマー開始後、この画面を開いている間だけ自動で進みます。";
+});
 document.addEventListener("visibilitychange", () => {
+  if(document.hidden)stopStretchFlow();
   sessionTick = 0;
   syncTrainingScreenWake(true);
   if (activeMilliseconds && activeDraft()) updateDraft({}, false);

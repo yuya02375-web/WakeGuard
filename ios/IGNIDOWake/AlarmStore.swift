@@ -165,13 +165,13 @@ final class AlarmStore: ObservableObject {
     private func register(_ item: WakeAlarm, schedule: Alarm.Schedule, defaultSound: Bool) async throws -> Alarm {
         let stopButton = AlarmButton(text: LocalizedStringResource(stringLiteral: AppText.localized("解除")), textColor: .white, systemImageName: "xmark.circle.fill")
         let snoozeButton = AlarmButton(text: LocalizedStringResource(stringLiteral: AppText.localized("スヌーズ")), textColor: .white, systemImageName: "repeat.circle.fill")
-        let alert = AlarmPresentation.Alert(title: LocalizedStringResource(stringLiteral: "\(item.timeText)  \(item.displayLabel)"), stopButton: stopButton, secondaryButton: snoozeButton, secondaryButtonBehavior: .countdown)
+        let alert = AlarmPresentation.Alert(title: LocalizedStringResource(stringLiteral: "\(item.timeText)  \(item.displayLabel)"), stopButton: stopButton, secondaryButton: item.snoozeMinutes > 0 ? snoozeButton : nil, secondaryButtonBehavior: item.snoozeMinutes > 0 ? .countdown : nil)
         let countdown = AlarmPresentation.Countdown(title: LocalizedStringResource(stringLiteral: AppText.localized("スヌーズ中")))
-        let attrs = AlarmAttributes<EmptyWakeMetadata>(presentation: AlarmPresentation(alert: alert, countdown: countdown, paused: nil), metadata: EmptyWakeMetadata(), tintColor: IgnidoTheme.ember)
+        let attrs = AlarmAttributes<EmptyWakeMetadata>(presentation: AlarmPresentation(alert: alert, countdown: item.snoozeMinutes > 0 ? countdown : nil, paused: nil), metadata: EmptyWakeMetadata(), tintColor: IgnidoTheme.ember)
         let mask = weekdaysMask(item.weekdays)
         let stopIntent = StopWakeIntent(alarmID: item.id.uuidString, hour: item.hour, minute: item.minute, weekdaysMask: mask, systemAlarmID: item.id.uuidString)
         let duration = Alarm.CountdownDuration(preAlert: 0, postAlert: TimeInterval(max(1, min(60, item.snoozeMinutes)) * 60))
-        let config = AlarmManager.AlarmConfiguration<EmptyWakeMetadata>(countdownDuration: duration, schedule: schedule, attributes: attrs, stopIntent: stopIntent, secondaryIntent: nil, sound: defaultSound ? .default : IgnidoAlarmSoundCatalog.alertSound(for: item.soundName))
+        let config = AlarmManager.AlarmConfiguration<EmptyWakeMetadata>(countdownDuration: item.snoozeMinutes > 0 ? duration : nil, schedule: schedule, attributes: attrs, stopIntent: stopIntent, secondaryIntent: nil, sound: defaultSound ? .default : IgnidoAlarmSoundCatalog.alertSound(for: item.soundName))
         return try await AlarmManager.shared.schedule(id: item.id, configuration: config)
     }
 
@@ -254,7 +254,7 @@ final class AlarmStore: ObservableObject {
     private func removeEscapeGuardRecord(for alarmID:UUID,cancelSystemAlarm:Bool) { let x=escapeGuardRecords(), targets=x.filter{$0.alarmID==alarmID}; if cancelSystemAlarm { for v in targets { try? AlarmManager.shared.cancel(id:v.guardID) }; try? AlarmManager.shared.cancel(id:escapeGuardID(for:alarmID)) }; saveEscapeGuardRecords(x.filter{$0.alarmID != alarmID}) }
     private func purgeLegacyEscapeGuards() { for v in escapeGuardRecords() { try? AlarmManager.shared.cancel(id:v.guardID) }; for a in alarms { try? AlarmManager.shared.cancel(id:escapeGuardID(for:a.id)) }; saveEscapeGuardRecords([]) }
 
-    func snoozeSystemAlarm(_ item: WakeAlarm) -> Bool { refreshSystemState(); guard systemAlarmStates[item.id] == .alerting else { return false }; do { try AlarmManager.shared.countdown(id: item.id); refreshSystemState(); return true } catch { lastError = error.localizedDescription; return false } }
+    func snoozeSystemAlarm(_ item: WakeAlarm) -> Bool { refreshSystemState(); guard item.snoozeMinutes > 0, systemAlarmStates[item.id] == .alerting else { return false }; do { try AlarmManager.shared.countdown(id: item.id); refreshSystemState(); return true } catch { lastError = error.localizedDescription; return false } }
 
     func isSystemAlarmSnoozing(id: UUID) -> Bool {
         let state = systemAlarmStates[id]

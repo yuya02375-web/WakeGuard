@@ -57,6 +57,11 @@
     export: (name, text) => post({ op: "export", name, text }),
     shareActivity: (days, enabled) => post({ op: "activityShare", days, ...(typeof enabled === "boolean" ? { enabled } : {}) }).then(JSON.parse),
     receive(type, value) {
+      if (type === "surface") {
+        if (globalThis.__repliftOpenSurface) globalThis.__repliftOpenSurface(value.destination);
+        else globalThis.__repliftInitialDestination = value.destination;
+        return;
+      }
       if (type === "run") {
         run = value.state;
         route = value.route;

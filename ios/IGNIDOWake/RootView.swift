@@ -12,19 +12,41 @@ struct RootView: View {
     @State private var showTimerResult = false
     @State private var alarmSessionToken = UUID()
 
+    @State private var tab = 0
+    @State private var quickAdd = false
+    @State private var quickTomorrow = false
+    private func consumeShortcut() {
+        guard let route = WakeShortcutRoute.pending, activeAlarm == nil, activeTimer == nil, !showTimerResult else { return }
+        WakeShortcutRoute.pending = nil
+        switch route {
+        case "records": tab = 4
+        case "timer": tab = 2
+        case "tomorrow": tab = 0; quickTomorrow = true
+        case "add": tab = 0; quickAdd = true
+        default: break
+        }
+    }
+
     var body: some View {
-        TabView {
-            AlarmListView().tabItem { Label("アラーム", systemImage: "alarm") }
-            WorldClockView().tabItem { Label("時計", systemImage: "clock") }
-            MultiTimerViewV186().tabItem { Label("タイマー", systemImage: "timer") }
-            StopwatchView().tabItem { Label("ストップウォッチ", systemImage: "stopwatch") }
-            StreakParityDashboard().tabItem { Label("ストリーク", systemImage: "flame") }
+        TabView(selection:$tab) {
+            AlarmListView().tabItem { Label("アラーム", systemImage: "alarm") }.tag(0)
+            WorldClockView().tabItem { Label("時計", systemImage: "clock") }.tag(1)
+            MultiTimerViewV186().tabItem { Label("タイマー", systemImage: "timer") }.tag(2)
+            StopwatchView().tabItem { Label("ストップウォッチ", systemImage: "stopwatch") }.tag(3)
+            StreakParityDashboard().tabItem { Label("ストリーク", systemImage: "flame") }.tag(4)
         }
         .tint(IgnidoTheme.flame)
         .toolbarBackground(IgnidoTheme.chrome, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
         .background(IgnidoTheme.background.ignoresSafeArea())
-        .onAppear { Task { await consumeSystemActions() } }
+        .sheet(isPresented:$quickAdd) { NavigationStack { AlarmEditorView(existing:nil) } }
+        .sheet(isPresented:$quickTomorrow) {
+            NavigationStack { AlarmAgendaView(tomorrow:true).toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("閉じる") { quickTomorrow = false } }
+            } }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:WakeShortcutRoute.changed)) { _ in consumeShortcut() }
+        .onAppear { Task { await consumeSystemActions(); consumeShortcut() } }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 streakStore.reload()
@@ -105,7 +127,7 @@ struct RootView: View {
                 .padding(26)
             }
         }
-            if alarmStore.isSystemAlarmAlerting(id: alarm.id) { Button("スヌーズ \(alarm.snoozeMinutes)分") { snoozeAlarm(alarm) }.buttonStyle(.borderedProminent).tint(IgnidoTheme.secondaryText.opacity(0.9)).padding(20) }
+            if alarm.snoozeMinutes > 0 && alarmStore.isSystemAlarmAlerting(id: alarm.id) { Button("スヌーズ \(alarm.snoozeMinutes)分") { snoozeAlarm(alarm) }.buttonStyle(.borderedProminent).tint(IgnidoTheme.secondaryText.opacity(0.9)).padding(20) }
         }
     }
 

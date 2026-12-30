@@ -7,11 +7,24 @@ import UniformTypeIdentifiers
 
 @main
 struct RepLiftApp: App {
+    @UIApplicationDelegateAdaptor(TrainingNotifications.self) private var notifications
     var body: some Scene {
         WindowGroup {
             TrainingWebView()
                 .background(Color(red: 0.10, green: 0.06, blue: 0.08))
         }
+    }
+}
+
+final class TrainingNotifications: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey:Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard let destination = response.notification.request.content.userInfo["destination"] as? String else { return }
+        await TrainingShortcutRoute.open(destination)
     }
 }
 
@@ -29,6 +42,8 @@ struct TrainingWebView: UIViewRepresentable {
         }
         let view = WKWebView(frame: .zero, configuration: configuration)
         context.coordinator.view = view
+        NotificationCenter.default.addObserver(context.coordinator,selector:#selector(TrainingBridge.consumeShortcut),
+            name:TrainingShortcutRoute.changed,object:nil)
         view.navigationDelegate = context.coordinator
         view.scrollView.contentInsetAdjustmentBehavior = .never
         view.load(URLRequest(url: URL(string: "replift://app/index.html")!))
@@ -40,6 +55,7 @@ struct TrainingWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: TrainingBridge) {
+        NotificationCenter.default.removeObserver(coordinator)
         coordinator.endTracking()
         view.configuration.userContentController.removeScriptMessageHandler(forName: "replift", contentWorld: .page)
     }
@@ -87,7 +103,14 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
         }
         return engine
     }()
-    func resumeNativeServices() { running.refresh() }
+    private var pageReady = false
+    @objc func consumeShortcut() {
+        guard pageReady, let dest = TrainingShortcutRoute.pending, cameraScreen?.viewIfLoaded?.window == nil else { return }
+        TrainingShortcutRoute.pending = nil
+        emit("surface",["destination":dest])
+    }
+
+    func resumeNativeServices() { running.refresh(); consumeShortcut() }
 
     private var cameraResult: [String: Any]? {
         get { UserDefaults.standard.dictionary(forKey: "replift.camera.pending") }
@@ -129,6 +152,7 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
         guard seconds > 0 else { return }
         let content = UNMutableNotificationContent()
         content.title = "休憩終了"
+        if let id = restNotice["id"] as? String { content.userInfo = ["destination":"rest-"+id] }
         let count = restNotice["count"] as? Int ?? 0
         content.body = count > 0 ? "\(count)セット完了。次のセットを始めましょう。" : "次のセットを始めましょう。"
         content.sound = .default
@@ -159,6 +183,7 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
             guard date.isValidDate, let instant = date.date, instant > Date() else { continue }
             let content = UNMutableNotificationContent()
             content.title = "今日のトレーニング"
+            content.userInfo = ["destination":"home-workout"]
             content.body = "予定したメニューを確認しましょう。"
             content.sound = .default
             notificationCenter.add(UNNotificationRequest(identifier:reminderIDs[index], content:content,
@@ -186,7 +211,9 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
                 try Data(json.utf8).write(to: databaseURL(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 replyHandler(true, nil)
             case "nativeRestore":
+                pageReady = true
                 running.refresh()
+                consumeShortcut()
                 if cameraScreen?.viewIfLoaded?.window == nil, let cameraResult { emit("camera", cameraResult) }
                 replyHandler(true, nil)
             case "runStart":
@@ -308,5 +335,61 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url, url.scheme == "replift", url.host == "app" else { return .cancel }
         return .allow
+    }
+}
+
+import AppIntents
+@MainActor
+enum TrainingShortcutRoute {
+    static let changed = Notification.Name("ignido.Training.shortcut")
+    static var pending: String?
+    static func open(_ destination:String) {
+        pending = destination
+        NotificationCenter.default.post(name:changed,object:nil)
+    }
+}
+
+struct ContinueTrainingShortcut: AppIntent {
+    static let title: LocalizedStringResource = "今日の運動を開く"
+    static let openAppWhenRun = true
+    @MainActor func perform() async throws -> some IntentResult {
+        TrainingShortcutRoute.open("home-workout")
+        return .result()
+    }
+}
+
+struct StartJogShortcut: AppIntent {
+    static let title: LocalizedStringResource = "ランを開く"
+    static let openAppWhenRun = true
+    @MainActor func perform() async throws -> some IntentResult {
+        TrainingShortcutRoute.open("run")
+        return .result()
+    }
+}
+
+struct OpenStretchShortcut: AppIntent {
+    static let title: LocalizedStringResource = "ストレッチを開く"
+    static let openAppWhenRun = true
+    @MainActor func perform() async throws -> some IntentResult {
+        TrainingShortcutRoute.open("mobility")
+        return .result()
+    }
+}
+
+struct TrainingRecordShortcut: AppIntent {
+    static let title: LocalizedStringResource = "運動記録を開く"
+    static let openAppWhenRun = true
+    @MainActor func perform() async throws -> some IntentResult {
+        TrainingShortcutRoute.open("history")
+        return .result()
+    }
+}
+
+struct TrainingCommands: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent:ContinueTrainingShortcut(),phrases:["\(.applicationName)で今日の運動を開く"],shortTitle:"今日の運動を開く",systemImageName:"figure.strengthtraining.traditional")
+        AppShortcut(intent:StartJogShortcut(),phrases:["\(.applicationName)でランを開く"],shortTitle:"ランを開く",systemImageName:"figure.run")
+        AppShortcut(intent:OpenStretchShortcut(),phrases:["\(.applicationName)でストレッチを開く"],shortTitle:"ストレッチを開く",systemImageName:"figure.flexibility")
+        AppShortcut(intent:TrainingRecordShortcut(),phrases:["\(.applicationName)で運動記録を開く"],shortTitle:"運動記録を開く",systemImageName:"chart.bar")
     }
 }

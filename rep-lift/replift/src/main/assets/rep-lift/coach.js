@@ -9,7 +9,7 @@
   const MAX_SETS = 30;
   const MAX_TARGET = 9999;
   const MAX_PLANNED_SETS = MAX_ITEMS * MAX_SETS;
-  const secondsChoices = [15, 30, 45, 60, 90, 120, 150, 180, 240, 300];
+  const secondsChoices = [0, 15, 30, 45, 60, 90, 120, 150, 180, 240, 300];
   const minutesChoices = [10, 20, 30, 45];
   const goalNames = Object.freeze({
     strength: "筋力", hypertrophy: "筋肉量", tone: "引き締め", endurance: "筋持久力",

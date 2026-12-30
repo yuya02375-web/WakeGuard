@@ -10,8 +10,8 @@ android {
         applicationId = "jp.wakeguard.alarm"
         minSdk = 29
         targetSdk = 36
-        versionCode = 281
-        versionName = "2.17.73"
+        versionCode = 282
+        versionName = "2.17.74"
     }
 
     buildFeatures {
@@ -28,5 +28,5 @@ android {
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.11.0")
     implementation("androidx.media3:media3-ui:1.11.0")
-    implementation("androidx.browser:browser:1.10.0")
+    implementation("androidx.browser:browser:1.11.0")
 }

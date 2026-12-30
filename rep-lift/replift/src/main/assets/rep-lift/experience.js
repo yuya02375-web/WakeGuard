@@ -106,6 +106,10 @@ globalThis.__repliftOpenSurface = (dest) => {
     go(currentRun() || todaySlot?.kind === "run" || rest ? "train" : "today");
   } else if (dest === "run") {
     go("run");
+  } else if (dest === "history") {
+    go("history");
+  } else if (dest === "mobility") {
+    actions["open-mobility-menu"]();
   } else if (dest === "last-run") {
     if (currentRun()) { go("run"); return; }
     const last = data.runs.reduce((latest, entry) => !latest || new Date(entry.date) > new Date(latest.date) ? entry : latest, null);
@@ -126,9 +130,10 @@ function openPendingRunRecord() {
 }
 
 function openPendingSurface() {
-  const dest = pendingSurface ?? (/^#(?:home-workout|last-run|rest-[a-zA-Z0-9_-]{1,100})$/.test(location.hash) ? location.hash.slice(1) : null);
+  const dest = pendingSurface ?? globalThis.__repliftInitialDestination ?? (/^#(?:home-workout|last-run|rest-[a-zA-Z0-9_-]{1,100})$/.test(location.hash) ? location.hash.slice(1) : null);
   if (!dest) return;
   pendingSurface = null;
+  delete globalThis.__repliftInitialDestination;
   globalThis.__repliftOpenSurface(dest);
 }
 

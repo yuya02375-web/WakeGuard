@@ -69,6 +69,46 @@ public class MainActivity extends Activity {
             openEditorAfterNotificationPermission = b.getBoolean("addingAlarm");
         }
         buildUi();
+        updateActionShortcuts();
+        if(b==null) openActionShortcut(getIntent());
+    }
+
+    private void updateActionShortcuts() {
+        android.content.pm.ShortcutManager shortcuts=getSystemService(android.content.pm.ShortcutManager.class);
+        if(shortcuts==null || shortcuts.isRateLimitingActive())return;
+        String[] actions={"add","tomorrow","timer","records"};
+        String[] names={localized("アラーム追加","New alarm","알람 추가"),localized("明日の予定","Tomorrow","내일 일정"),
+                localized("タイマー","Timers","타이머"),localized("起床記録","Wake history","기상 기록")};
+        java.util.List<android.content.pm.ShortcutInfo> entries=new ArrayList<>();
+        for(int i=0;i<actions.length && i<shortcuts.getMaxShortcutCountPerActivity();i++){
+            Intent target=new Intent(this,MainActivity.class).setAction(getPackageName()+".quick."+actions[i])
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            entries.add(new android.content.pm.ShortcutInfo.Builder(this,"wake."+actions[i])
+                .setShortLabel(names[i]).setRank(i).setIntent(target)
+                .setIcon(android.graphics.drawable.Icon.createWithResource(this,R.mipmap.ic_launcher)).build());
+        }
+        try{shortcuts.setDynamicShortcuts(entries);}catch(IllegalStateException|IllegalArgumentException ignored){}
+    }
+
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        setIntent(intent);
+        openActionShortcut(intent);
+    }
+
+    private void openActionShortcut(Intent intent){
+        if(intent==null || intent.getAction()==null)return;
+        String prefix=getPackageName()+".quick.";
+        if(!intent.getAction().startsWith(prefix))return;
+        String op=intent.getAction().substring(prefix.length());
+        intent.setAction(Intent.ACTION_MAIN);
+        getWindow().getDecorView().post(()->{
+            if(isFinishing()||isDestroyed())return;
+            if("tomorrow".equals(op))showAgenda(LocalDate.now().plusDays(1));
+            else if("add".equals(op)){pendingDay=0;templateId=-1;onAddAlarmClicked();}
+            else if("timer".equals(op))openClock("timer");
+            else if("records".equals(op))Ui.launchNoAnimation(this,new Intent(this,StatsActivity.class));
+        });
     }
     @Override protected void onResume(){
         super.onResume();

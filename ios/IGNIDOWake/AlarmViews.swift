@@ -397,6 +397,7 @@ struct AlarmEditorView: View {
     private let isNew: Bool
     @State private var draft: WakeAlarm
     @State private var time: Date
+    @State private var savedSnooze = 5
     @State private var planningArrival = false
     @State private var confirmRemoval = false
     @State private var scheduledDay: Date
@@ -420,6 +421,7 @@ struct AlarmEditorView: View {
         if ["起きました","I'm awake","일어났습니다"].contains(alarm.unlockSentence) { alarm.unlockSentence = AppText.localized("起きました") }
         isNew = existing == nil
         _draft = State(initialValue: alarm)
+        _savedSnooze = State(initialValue:alarm.snoozeMinutes > 0 ? alarm.snoozeMinutes : 5)
         _scheduledDay = State(initialValue: day ?? alarm.fixedDate ?? Date())
         _usesScheduledDay = State(initialValue: day != nil || alarm.fixedDate != nil)
         var c = DateComponents(); c.hour = alarm.hour; c.minute = alarm.minute
@@ -570,8 +572,20 @@ struct AlarmEditorView: View {
             }
 
             Section("スヌーズ") {
-                Stepper(AppText.format("%d分", draft.snoozeMinutes), value: $draft.snoozeMinutes, in: 1...60)
-                if let next = Calendar.current.date(byAdding: .minute, value: draft.snoozeMinutes, to: time) {
+                Toggle("スヌーズを使う",isOn:Binding(get:{ draft.snoozeMinutes > 0 },set:{ enabled in
+                    if !enabled { savedSnooze = max(1,draft.snoozeMinutes) }
+                    draft.snoozeMinutes = enabled ? savedSnooze : 0
+                }))
+                if draft.snoozeMinutes > 0 {
+                    Stepper(AppText.format("%d分", draft.snoozeMinutes), value: $draft.snoozeMinutes, in: 1...60)
+                    HStack {
+                        ForEach([3,5,10,15],id:\.self) { minutes in
+                            Button("\(minutes)分") { draft.snoozeMinutes = minutes }
+                                .buttonStyle(.bordered).tint(minutes == draft.snoozeMinutes ? IgnidoTheme.ember : Color.secondary)
+                        }
+                    }
+                }
+                if draft.snoozeMinutes > 0, let next = Calendar.current.date(byAdding: .minute, value: draft.snoozeMinutes, to: time) {
                     let prefix = Calendar.current.isDate(next, inSameDayAs: time) ? "" : "翌日 "
                     Label("すぐにスヌーズすると " + prefix + next.formatted(.dateTime.hour().minute()), systemImage: "clock.arrow.circlepath")
                         .font(.footnote).foregroundStyle(.secondary)

@@ -100,7 +100,7 @@ struct WakeAlarm: Identifiable, Codable, Hashable {
         self.volume = volume
         self.vibration = vibration
         self.preAlertMinutes = preAlertMinutes
-        self.snoozeMinutes = max(1, min(60, snoozeMinutes))
+        self.snoozeMinutes = max(0, min(60, snoozeMinutes))
         self.ringDurationSec = max(0, min(86400, ringDurationSec))
         self.fullStopDurationSec = max(0, min(86400, fullStopDurationSec))
         self.fixedDate = fixedDate
@@ -130,7 +130,7 @@ struct WakeAlarm: Identifiable, Codable, Hashable {
         volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1.0
         vibration = try c.decodeIfPresent(VibrationMode.self, forKey: .vibration) ?? .strong
         preAlertMinutes = try c.decodeIfPresent(Int.self, forKey: .preAlertMinutes) ?? 30
-        snoozeMinutes = max(1, min(60, try c.decodeIfPresent(Int.self, forKey: .snoozeMinutes) ?? 5))
+        snoozeMinutes = max(0, min(60, try c.decodeIfPresent(Int.self, forKey: .snoozeMinutes) ?? 5))
         ringDurationSec = max(0, min(86400, try c.decodeIfPresent(Int.self, forKey: .ringDurationSec) ?? 0))
         fullStopDurationSec = max(0, min(86400, try c.decodeIfPresent(Int.self, forKey: .fullStopDurationSec) ?? 0))
         fixedDate = try c.decodeIfPresent(Date.self, forKey: .fixedDate)
