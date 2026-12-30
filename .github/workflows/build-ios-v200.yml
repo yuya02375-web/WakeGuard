@@ -2,6 +2,8 @@ name: Build IGNIDO Wake iOS 2.0.0 Parity
 on:
   workflow_dispatch:
   push:
+    # The two-app branch has its own versioned iPhone build.
+    branches-ignore: ['codex/rep-lift-wakeguard-2.17.38']
     paths:
       - 'tools/patch_ios_v200_parity.py'
       - 'tools/trigger_ios_v200.txt'
@@ -41,7 +43,7 @@ jobs:
           replacement='''        .onReceive(ticker) { _ in
               _ = store.remaining
           }
-'''
+          '''
           p.write_text(s[:start]+replacement+s[end:])
           PY
       - name: Validate parity invariants

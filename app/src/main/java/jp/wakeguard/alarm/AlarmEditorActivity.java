@@ -158,6 +158,11 @@ public class AlarmEditorActivity extends Activity {
         Button backwards=Ui.ghostButton(this,editorText("到着時刻から逆算","Plan from arrival","도착 시간에서 역산"));
         backwards.setOnClickListener(v->planArrival());
         timeHero.addView(backwards,Ui.gapTop(this,6));
+        if(alarmId < 0 && getIntent().getLongExtra("newAlarmDay",0)==0) {
+            Button nap=Ui.ghostButton(this,editorText("今から何分後に鳴らす","Alarm from now","지금부터 몇 분 후"));
+            nap.setOnClickListener(v->planRelativeAlarm());
+            timeHero.addView(nap,Ui.gapTop(this,5));
+        }
         dateButton=Ui.ghostButton(this,"");
         dateButton.setBackground(Ui.round(Ui.SURFACE_2,14,this));
         dateButton.setTextColor(Ui.TEXT);
@@ -284,6 +289,43 @@ public class AlarmEditorActivity extends Activity {
                 selectDate(LocalDate.of(y,m+1,d)),start.getYear(),start.getMonthValue()-1,start.getDayOfMonth());
         picker.getDatePicker().setMinDate(today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli());
         picker.show();
+    }
+
+    private void planRelativeAlarm() {
+        LinearLayout body=Ui.card(this);
+        TextView stamp=Ui.title(this,"",26);
+        body.addView(stamp);
+        NumberPicker minutes=new NumberPicker(this);
+        minutes.setMinValue(1); minutes.setMaxValue(720);minutes.setWrapSelectorWheel(false);
+        minutes.setValue(Math.min(720,Math.max(1,getPreferences(MODE_PRIVATE).getInt("last_relative_delay",20))));
+        minutes.setDescendantFocusability(NumberPicker.FOCUS_BLOCK_DESCENDANTS);
+        minutes.setFormatter(value->value+editorText("分後"," min","분 후"));
+        Runnable update=()->{
+            ZonedDateTime at=ZonedDateTime.now().plusMinutes(minutes.getValue()).withSecond(0).withNano(0);
+            stamp.setText(at.format(java.time.format.DateTimeFormatter.ofPattern("M/d EEE   HH:mm",I18n.locale(this))));
+        };
+        minutes.setOnValueChangedListener((p,old,now)->update.run());
+        LinearLayout presets=Ui.row(this);
+        for(int value:new int[]{10,20,30,60,90}){
+            Button chip=Ui.ghostButton(this,Integer.toString(value));
+            chip.setPadding(0,0,0,0);
+            chip.setOnClickListener(v->{minutes.setValue(value);update.run();});
+            presets.addView(chip,new LinearLayout.LayoutParams(0,-2,1));
+        }
+        body.addView(minutes);body.addView(presets);
+        body.addView(Ui.text(this,editorText("1分単位で指定します。時刻を確認して保存してください。","Check the selected time before saving.","표시된 시각을 확인하고 저장하세요."),13,Ui.MUTED),Ui.gapTop(this,8));
+        update.run();
+        Ui.dialogBuilder(this).setTitle(editorText("今からの時間","From now","지금부터")).setView(body)
+            .setNegativeButton(android.R.string.cancel,null)
+            .setPositiveButton(android.R.string.ok,(dialog,which)->{
+                int delay=minutes.getValue();
+                getPreferences(MODE_PRIVATE).edit().putInt("last_relative_delay",delay).apply();
+                ZonedDateTime at=ZonedDateTime.now().plusMinutes(delay).withSecond(0).withNano(0);
+                draft.hour=at.getHour();draft.minute=at.getMinute();
+                time.setText(String.format(Locale.ROOT,"%02d:%02d",draft.hour,draft.minute));
+                selectDate(at.toLocalDate());
+                renderSnooze();
+            }).show();
     }
 
     private void planArrival() {

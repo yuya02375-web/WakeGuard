@@ -559,15 +559,25 @@ globalThis.__repliftSyncTrainingScreenWake = () => syncTrainingScreenWake(true);
 
 function weeklyCard() {
   const week = T.week(data.workouts, data.runs);
-  const target = currentProgram()?.weekdays.length || T.weeklyTarget(data.profile, data.workouts, data.runs);
+  const program = currentProgram();
+  const inCourse = program && week.sessions.some(row => row.date >= program.startDay && row.date <= C.programEnd(program));
+  const scheduled = new Map(inCourse ? program.slots.filter(slot=>!slot.skipped).map(slot=>[slot.day,slot]) : []);
+  const planDays = week.sessions.filter(row=>scheduled.has(row.date)).length;
+  const target = inCourse ? planDays : Math.max(1,T.weeklyTarget(data.profile, data.workouts, data.runs));
   const days = ["月", "火", "水", "木", "金", "土", "日"];
   const today = localDay(Date.now());
   return `<section class="week-card card">
-    ${section("今週の運動目標", currentProgram() || data.profile.manualDays ? "設定した日数" : "これまでの運動ペースから自動設定")}
-    <div class="week-core"><div class="week-ring" style="--progress:${Math.min(100, 100 * week.count / target)}%"><span><strong>${week.count}</strong><small> / ${target}日</small></span></div>
-    <p>${week.count >= target ? "今週の目標を達成" : `あと <strong>${target - week.count}日</strong> で達成`}<small>${week.minutes}分の運動${week.distance > 0 ? ` · ${number(week.distance, 2)} km` : ""}</small></p></div>
-    <div class="week-days" aria-label="今週の運動日">${week.sessions.map((day, index) =>
-      `<${day.count ? `button type="button" data-action="history-day" data-day="${day.date}"` : "div"} class="week-day ${day.count ? "done" : ""} ${day.date === today ? "current" : ""}" aria-label="${days[index]}曜日 ${day.count ? "運動あり" : "運動なし"}"><span>${days[index]}</span><b aria-hidden="true">${day.count ? icon("check") : "·"}</b></${day.count ? "button" : "div"}>`).join("")}</div>
+    ${section("今週の運動日", inCourse ? "今週の予定日数と実際に運動した日数" : data.profile.manualDays ? "設定した日数" : "これまでの運動ペースから自動設定")}
+    <div class="week-core"><div class="week-ring" style="--progress:${target ? Math.min(100, 100 * week.count / target) : 0}%"><span><strong>${week.count}</strong><small>${target ? ` / ${target}日` : "日"}</small></span></div>
+    <p>${!target ? "今週は予定なし" : week.count >= target ? "運動日数の目標を達成" : `あと <strong>${target - week.count}日</strong> で達成`}<small>${week.minutes}分の運動${week.distance > 0 ? ` · ${number(week.distance, 2)} km` : ""}</small></p></div>
+    <div class="week-days weekly-calendar" aria-label="今週の運動日">${week.sessions.map((day,index)=>{
+      const slot=scheduled.get(day.date);
+      const label=day.count ? "記録" : slot ? slot.kind==="run" ? "ラン" : "筋トレ" : "—";
+      const action=day.count ? "history-day" : inCourse && day.date>=program.startDay && day.date<=C.programEnd(program) ? "open-planned-day" : "";
+      const tag=action?"button":"div";
+      return `<${tag} ${action ? `type="button" data-action="${action}" data-day="${day.date}"` : ""} class="week-day ${day.count?"done":""} ${day.date===today?"current":""}" aria-label="${day.date} ${days[index]}曜日 ${label}">
+        <span>${days[index]}</span><b>${Number(day.date.slice(-2))}</b><small>${day.count?icon("check"):label}</small></${tag}>`;
+    }).join("")}</div>
   </section>`;
 }
 
@@ -640,7 +650,7 @@ function todayView() {
     : plan?.items.length ? menuEstimate(plan.items, plan.rest) : plan ? "この部位でできる種目がありません" : "";
   const menu = plan?.items.map(item => {
     const exercise = T.catalog[item.id];
-    return `<li><strong>${escape(exercise.name)}${item.replacementFor ? `<small> ${escape(T.catalog[item.replacementFor].name)}の代わり</small>` : ""}</strong><span>${usesSides(exercise) ? "片側 " : ""}${item.target}${unit(exercise)} × ${item.sets}${item.weight ? ` · ${number(item.weight)} kg` : ""}</span></li>`;
+    return `<li><strong><button class="today-exercise-link" type="button" data-action="detail" data-id="${escape(item.id)}">${escape(exercise.name)} ›</button>${item.replacementFor ? `<small> ${escape(T.catalog[item.replacementFor].name)}の代わり</small>` : ""}</strong><span>${usesSides(exercise) ? "片側 " : ""}${item.target}${unit(exercise)} × ${item.sets}${item.weight ? ` · ${number(item.weight)} kg` : ""}</span></li>`;
   }) ?? [];
   const shortItems = plan?.items.slice(0, 2) ?? [];
   const showShort = shortItems.length > 0 && (plan.items.length > 2 || plan.items.some(item => item.sets > 1));
@@ -814,17 +824,28 @@ function trainView() {
   const recent = data.workouts.filter(workout => T.activityDay(workout) <= T.localDate())
     .sort((left, right) => Date.parse(right.date) - Date.parse(left.date));
   const recentIds = [...new Set(recent.flatMap(workout => workout.items.map(item => item.id)))].filter(id => T.catalog[id] && !T.catalog[id].mobility).slice(0, 4);
-  const starters = [...new Set([...recentIds, "pushup", "squat", "crunch", "plank"])].slice(0, 4);
-  const previous = latestRoutine();
-  const routine = currentRoutines()[0];
+  const options = resolvedTodayOptions();
+  const available = C.availableExercises(coachProfile(),options);
+  const allowed = new Set(available.map(ex=>ex.id));
+  const starters = [...new Set([...recentIds, ...data.favorites, "pushup", "squat", "crunch", "plank", ...allowed])]
+    .filter(id=>allowed.has(id)).slice(0,4);
+  const compatible = routine => routine && !isMobilitySession(routine) && routine.items.every(item=>allowed.has(item.id));
+  const last = latestRoutine();
+  const previous = compatible(last) ? last : null;
+  const routine = currentRoutines().find(compatible);
   return `${titleBlock("運動", "")}
   ${exerciseTabs("train")}
   <div class="subgrid">
     <section class="workout-entry home33-train">${section("筋トレ")}
     <div class="action-row train-start">${activeDraft() ? button("再開", "resume-session", { kind: "primary", glyph: "play" }) : button("部位を選んで始める", "focus-setup", { kind: "primary", glyph: "play" })}</div>
-    <div class="section-head train-quick-heading"><h3>${recentIds.length ? "最近の種目" : "1種目から始める"}</h3>
+    <div class="section-head train-quick-heading"><h3>${starters.some(id=>recentIds.includes(id)) ? "最近の種目と候補" : "今の条件でできる種目"}</h3>
       ${linkButton("種目を探す", "library", "search")}</div>
-    <div class="direct-exercises">${starters.map(id => button(escape(T.catalog[id].name), "single", { kind: "ghost", extra: `data-id="${escape(id)}"` })).join("")}</div>
+    <div class="direct-exercises train-choices">${starters.map(id => {
+      const ex=T.catalog[id];
+      const past=latestWorkoutSetReference(ex,"",()=>true);
+      const info=past ? "前回 "+setValue(ex,past.sets[0]) : C.equipmentLabel(id);
+      return button(`<strong>${escape(ex.name)}</strong><small>${escape(info)}</small>`, "single", { kind:"ghost", extra:`data-id="${escape(id)}"` });
+    }).join("") || button("部位や器具を選び直す","today-menu",{kind:"secondary"})}</div>
     ${previous || routine ? `<div class="home33-start-options" aria-label="使ったメニューから始める">
       ${previous ? `<div class="home33-option"><p>${escape(previous.name)} · ${previous.items.length}種目</p>${button("前回と同じ", "routine-previous", { kind: "ghost" })}</div>` : ""}
       ${routine ? `<div class="home33-option"><p>${escape(routine.name)}</p>${button("マイメニューを開始", "routine-start", { kind: "ghost", extra: `data-id="${escape(routine.id)}"` })}</div>` : ""}

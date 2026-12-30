@@ -420,3 +420,13 @@ button.week-day {
 #stretch-store{margin:12px 0;width:100%}
 #stretch-transfer{color:var(--accent);font-variant-numeric:tabular-nums}
 #stretch-transfer:empty{display:none}
+
+.week-days.weekly-calendar .week-day{display:flex;flex-direction:column;justify-content:center;gap:4px;height:auto;min-height:74px;min-width:0;padding:6px 0}
+.weekly-calendar .week-day b{font-size:1.03rem;font-variant-numeric:tabular-nums}
+.weekly-calendar .week-day small{font-size:clamp(.57rem,2.5vw,.75rem);line-height:1.4;display:flex;align-items:center;min-height:17px;justify-content:center}
+.weekly-calendar .week-day small svg{height:15px;width:15px}
+.train-choices .button{min-width:0;text-align:start;flex-direction:column;align-items:stretch;justify-content:center;gap:4px;padding:14px}
+.train-choices small,.train-choices strong{display:block;overflow-wrap:anywhere}
+.train-choices small{font-size:.8rem;font-weight:500;color:var(--muted)}
+.today-exercise-link{font:inherit;color:inherit;background:none;border:0;padding:7px 0;text-align:start;min-height:44px}
+.today-exercise-link:active{color:var(--accent)}

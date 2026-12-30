@@ -399,10 +399,50 @@ struct AlarmEditorView: View {
     @State private var time: Date
     @State private var savedSnooze = 5
     @State private var planningArrival = false
+    @State private var relativeSheet = false
+    @AppStorage("wake.relative.delay") private var relativeDelay = 20
+    private var relativeTarget: Date {
+        Calendar.current.dateInterval(of:.minute,for:Date())!.start.addingTimeInterval(TimeInterval(max(1,min(720,relativeDelay))*60))
+    }
+    private var relativeEditor: some View {
+        NavigationStack {
+            VStack(spacing:16) {
+                TimelineView(.periodic(from:.now,by:15)) { _ in
+                    Text(relativeTarget.formatted(.dateTime.month().day().weekday().hour().minute()))
+                        .font(.title.bold().monospacedDigit())
+                }
+                Picker("今から",selection:$relativeDelay) {
+                    ForEach(1...720,id:\.self) { value in Text("\(value)分後").tag(value) }
+                }.pickerStyle(.wheel)
+                HStack {
+                    ForEach([10,20,30,60,90],id:\.self) { n in
+                        Button("\(n)") { relativeDelay = n }.buttonStyle(.bordered)
+                    }
+                }
+                Text("1分単位で指定します。時刻を確認して保存してください。").font(.footnote).foregroundStyle(.secondary)
+            }.padding().navigationTitle("今からの時間").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("閉じる") { relativeSheet = false } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("時刻を反映") {
+                        let target = relativeTarget
+                        scheduledDay = target
+                        time = target
+                        draft.weekdays.removeAll()
+                        draft.enabled = true
+                        usesScheduledDay = true
+                        relativeSheet = false
+                    }
+                }
+            }
+        }
+    }
     @State private var confirmRemoval = false
     @State private var scheduledDay: Date
     @State private var usesScheduledDay: Bool
     @State private var dateError = false
+    @State private var savingAlarm = false
+    @State private var registrationProblem: String?
     @State private var importingMedia = false
     @State private var showMissionTest = false
     @State private var showMediaTest = false
@@ -439,6 +479,10 @@ struct AlarmEditorView: View {
                 TextField("名前", text: $draft.label)
                 Button { planningArrival = true } label: {
                     Label("到着時刻から逆算", systemImage: "arrow.uturn.backward.circle")
+                }
+                if isNew {
+                    Button { relativeSheet = true } label: { Label("今から何分後に鳴らす",systemImage:"clock.badge") }
+                        .sheet(isPresented:$relativeSheet) { relativeEditor }
                 }
                 if let warning = nearbyAlarm {
                     Label(warning, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
@@ -620,6 +664,11 @@ struct AlarmEditorView: View {
         .foregroundStyle(IgnidoTheme.text)
         .tint(IgnidoTheme.ember)
         .navigationTitle(isNew ? "アラームを追加" : "アラーム設定")
+        .disabled(savingAlarm)
+        .interactiveDismissDisabled(savingAlarm)
+        .alert("予約を確認してください", isPresented:Binding(get:{registrationProblem != nil},set:{ if !$0 {registrationProblem=nil} })) {
+            Button("編集に戻る",role:.cancel) {}
+        } message: { Text(registrationProblem ?? "") }
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .confirmationDialog("このアラームを削除しますか？", isPresented: $confirmRemoval, titleVisibility: .visible) {
@@ -650,7 +699,7 @@ struct AlarmEditorView: View {
                 .tint(IgnidoTheme.hot)
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("保存") { save() }
+                Button(savingAlarm ? "登録中…" : "保存") { save() }.disabled(savingAlarm)
                     .fontWeight(.semibold)
                     .tint(IgnidoTheme.hot)
             }
@@ -724,6 +773,7 @@ struct AlarmEditorView: View {
     }
 
     private func save() {
+        guard !savingAlarm else { return }
         let c = Calendar.current.dateComponents([.hour,.minute], from: time)
         draft.hour = c.hour ?? 7
         draft.minute = c.minute ?? 0
@@ -741,9 +791,13 @@ struct AlarmEditorView: View {
         }
         if draft.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { draft.label = "" }
         if draft.missionTarget <= 0 { draft.missionTarget = max(1, draft.mission.defaultTarget) }
+        savingAlarm = true
         Task {
-            if isNew { await store.add(draft) } else { await store.update(draft) }
-            dismiss()
+            let registered: Bool
+            if isNew { registered = await store.add(draft) } else { registered = await store.update(draft) }
+            savingAlarm = false
+            if registered { dismiss() }
+            else { registrationProblem = store.lastError ?? "予約されていません。もう一度保存してください。" }
         }
     }
 }

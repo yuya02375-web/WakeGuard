@@ -42,7 +42,7 @@ struct TrainingWebView: UIViewRepresentable {
         }
         let view = WKWebView(frame: .zero, configuration: configuration)
         context.coordinator.view = view
-        NotificationCenter.default.addObserver(context.coordinator,selector:#selector(TrainingBridge.consumeShortcut),
+        NotificationCenter.default.addObserver(context.coordinator,selector:#selector(TrainingBridge.shortcutChanged(_:)),
             name:TrainingShortcutRoute.changed,object:nil)
         view.navigationDelegate = context.coordinator
         view.scrollView.contentInsetAdjustmentBehavior = .never
@@ -104,7 +104,8 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
         return engine
     }()
     private var pageReady = false
-    @objc func consumeShortcut() {
+    @objc func shortcutChanged(_ notification: Notification) { consumeShortcut() }
+    private func consumeShortcut() {
         guard pageReady, let dest = TrainingShortcutRoute.pending, cameraScreen?.viewIfLoaded?.window == nil else { return }
         TrainingShortcutRoute.pending = nil
         emit("surface",["destination":dest])

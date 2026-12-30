@@ -59,38 +59,60 @@ final class AlarmStore: ObservableObject {
         }
     }
 
-    func add(_ item: WakeAlarm) async {
+    @discardableResult
+    func add(_ item: WakeAlarm) async -> Bool {
+        if alarm(id:item.id) != nil { return await update(item) }
         alarms.append(item)
         save()
-        await schedule(item, replacingExisting: false)
+        if await schedule(item, replacingExisting: false) { return true }
+        if alarms.first(where: { $0.id == item.id }) == item {
+            alarms.removeAll { $0.id == item.id }
+            save()
+            await cancelScheduling(for:item.id)
+        }
+        return false
     }
 
     func add(hour: Int, minute: Int, label: String, weekdays: Set<Int>) async {
         await add(WakeAlarm(hour: hour, minute: minute, label: label.isEmpty ? "アラーム" : label, weekdays: weekdays))
     }
 
-    func update(_ item: WakeAlarm) async {
-        guard let index = alarms.firstIndex(where: { $0.id == item.id }) else { return }
+    @discardableResult
+    func update(_ item: WakeAlarm) async -> Bool {
+        guard let index = alarms.firstIndex(where: { $0.id == item.id }) else { return false }
         let previous = alarms[index]
         alarms[index] = item
         save()
         if !item.enabled {
             await cancelScheduling(for: item.id)
-        } else if !previous.enabled {
-            await schedule(item, replacingExisting: false)
-        } else if requiresAlarmKitReplacement(previous, item) {
-            await schedule(item, replacingExisting: true)
+        } else if !previous.enabled || requiresAlarmKitReplacement(previous, item) || systemAlarmStates[item.id] == nil {
+            refreshSystemState()
+            let replacing = previous.enabled && systemAlarmStates[item.id] != nil
+            if await schedule(item,replacingExisting:replacing) { return true }
+            let failure = lastError ?? "アラームの権限を確認してください。"
+            guard let current = alarms.firstIndex(where:{ $0.id == item.id }), alarms[current] == item else { return false }
+            alarms[current] = previous
+            save()
+            refreshSystemState()
+            if replacing && systemAlarmStates[item.id] == nil && previous.nextFireDate() != nil {
+                let recovered = await schedule(previous,replacingExisting:false)
+                lastError = failure + (recovered ? " 変更前の予約に戻しました。" : " 変更前の予約も未登録です。")
+            } else { lastError = failure }
+            return false
         } else {
             // Presentation/schedule is unchanged. Only refresh the passive pre-alert;
             // do not churn the AlarmKit daemon for volume, vibration, mission target, etc.
             await schedulePreAlert(for: item)
         }
+        return true
     }
 
     private func requiresAlarmKitReplacement(_ old: WakeAlarm, _ new: WakeAlarm) -> Bool {
         old.hour != new.hour ||
         old.minute != new.minute ||
         old.weekdays != new.weekdays ||
+        old.fixedDate != new.fixedDate ||
+        old.snoozeMinutes != new.snoozeMinutes ||
         old.displayLabel != new.displayLabel ||
         old.mission != new.mission ||
         old.soundName != new.soundName ||
@@ -127,13 +149,19 @@ final class AlarmStore: ObservableObject {
         }
     }
 
-    func schedule(_ item: WakeAlarm, replacingExisting: Bool = true) async {
-        guard item.enabled else { return }
-        if authorizationState != .authorized { guard await requestAuthorization() else { return } }
+    @discardableResult
+    func schedule(_ item: WakeAlarm, replacingExisting: Bool = true) async -> Bool {
+        guard item.enabled else { return true }
+        if authorizationState != .authorized {
+            guard await requestAuthorization() else {
+                lastError = "設定でIGNIDO Wakeのアラームを許可してください。"
+                return false
+            }
+        }
 
         let alarmSchedule: Alarm.Schedule
         if item.weekdays.isEmpty, let fixedDate = item.fixedDate {
-            guard fixedDate > Date().addingTimeInterval(1) else { lastError = AppText.localized("指定した時間はすでに過ぎています"); return }
+            guard fixedDate > Date().addingTimeInterval(1) else { lastError = AppText.localized("指定した時間はすでに過ぎています"); return false }
             alarmSchedule = .fixed(fixedDate)
         } else {
             let time = Alarm.Schedule.Relative.Time(hour: item.hour, minute: item.minute)
@@ -142,11 +170,12 @@ final class AlarmStore: ObservableObject {
         }
 
         do {
-            if replacingExisting { try? AlarmManager.shared.cancel(id: item.id) }
+            if replacingExisting { try? AlarmManager.shared.cancel(id: item.id); systemAlarmStates[item.id] = nil }
             let scheduled = try await register(item, schedule: alarmSchedule, defaultSound: false)
             try await verifySystemRegistration(id: item.id, initial: scheduled)
             await schedulePreAlert(for: item)
             lastError = nil
+            return true
         } catch {
             if IgnidoAlarmSoundCatalog.normalizedSelection(item.soundName) != IgnidoAlarmSoundCatalog.systemDefaultID {
                 do {
@@ -155,10 +184,12 @@ final class AlarmStore: ObservableObject {
                     try await verifySystemRegistration(id: item.id, initial: fallback)
                     await schedulePreAlert(for: item)
                     lastError = AppText.localized("選択した音を登録できなかったため、標準音でアラームを確保しました")
-                    return
+                    return true
                 } catch { }
             }
+            refreshSystemState()
             lastError = error.localizedDescription
+            return false
         }
     }
 

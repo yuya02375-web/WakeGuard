@@ -2,6 +2,8 @@ name: Build iOS IPA
 on:
   workflow_dispatch:
   push:
+    # The two-app branch has its own versioned iPhone build.
+    branches-ignore: ['codex/rep-lift-wakeguard-2.17.38']
     paths:
       - 'ios/**'
       - 'tools/patch_ios_v178.py'
