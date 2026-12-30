@@ -5,6 +5,7 @@
   let run = { phase: "idle" };
   let route = [];
   let cameraResult;
+  let vibration = false;
   const supported = new Set(["pushup", "kneePushup", "closePushup", "squat", "dumbbellSquat", "crunch", "bridge"]);
   const send = request => post(request).catch(error => console.warn("REP LIFT native", request.op, error));
   const start = options => {
@@ -14,6 +15,13 @@
     }));
   };
   globalThis.RepLiftNative = Object.freeze({
+    restEndOnly: true,
+    updateWorkoutRest: (id, until, count) => send({op:"restNotice", id, until, count}),
+    updateHomeSummary: json => send({op:"scheduleTraining", ...JSON.parse(json)}),
+    requestReminderPermissions: () => post({op:"notificationPermission"})
+      .then(granted => globalThis.__repliftNotice?.(granted ? "通知を利用できます。" : "iPhoneの設定でREP LIFTの通知を許可してください。"))
+      .catch(() => globalThis.__repliftNotice?.("通知設定を確認できませんでした。")),
+    playStrengthCue: (sound, vibration) => send({op:"setCue", sound, vibration}),
     getGpsRun: () => JSON.stringify(run),
     startConfiguredGpsRun: start,
     startTimerRun: start,
@@ -27,6 +35,11 @@
     supportsCameraRepCount: id => supported.has(id),
     openCameraRepCount: (exercise, setKey, target, sound) => post({ op: "cameraOpen", exercise, setKey, target, sound })
       .catch(() => globalThis.__repliftCameraUnavailable?.()),
+    updateCameraFeedback: enabled => { vibration = !!enabled; },
+    openCameraPractice: exercise => post({op:"cameraOpen", exercise, setKey:"practice", practice:true, vibration})
+      .catch(()=>globalThis.__repliftCameraUnavailable?.()),
+    openCameraWorkout: json => post({op:"cameraOpen", ...JSON.parse(json), vibration})
+      .catch(()=>globalThis.__repliftCameraUnavailable?.()),
     getCameraRepResult: () => cameraResult ? JSON.stringify(cameraResult) : null,
     acknowledgeCameraRepResult(id) {
       if (id === cameraResult?.id) cameraResult = null;

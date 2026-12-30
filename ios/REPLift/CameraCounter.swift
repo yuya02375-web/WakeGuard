@@ -104,10 +104,41 @@ private final class CameraFrames: NSObject, AVCaptureVideoDataOutputSampleBuffer
 }
 
 final class CameraCounter: UIViewController {
-    private let exercise: PoseExercise
-    private let target: Int
+    struct Item {
+        let key: String
+        let exercise: PoseExercise
+        let target: Int
+        let rest: Int
+        let initialCount: Int
+
+        init?(_ source: [String: Any]) {
+            guard let raw = source["exercise"] as? String, let ex = PoseExercise(rawValue: raw),
+                  let id = source["setKey"] as? String, !id.isEmpty else { return nil }
+            key = id
+            exercise = ex
+            target = min(9999,max(0,source["target"] as? Int ?? 0))
+            rest = min(3600,max(0,source["restSeconds"] as? Int ?? 0))
+            initialCount = min(9999,max(0,source["initialCount"] as? Int ?? 0))
+        }
+    }
+    private let queue: [Item]
+    private var position = 0
+    private var exercise: PoseExercise { queue[position].exercise }
+    private var target: Int { queue[position].target }
     private let sound: Bool
-    private let onDone: (Int, Int) -> Void
+    private let vibrate: Bool
+    private let automatic: Bool
+    private let practice: Bool
+    private let onResult: ([String:Any], Bool) -> Void
+    private var completed: [[String:Any]] = []
+    private let sessionID = UUID().uuidString
+    private let heading = UILabel()
+    private let cancel = UIButton(type: .system)
+    private var restDeadline: TimeInterval?
+    private var restTask: Task<Void,Never>?
+    private var autoTask: Task<Void,Never>?
+    private var lastSavedCount = 0
+    private var restoringIdle = false
     private let countLabel = UILabel()
     private let status = UILabel()
     private let cameraContainer = UIView()
@@ -128,13 +159,18 @@ final class CameraCounter: UIViewController {
     private let plus = UIButton(type: .system)
     private let lens = UIButton(type: .system)
 
-    init(exercise: PoseExercise, target: Int, sound: Bool, onDone: @escaping (Int, Int) -> Void) {
-        self.exercise = exercise
-        self.target = target
+    init(queue: [Item], sound: Bool, vibrate: Bool, automatic: Bool, practice: Bool,
+         onResult: @escaping ([String:Any], Bool) -> Void) {
+        self.queue = queue
         self.sound = sound
-        self.onDone = onDone
-        cycle = PoseCycle(exercise: exercise)
+        self.vibrate = vibrate
+        self.practice = practice
+        self.automatic = automatic && !practice
+        self.onResult = onResult
+        cycle = PoseCycle(exercise: queue[0].exercise)
         super.init(nibName: nil, bundle: nil)
+        cycle.correct(queue[0].initialCount)
+        lastSavedCount = cycle.count
         modalPresentationStyle = .fullScreen
     }
 
@@ -145,7 +181,9 @@ final class CameraCounter: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(white: 0.07, alpha: 1)
-        let title = UILabel()
+        let title = heading
+        title.adjustsFontSizeToFitWidth = true
+        title.minimumScaleFactor = 0.6
         title.text = exercise.title
         title.textColor = .white
         title.font = .preferredFont(forTextStyle: .title2)
@@ -163,10 +201,9 @@ final class CameraCounter: UIViewController {
         cameraContainer.backgroundColor = UIColor(white: 0.15, alpha: 1)
         cameraContainer.clipsToBounds = true
         cameraContainer.layer.cornerRadius = 14
-        let cancel = UIButton(type: .system)
-        cancel.setTitle("手動入力に戻る", for: .normal)
+        cancel.setTitle(practice ? "練習を終了" : "手動入力に戻る", for: .normal)
         cancel.tintColor = .white
-        cancel.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
+        cancel.addAction(UIAction { [weak self] _ in self?.exitCamera() }, for: .touchUpInside)
         useButton.setTitle("この回数を入力", for: .normal)
         useButton.tintColor = .systemOrange
         useButton.isEnabled = false
@@ -215,7 +252,10 @@ final class CameraCounter: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        restoringIdle = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
+        displayCount()
+        NotificationCenter.default.addObserver(self, selector: #selector(backgroundPause), name: UIApplication.willResignActiveNotification, object: nil)
         Task { await requestCamera() }
     }
 
@@ -228,7 +268,10 @@ final class CameraCounter: UIViewController {
         generation += 1
         stopClock()
         worker?.stop()
-        UIApplication.shared.isIdleTimerDisabled = false
+        autoTask?.cancel(); autoTask = nil
+        restTask?.cancel()
+        NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
+        UIApplication.shared.isIdleTimerDisabled = restoringIdle
         super.viewWillDisappear(animated)
     }
 
@@ -238,12 +281,17 @@ final class CameraCounter: UIViewController {
     }
 
     private func changeCount(_ by: Int) {
+        guard restDeadline == nil else { return }
+        autoTask?.cancel(); autoTask = nil
         cycle.correct(by)
         displayCount()
+        persistProgress()
         if !paused { status.text = cycle.instruction }
     }
 
     private func togglePause() {
+        guard restDeadline == nil else { return }
+        autoTask?.cancel(); autoTask = nil
         paused.toggle()
         cycle.invalidate()
         receivedAt = nil
@@ -257,7 +305,12 @@ final class CameraCounter: UIViewController {
         stopClock()
         cycle.invalidate()
         receivedAt = nil
+        autoTask?.cancel(); autoTask = nil
         front.toggle()
+        restartLens()
+    }
+
+    private func restartLens() {
         lens.setTitle(front ? "背面へ" : "前面へ", for: .normal)
         let old = worker
         worker = nil
@@ -295,7 +348,7 @@ final class CameraCounter: UIViewController {
         }
         let worker = CameraFrames(exercise: exercise, front: front) { [weak self] metric in
             Task { @MainActor [weak self] in
-                guard let self, token == self.generation, !self.paused, !self.returning else { return }
+                guard let self, token == self.generation, self.autoTask == nil, !self.paused, !self.returning, self.restDeadline == nil, UIApplication.shared.applicationState == .active else { return }
                 self.receive(metric)
             }
         }
@@ -328,26 +381,131 @@ final class CameraCounter: UIViewController {
         }
         guard cycle.count != previous else { return }
         displayCount()
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        persistProgress()
+        if vibrate { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        if automatic && target > 0 && previous < target && cycle.count >= target {
+            status.text = "目標達成。2秒後に記録します"
+            autoTask?.cancel(); autoTask = nil
+            autoTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, let self, !self.paused, self.restDeadline == nil,
+                      self.cycle.count >= self.target, self.viewIfLoaded?.window != nil else { return }
+                self.finish()
+            }
+        }
         if sound { AudioServicesPlaySystemSound(1104) }
     }
 
     private func displayCount() {
         countLabel.text = target > 0 ? "\(cycle.count) / \(target)回" : "\(cycle.count)回"
+        heading.text = (practice ? "練習 · " : queue.count > 1 ? "\(position+1) / \(queue.count)　" : "") + exercise.title
         let met = target > 0 && cycle.count >= target
         countLabel.textColor = met ? .systemOrange : .white
         progress.setProgress(min(1,Float(cycle.count)/Float(max(1,target))), animated: !UIAccessibility.isReduceMotionEnabled)
         minus.isEnabled = cycle.count > 0
         plus.isEnabled = cycle.count < 9999
         useButton.isEnabled = cycle.count > 0
-        useButton.setTitle(met ? "目標達成 · この回数を入力" : "この回数を入力", for: .normal)
+        let label = practice ? "回数をリセット" : queue.count == 1 ? "この回数を入力" :
+            position+1 == queue.count ? "記録して確認へ" : "記録して次のセットへ"
+        useButton.setTitle((met ? "達成 · " : "") + label, for: .normal)
+    }
+
+    private func persistProgress(final: Bool = false) {
+        guard !practice else { return }
+        let live = started.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
+        var value: [String:Any] = ["id":sessionID,"activeMilliseconds":Int((measured + max(0,live))*1000)]
+        let current: [String:Any] = ["setKey":queue[position].key, "count":cycle.count]
+        if queue.count == 1 && !automatic {
+            guard cycle.count > 0 else { onResult([:],false); return }
+            value["setKey"] = queue[position].key
+            value["count"] = cycle.count
+        } else {
+            value["sets"] = completed
+            if completed.count == position && cycle.count > 0 { value["partial"] = current }
+            if completed.isEmpty && cycle.count == 0 { onResult([:],false); return }
+        }
+        onResult(value,final)
+    }
+
+    @objc private func backgroundPause() {
+        guard !returning, viewIfLoaded?.window != nil else { return }
+        if restDeadline == nil && !paused && (started != nil || cycle.count > 0) { togglePause() }
+        persistProgress()
+    }
+
+    private func exitCamera() {
+        guard !returning else { return }
+        returning = true
+        stopClock()
+        restTask?.cancel()
+        autoTask?.cancel(); autoTask = nil
+        if !practice && (!completed.isEmpty || cycle.count != lastSavedCount) { persistProgress(final:true) }
+        else if !practice { onResult([:],false) }
+        dismiss(animated:true)
     }
 
     private func finish() {
-        guard cycle.count > 0, !returning else { return }
-        returning = true
+        guard !returning else { return }
+        autoTask?.cancel(); autoTask = nil
+        if restDeadline != nil { startNext(); return }
+        guard cycle.count > 0 else { return }
         stopClock()
-        onDone(cycle.count, Int(measured * 1_000))
-        dismiss(animated: true)
+        if practice {
+            cycle = PoseCycle(exercise: exercise)
+            displayCount()
+            status.text = cycle.instruction
+            return
+        }
+        if queue.count > 1 || automatic {
+            completed.append(["setKey":queue[position].key,"count":cycle.count])
+        }
+        if position+1 == queue.count {
+            returning = true
+            persistProgress(final:true)
+            dismiss(animated:true)
+            return
+        }
+        let delay = queue[position].rest
+        position += 1
+        paused = false
+        cycle = PoseCycle(exercise:exercise)
+        lastSavedCount = 0
+        receivedAt = nil
+        pause.setTitle("一時停止",for:.normal)
+        generation += 1
+        worker?.stop()
+        preview?.removeFromSuperlayer()
+        preview = nil
+        persistProgress()
+        cancel.setTitle("記録済みのセットを引き継いで終了",for:.normal)
+        restDeadline = ProcessInfo.processInfo.systemUptime + Double(delay)
+        for button in [minus,plus,pause,lens] { button.isEnabled = false }
+        useButton.isEnabled = true
+        useButton.setTitle("休憩を終えて次へ",for:.normal)
+        heading.text = "次は " + exercise.title
+        status.text = "\(position)セット記録済み　次の目標 \(target)回"
+        countLabel.textColor = .white
+        restTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let deadline = self.restDeadline, !self.returning else { return }
+                let left = max(0,Int(ceil(deadline - ProcessInfo.processInfo.systemUptime)))
+                if left == 0 && UIApplication.shared.applicationState == .active { self.startNext(); return }
+                self.countLabel.text = String(format:"休憩 %02d:%02d",left/60,left%60)
+                self.progress.progress = Float(left) / Float(max(1,delay))
+                try? await Task.sleep(for:.milliseconds(250))
+            }
+        }
+    }
+
+    private func startNext() {
+        guard restDeadline != nil, !returning else { return }
+        restDeadline = nil
+        restTask?.cancel()
+        pause.isEnabled = true
+        lens.isEnabled = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) != nil
+        displayCount()
+        if sound { AudioServicesPlaySystemSound(1057) }
+        if vibrate { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+        restartLens()
     }
 }

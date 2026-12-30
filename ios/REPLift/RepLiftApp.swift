@@ -1,5 +1,7 @@
 import SwiftUI
 import WebKit
+import AudioToolbox
+import UserNotifications
 import CoreLocation
 import UniformTypeIdentifiers
 
@@ -92,21 +94,77 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
         set { UserDefaults.standard.set(newValue, forKey: "replift.camera.pending") }
     }
 
+    private weak var cameraScreen: CameraCounter?
     private func openCamera(_ request: [String: Any]) throws {
-        guard let name = request["exercise"] as? String, let exercise = PoseExercise(rawValue: name),
-              let key = request["setKey"] as? String, !key.isEmpty,
+        let sources = request["sets"] as? [[String:Any]] ?? [request]
+        let items = sources.compactMap { CameraCounter.Item($0) }
+        let practice = request["practice"] as? Bool == true
+        guard !items.isEmpty, items.count <= 120, items.count == sources.count,
+              practice || cameraResult == nil,
               let presenter = view?.window?.rootViewController, presenter.presentedViewController == nil else {
             throw CocoaError(.featureUnsupported)
         }
-        let target = request["target"] as? Int ?? 0
-        let controller = CameraCounter(exercise: exercise, target: target, sound: request["sound"] as? Bool ?? false) { [weak self] count, milliseconds in
+        let controller = CameraCounter(queue:items,
+            sound:request["sounds"] as? Bool ?? request["sound"] as? Bool ?? false,
+            vibrate:request["vibration"] as? Bool ?? false,
+            automatic:request["handsFree"] as? Bool ?? false,practice:practice) { [weak self] value, final in
             guard let self else { return }
-            let result: [String: Any] = ["id": UUID().uuidString, "setKey": key,
-                                        "count": count, "activeMilliseconds": milliseconds]
-            self.cameraResult = result
-            self.emit("camera", result)
+            self.cameraResult = value.isEmpty ? nil : value
+            if final && !value.isEmpty { self.emit("camera",value) }
         }
-        presenter.present(controller, animated: true)
+        cameraScreen = controller
+        presenter.present(controller, animated:true)
+    }
+
+    private var latestSummary: [String:Any] = [:]
+    private var restNotice: [String:Any] = [:]
+    private let notificationCenter = UNUserNotificationCenter.current()
+    private let reminderIDs = (0..<40).map { "training.day.\($0)" }
+
+    private func scheduleBreak() {
+        let key = "training.rest"
+        notificationCenter.removePendingNotificationRequests(withIdentifiers: [key])
+        guard let deadline = restNotice["until"] as? Double else { return }
+        let seconds = deadline / 1000 - Date().timeIntervalSince1970
+        guard seconds > 0 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "休憩終了"
+        let count = restNotice["count"] as? Int ?? 0
+        content.body = count > 0 ? "\(count)セット完了。次のセットを始めましょう。" : "次のセットを始めましょう。"
+        content.sound = .default
+        notificationCenter.add(UNNotificationRequest(identifier:key, content:content,
+            trigger:UNTimeIntervalNotificationTrigger(timeInterval:max(1,seconds), repeats:false)), withCompletionHandler:nil)
+    }
+
+    private func scheduleDays() {
+        notificationCenter.removePendingNotificationRequests(withIdentifiers: reminderIDs)
+        func minutes(_ value: Any?) -> Int? {
+            guard let value = value as? String else { return nil }
+            let parts = value.split(separator:":").compactMap { Int($0) }
+            guard parts.count == 2, (0..<24).contains(parts[0]), (0..<60).contains(parts[1]) else { return nil }
+            return parts[0]*60 + parts[1]
+        }
+        guard let settings = latestSummary["reminders"] as? [String:Any], settings["enabled"] as? Bool == true,
+              let time = minutes(settings["time"]), let start = minutes(settings["quietStart"]),
+              let end = minutes(settings["quietEnd"]), let days = latestSummary["days"] as? [String] else { return }
+        if start <= end ? (start..<end).contains(time) : (time >= start || time < end) { return }
+        let calendar = Calendar(identifier:.gregorian)
+        var index = 0
+        for day in Set(days).sorted() {
+            if index == reminderIDs.count { break }
+            if latestSummary["runInProgress"] as? Bool == true && day == latestSummary["day"] as? String { continue }
+            let parts = day.split(separator:"-").compactMap { Int($0) }
+            guard parts.count == 3 else { continue }
+            let date = DateComponents(calendar:calendar, year:parts[0], month:parts[1], day:parts[2], hour:time/60, minute:time%60)
+            guard date.isValidDate, let instant = date.date, instant > Date() else { continue }
+            let content = UNMutableNotificationContent()
+            content.title = "今日のトレーニング"
+            content.body = "予定したメニューを確認しましょう。"
+            content.sound = .default
+            notificationCenter.add(UNNotificationRequest(identifier:reminderIDs[index], content:content,
+                trigger:UNCalendarNotificationTrigger(dateMatching:date,repeats:false)), withCompletionHandler:nil)
+            index += 1
+        }
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
@@ -129,7 +187,7 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
                 replyHandler(true, nil)
             case "nativeRestore":
                 running.refresh()
-                if let cameraResult { emit("camera", cameraResult) }
+                if cameraScreen?.viewIfLoaded?.window == nil, let cameraResult { emit("camera", cameraResult) }
                 replyHandler(true, nil)
             case "runStart":
                 guard let options = request["options"] as? [String: Any] else { replyHandler(nil, "Missing run options"); return }
@@ -138,6 +196,24 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
             case "runPause", "runResume", "runFinish", "runClear", "runLap", "runIndoor":
                 if let id = request["id"] as? String { running.action(action, id: id) }
                 replyHandler(true, nil)
+            case "notificationPermission":
+                Task { @MainActor in
+                    let allowed = (try? await self.notificationCenter.requestAuthorization(options:[.alert,.sound])) ?? false
+                    if allowed { self.scheduleDays(); self.scheduleBreak() }
+                    replyHandler(allowed,nil)
+                }
+            case "scheduleTraining":
+                latestSummary = request
+                scheduleDays()
+                replyHandler(true,nil)
+            case "restNotice":
+                restNotice = request
+                scheduleBreak()
+                replyHandler(true,nil)
+            case "setCue":
+                if request["vibration"] as? Bool == true { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+                if request["sound"] as? Bool == true { AudioServicesPlaySystemSound(1104) }
+                replyHandler(true,nil)
             case "cameraOpen":
                 try openCamera(request)
                 replyHandler(true, nil)
@@ -160,7 +236,7 @@ final class TrainingBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
                 replyHandler(true, nil)
             case "export":
                 guard let contents = request["text"] as? String, let name = request["name"] as? String,
-                      ["json", "csv"].contains(URL(fileURLWithPath: name).pathExtension),
+                      ["json", "csv", "gpx"].contains(URL(fileURLWithPath: name).pathExtension),
                       let presenter = view?.window?.rootViewController else {
                     replyHandler(nil, "Export unavailable"); return
                 }

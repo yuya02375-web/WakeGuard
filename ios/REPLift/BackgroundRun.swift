@@ -1,11 +1,21 @@
 import CoreLocation
 import Foundation
 import UIKit
+import AVFoundation
+import AudioToolbox
 
 @MainActor
 final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
     var onState: (([String: Any], [[Any]]) -> Void)?
     private var state: [String: Any] = [:]
+    private let speaker = AVSpeechSynthesizer()
+    private var earliestFix = Date.distantPast
+    private var segments: [[Int]] = []
+    private var gaps: [[Int]] = []
+    private var span = 0
+    private var pausedAt: Date?
+    private var pausedMillis = 0
+    private var movingMillis = 0
     private var route: [[Any]] = []
     private var pending: [String: Any]?
     private var clockStart: ContinuousClock.Instant?
@@ -41,9 +51,16 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
            let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let restored = saved["state"] as? [String: Any], restored["id"] is String {
             state = restored
+            segments = saved["segments"] as? [[Int]] ?? []
+            gaps = saved["gaps"] as? [[Int]] ?? []
+            movingMillis = saved["moving"] as? Int ?? 0
+            pausedMillis = saved["paused"] as? Int ?? 0
+            span = segments.last?.last ?? 0
+            if let stamp = saved["pausedAt"] as? Double, stamp > 0 { pausedAt = Date(timeIntervalSince1970:stamp) }
             route = saved["route"] as? [[Any]] ?? []
             accumulated = (state["elapsedMillis"] as? Double ?? 0) / 1000
             distance = saved["distance"] as? Double ?? 0
+            lastFixElapsed = accumulated
             if phase == "running" {
                 state["phase"] = "paused"
                 state["recovered"] = true
@@ -86,11 +103,18 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
 
     private func begin(_ options: [String: Any], usingGPS: Bool) {
         let now = Date()
+        segments = []
+        gaps = []
+        pausedAt = nil
+        pausedMillis = 0
+        movingMillis = 0
+        span = 0
+        lastFixElapsed = 0
         state = ["id": UUID().uuidString, "date": ISO8601DateFormatter().string(from: now),
                  "activityDay": IgnidoStreakShare.day(now), "phase": "running", "canGps": true,
                  "source": usingGPS ? "gps" : "manual", "gps": usingGPS ? "searching" : options["fallback"] as? String ?? "off",
                  "mode": options["mode"] as? String ?? "outdoor", "manualLaps": [[Int]]()]
-        for key in ["goalSeconds", "goalMeters", "goalPaceSeconds", "intervalPlan", "practice", "courseSlotId"] {
+        for key in ["goalSeconds", "goalMeters", "goalPaceSeconds", "intervalPlan", "practice", "courseSlotId", "sound", "vibration", "paceCue", "paceCueSound", "paceCueVibration"] {
             if let value = options[key], !(value is NSNull) { state[key] = value }
         }
         state["saveRoute"] = usingGPS && options["saveRoute"] as? Bool == true
@@ -104,12 +128,14 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
         case "runPause" where phase == "running":
             stopClock()
             state["phase"] = "paused"
+            pausedAt = Date()
         case "runResume" where phase == "paused":
             state["phase"] = "running"
             state["recovered"] = false
             startClock()
         case "runFinish" where phase == "running" || phase == "paused":
             stopClock()
+            closePause()
             state["phase"] = "finished"
         case "runClear":
             stopClock()
@@ -137,6 +163,8 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
     }
 
     private func startClock() {
+        closePause()
+        earliestFix = Date()
         clockStart = .now
         if needsGPS {
             if [.authorizedWhenInUse, .authorizedAlways].contains(manager.authorizationStatus),
@@ -152,6 +180,7 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.ticks += 1
+                self.guide()
                 if let fix = self.lastFix, Date().timeIntervalSince(fix.timestamp) > 15, self.needsGPS {
                     self.state["gps"] = "searching"
                     self.lastFix = nil
@@ -171,6 +200,7 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
     }
 
     private func stopClock() {
+        speaker.stopSpeaking(at: .immediate)
         accumulated = elapsed
         clockStart = nil
         ticker?.invalidate()
@@ -198,15 +228,16 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
     func locationManager(_ manager: CLLocationManager, didUpdateLocations fixes: [CLLocation]) {
         guard phase == "running", needsGPS, (state["gps"] as? String) != "denied" else { return }
         for fix in fixes.sorted(by: { $0.timestamp < $1.timestamp }) {
-            guard (0...35).contains(fix.horizontalAccuracy), abs(fix.timestamp.timeIntervalSinceNow) < 45,
+            guard fix.timestamp >= earliestFix, (0...35).contains(fix.horizontalAccuracy), abs(fix.timestamp.timeIntervalSinceNow) < 45,
                   CLLocationCoordinate2DIsValid(fix.coordinate) else { continue }
             state["accuracyMeters"] = fix.horizontalAccuracy
             state["gps"] = "active"
+            let instant = max(lastFixElapsed, elapsed + min(0, fix.timestamp.timeIntervalSinceNow))
             var segmentStart = true
             if let previous = lastFix {
                 let interval = fix.timestamp.timeIntervalSince(previous.timestamp)
                 guard interval > 0 else { continue }
-                if interval <= 30 {
+                if interval <= 15 {
                     let delta = fix.distance(from: previous)
                     let floor = max(3, min(12, (fix.horizontalAccuracy + previous.horizontalAccuracy) / 3))
                     guard delta >= floor else { continue }
@@ -224,11 +255,25 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
                             state["splitPaceSeconds"] = seconds
                         }
                     }
+                    let from = Int(lastFixElapsed * 1000)
+                    let to = Int(instant * 1000)
+                    if to > from {
+                        movingMillis += to - from
+                        if segments.count < 30000 {
+                            segments.append([from, to, Int((distance*1000).rounded()), Int(((distance+delta)*1000).rounded()), span])
+                        } else { state["proofTruncated"] = true }
+                    }
                     distance += delta
                     segmentStart = false
                 }
             }
-            lastFixElapsed = max(0, elapsed + min(0, fix.timestamp.timeIntervalSinceNow))
+            if segmentStart {
+                span += 1
+                if instant - lastFixElapsed > 15 && gaps.count < 30000 {
+                    gaps.append([Int(lastFixElapsed * 1000), Int(instant * 1000), Int((distance*1000).rounded())])
+                }
+            }
+            lastFixElapsed = instant
             lastFix = fix
             if state["saveRoute"] as? Bool == true {
                 if route.count < 16_000 {
@@ -240,6 +285,72 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
         checkpoint()
     }
 
+    private func closePause() {
+        if let pausedAt { pausedMillis += Int(max(0,Date().timeIntervalSince(pausedAt))*1000) }
+        pausedAt = nil
+    }
+
+    private func cue(_ message: String, pace: Bool = false) {
+        if state[pace ? "paceCueVibration" : "vibration"] as? Bool == true { AudioServicesPlaySystemSound(kSystemSoundID_Vibrate) }
+        guard state[pace ? "paceCueSound" : "sound"] as? Bool == true else { return }
+        let phrase = AVSpeechUtterance(string:message)
+        phrase.voice = AVSpeechSynthesisVoice(language:"ja-JP")
+        speaker.speak(phrase)
+    }
+
+    private func guide() {
+        guard phase == "running" else { return }
+        let seconds = Int(elapsed)
+        if let plan = state["intervalPlan"] as? [String:Any], let steps = plan["steps"] as? [[String:Any]],
+           let rounds = plan["rounds"] as? Int, !steps.isEmpty, (1...1000).contains(rounds) {
+            let length = steps.reduce(0) { $0 + max(1,min(3600,$1["seconds"] as? Int ?? 1)) }
+            let round = min(rounds,seconds / length)
+            var offset = seconds % length
+            var index = round * steps.count
+            var message = "インターバル終了"
+            if round < rounds {
+                for step in steps {
+                    let duration = max(1,min(3600,step["seconds"] as? Int ?? 1))
+                    if offset < duration {
+                        message = step["type"] as? String == "walk" ? "歩きましょう" : "走りましょう"
+                        break
+                    }
+                    offset -= duration
+                    index += 1
+                }
+            }
+            if index != (state["lastStep"] as? Int ?? 0) {
+                state["lastStep"] = index
+                cue(message)
+            }
+        }
+        let timeGoal = state["goalSeconds"] as? Int ?? 0
+        let distanceGoal = state["goalMeters"] as? Double ?? 0
+        if state["goalAnnounced"] as? Bool != true &&
+            ((timeGoal > 0 && seconds >= timeGoal) || (distanceGoal > 0 && distance >= distanceGoal)) {
+            state["goalAnnounced"] = true
+            cue("目標を達成しました")
+            return
+        }
+        guard needsGPS, state["gps"] as? String == "active", let mode = state["paceCue"] as? String,
+              ["500m","1km","target"].contains(mode), distance >= 100 else { return }
+        let pace = Int((elapsed * 1000 / distance).rounded())
+        if mode == "target" {
+            guard let target = state["goalPaceSeconds"] as? Int, target > 0,
+                  seconds - (state["lastPaceTip"] as? Int ?? 0) >= 60 else { return }
+            state["lastPaceTip"] = seconds
+            let diff = pace - target
+            if abs(diff) >= 10 { cue("平均ペースは目標より1キロあたり\(abs(diff))秒" + (diff > 0 ? "遅めです" : "速めです"),pace:true) }
+        } else {
+            let unit = mode == "500m" ? 500 : 1000
+            let marker = Int(distance) / unit
+            if marker > (state["lastMarker"] as? Int ?? 0) {
+                state["lastMarker"] = marker
+                cue("\(marker * unit)メートル。平均ペース、\(pace/60)分\(pace%60)秒",pace:true)
+            }
+        }
+    }
+
     private func snapshot() -> [String: Any] {
         guard !state.isEmpty else { return ["phase": "idle"] }
         var result = state
@@ -249,6 +360,18 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
         result["distanceMeters"] = Int(distance.rounded())
         result["distanceKm"] = distance / 1_000
         if distance >= 20 { result["paceSeconds"] = Double(seconds) * 1_000 / distance }
+        if phase == "finished" && needsGPS {
+            let active = Int(elapsed * 1000)
+            var allGaps = gaps
+            if active - Int(lastFixElapsed * 1000) > 15000 && gaps.count < 30000 {
+                allGaps.append([Int(lastFixElapsed * 1000),active,Int((distance*1000).rounded())])
+            }
+            let trusted = max(0,active - allGaps.reduce(0) { $0 + $1[1] - $1[0] })
+            let proof: [String:Any] = ["version":1, "elapsedMillis":active+pausedMillis, "activeMillis":active,
+                "manualPausedMillis":pausedMillis, "trustedMillis":trusted, "movingMillis":min(trusted,movingMillis),
+                "segments":segments, "gaps":allGaps, "truncated":state["proofTruncated"] as? Bool ?? false]
+            result["runEvidence"] = proof
+        }
         result["foreground"] = UIApplication.shared.applicationState == .active
         return result
     }
@@ -266,7 +389,7 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
                 if state.isEmpty {
                     if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
                 } else {
-                    let data = try JSONSerialization.data(withJSONObject: ["state": snapshot(), "route": route, "distance": distance])
+                    let data = try JSONSerialization.data(withJSONObject: ["state": snapshot(), "route": route, "distance": distance, "segments":segments, "gaps":gaps, "moving":movingMillis, "paused":pausedMillis, "pausedAt":pausedAt?.timeIntervalSince1970 ?? 0])
                     try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 }
             } catch {

@@ -268,6 +268,7 @@ function iosActivityCard(settings = false) {
       : linkButton("連携設定", "settings-wakeguard", "link")) + '</section>';
 }
 
+globalThis.__repliftNotice = message => notify(message);
 globalThis.__repliftCameraUnavailable = () => notify("カメラを開けませんでした。手動で回数を入力できます。");
 
 function saveData(next) {
@@ -3819,14 +3820,14 @@ function settingsView(page = "settings") {
       ${settingToggle("strength-sound", "休憩が終わったら音を鳴らす", data.strengthFeedback.sound)}
       ${settingToggle("strength-vibration", "休憩が終わったら振動で知らせる", data.strengthFeedback.vibration)}
       ${button("休憩の合図を試す", "preview-strength-cue", { kind: "ghost" })}
-      ${nativeApp?.updateWorkoutRest ? `${settingToggle("rest-notices", "ロック画面に休憩を表示する", data.restNotices)}
+      ${nativeApp?.updateWorkoutRest ? `${settingToggle("rest-notices", nativeApp.restEndOnly ? "休憩が終わったら通知する" : "ロック画面に休憩を表示する", data.restNotices)}
         ${button("休憩通知の許可を確認", "request-rest-notice", { kind: "ghost" })}` : ""}
     </section>
     ${typeof runCueControls === "function" ? `<section class="plan-day">${section("ランの合図")}${runCueControls({ open: true })}</section>` : ""}
     ${`<section class="plan-day">${section("カメラ")}
       ${settingToggle("camera-sounds", "カメラの計測音を鳴らす", data.cameraSounds)}
-      ${iosPlatform ? "" : settingToggle("camera-vibration", "カメラの区切りを振動で知らせる", data.cameraVibration)}
-      ${iosPlatform ? "" : settingToggle("camera-hands-free", "カメラで手放し記録を使う", data.cameraHandsFree)}
+      ${settingToggle("camera-vibration", "カメラの区切りを振動で知らせる", data.cameraVibration)}
+      ${settingToggle("camera-hands-free", "カメラで手放し記録を使う", data.cameraHandsFree)}
     </section>`}
   </div>`;
 }
@@ -5424,6 +5425,7 @@ document.addEventListener("change", async (event) => {
   if (cameraSetting && !await saveData({ ...data, [cameraSetting]: event.target.checked })) {
     event.target.checked = Boolean(data[cameraSetting]);
   }
+  if (cameraSetting === "restNotices" && event.target.checked && nativeApp?.restEndOnly) nativeApp.requestReminderPermissions();
   const feedbackKey = { "strength-sound": "sound", "strength-vibration": "vibration" }[event.target.id];
   if (feedbackKey && !await saveData({ ...data, strengthFeedback: { ...data.strengthFeedback, [feedbackKey]: event.target.checked } })) {
     event.target.checked = data.strengthFeedback[feedbackKey];
