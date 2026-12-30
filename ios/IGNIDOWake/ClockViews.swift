@@ -275,7 +275,75 @@ private struct FullStopwatchView: View {
     }
 }
 
+private struct WorldTimePlanner: View {
+    @EnvironmentObject private var store: WorldClockStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var instant = Date()
+    @State private var reference = TimeZone.current.identifier
+    private var zone: TimeZone { TimeZone(identifier: reference) ?? .current }
+
+    private func formatted(_ target: TimeZone) -> String {
+        let f = DateFormatter()
+        f.timeZone = target
+        f.dateFormat = store.use24Hour ? "M/d EEE  HH:mm" : "M/d EEE  h:mm a"
+        return f.string(from:instant)
+    }
+    private func line(_ name:String, _ target:TimeZone) -> some View {
+        let diff = (target.secondsFromGMT(for:instant) - zone.secondsFromGMT(for:instant))/60
+        return Button {
+            reference = target.identifier
+        } label: {
+            VStack(alignment:.leading,spacing:5) {
+                HStack {
+                    Text(name).font(.headline)
+                    Spacer()
+                    if reference == target.identifier { Image(systemName:"checkmark.circle.fill") }
+                }
+                Text(formatted(target)).font(.title3.monospacedDigit().weight(.semibold))
+                if diff != 0 {
+                    Text(String(format:"%@%d:%02d",diff < 0 ? "−" : "+",abs(diff)/60,abs(diff)%60)).foregroundStyle(.secondary).font(.caption.monospacedDigit())
+                }
+            }.foregroundStyle(.primary)
+        }
+    }
+
+    private var shareText: String {
+        (["現在地  " + formatted(.current)] + store.items.compactMap { item -> String? in
+            guard let zone = TimeZone(identifier:item.timeZoneIdentifier) else { return nil }
+            return item.displayName + "  " + formatted(zone)
+        }).joined(separator:"\n")
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    DatePicker("基準日時",selection:$instant,displayedComponents:[.date,.hourAndMinute]).environment(\.timeZone,zone)
+                    HStack {
+                        Button("−1時間") { instant = instant.addingTimeInterval(-3600) }
+                        Spacer()
+                        Button("今") { instant = Date() }
+                        Spacer()
+                        Button("＋1時間") { instant = instant.addingTimeInterval(3600) }
+                    }.buttonStyle(.borderless)
+                } header: { Text(zone.identifier) } footer: { Text("都市を選ぶと、その都市の現地時間で日時を指定できます。") }
+                Section {
+                    line("現在地",.current)
+                    ForEach(store.items) { item in
+                        if let target = TimeZone(identifier:item.timeZoneIdentifier) { line(item.displayName,target) }
+                    }
+                }
+            }.navigationTitle("時差を調べる").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement:.cancellationAction) { Button("閉じる") { dismiss() } }
+                    ToolbarItem(placement:.primaryAction) { ShareLink(item:shareText) }
+                }
+        }
+    }
+}
+
 struct WorldClockView: View {
+    @State private var planning = false
     @EnvironmentObject private var store: WorldClockStore
     @State private var showAdd = false
     @State private var enlarged: WorldClockItem?
@@ -307,7 +375,11 @@ struct WorldClockView: View {
                 }
             }
             .navigationTitle("世界時計")
+            .sheet(isPresented:$planning) { WorldTimePlanner() }
             .toolbar {
+                ToolbarItem(placement:.topBarLeading) {
+                    Button("時差") { planning = true }.accessibilityLabel("時差を調べる")
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         overviewMode.toggle()

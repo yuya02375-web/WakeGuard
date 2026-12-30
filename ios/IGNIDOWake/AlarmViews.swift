@@ -53,6 +53,7 @@ struct AlarmListView: View {
     @EnvironmentObject private var streakParityStore: StreakParityStore
     @State private var showingAdd = false
     @State private var showingSettings = false
+    @State private var cancelTargets: [WakeAlarm] = []
     @State private var pendingRemoval: WakeAlarm?
     @State private var alarmQuery = ""
     @State private var filter: Filter = .all
@@ -121,6 +122,9 @@ struct AlarmListView: View {
                             }
                         }
                         WeeklyAlarmStrip(alarms: store.alarms)
+                        NavigationLink { WakeWeekReview() } label: {
+                            Label("7日間の起床・就寝目安", systemImage: "moon.stars")
+                        }
                         NavigationLink("日付別の予定") { AlarmAgendaView() }
                         NavigationLink("明日のアラーム") { AlarmAgendaView(tomorrow: true) }
                     }
@@ -152,7 +156,7 @@ struct AlarmListView: View {
                             HStack {
                                 Label("スヌーズ中  \(store.snoozingAlarms.count)件", systemImage: "repeat.circle")
                                 Spacer()
-                                Button("すべて取消") { Task { await store.cancelAllSnoozes() } }
+                                Button("すべて取消") { cancelTargets = store.snoozingAlarms }
                                     .buttonStyle(.borderless)
                                     .foregroundStyle(IgnidoTheme.ember)
                             }
@@ -199,7 +203,7 @@ struct AlarmListView: View {
                                         }
                                         .buttonStyle(.borderless)
                                         .foregroundStyle(.green)
-                                        Button("取消") { Task { await store.cancelSnooze(alarm) } }
+                                        Button("取消") { cancelTargets = [alarm] }
                                             .buttonStyle(.borderless)
                                             .foregroundStyle(IgnidoTheme.ember)
                                     }
@@ -258,6 +262,16 @@ struct AlarmListView: View {
                 }
             }
             .sheet(isPresented: $showingSettings) { AppSettingsView() }
+            .alert("スヌーズを取り消しますか？", isPresented: Binding(
+                get: { !cancelTargets.isEmpty }, set: { if !$0 { cancelTargets = [] } }
+            ), presenting:cancelTargets) { targets in
+                Button("取り消す",role:.destructive) {
+                    Task { for alarm in targets { await store.cancelSnooze(alarm) } }
+                }
+                Button("戻る",role:.cancel) {}
+            } message: { targets in
+                Text(targets.map { $0.timeText }.joined(separator:" / ") + " のスヌーズを取り消します。起床記録はつきません。")
+            }
             .confirmationDialog("アラームを削除しますか？", isPresented: Binding(
                 get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }
             ), titleVisibility: .visible, presenting: pendingRemoval) { target in
@@ -267,6 +281,76 @@ struct AlarmListView: View {
                 Text(String(format: "%02d:%02d   %@",target.hour,target.minute,target.label))
             }
         }
+    }
+}
+
+private struct WakeWeekReview: View {
+    @EnvironmentObject private var store: AlarmStore
+    @AppStorage("wake.rest.minutes") private var minutes = 480
+    @AppStorage("wake.rest.prep") private var prep = 20
+    @State private var offset = 0
+    private var calendar: Calendar { .autoupdatingCurrent }
+
+    private func upcoming(_ day: Date, now: Date) -> [Date] {
+        let start = max(now, calendar.startOfDay(for:day).addingTimeInterval(-1))
+        return store.alarms.filter(\.enabled).compactMap { alarm -> Date? in
+            guard let date = alarm.nextFireDate(after: alarm.weekdays.isEmpty ? now : start),
+                  date > now, calendar.isDate(date, inSameDayAs:day) else { return nil }
+            return date
+        }.sorted()
+    }
+
+    private func entry(_ day: Date, now: Date) -> some View {
+        let dates = upcoming(day, now:now)
+        let close = zip(dates, dates.dropFirst()).filter { pair in pair.1.timeIntervalSince(pair.0) < 600 }.count
+        return NavigationLink { AlarmAgendaView(selected:day) } label: {
+            VStack(alignment:.leading,spacing:6) {
+                HStack {
+                    Text(day.formatted(.dateTime.month().day().weekday())).font(.headline)
+                    Spacer()
+                    if let first = dates.first {
+                        Text(first.formatted(.dateTime.hour().minute())).font(.title2.bold().monospacedDigit())
+                    } else { Text("予定なし").foregroundStyle(.secondary) }
+                }
+                if let first = dates.first {
+                    let bed = first.addingTimeInterval(-Double(minutes)*60)
+                    let prepare = bed.addingTimeInterval(-Double(prep)*60)
+                    Text("準備 \(short(prepare, day))　就寝 \(short(bed, day))").font(.subheadline.monospacedDigit())
+                    if dates.count > 1 { Text("全\(dates.count)件　" + dates.dropFirst().prefix(4).map { $0.formatted(.dateTime.hour().minute()) }.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary) }
+                    if close > 0 { Label("10分未満の間隔が\(close)か所",systemImage:"exclamationmark.circle").font(.caption).foregroundStyle(.orange) }
+                    if prepare <= now { Text(bed <= now ? "就寝目安を過ぎています" : "就寝準備の時間です").font(.caption).foregroundStyle(IgnidoTheme.ember) }
+                }
+            }.padding(.vertical,4)
+        }
+    }
+
+    private func short(_ date:Date, _ day:Date) -> String {
+        (calendar.isDate(date,inSameDayAs:day) ? "" : "前日") + date.formatted(.dateTime.hour().minute())
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Stepper("睡眠 \(minutes/60)時間\(minutes%60)分",value:$minutes,in:60...900,step:15)
+                Stepper("就寝準備 \(prep)分",value:$prep,in:0...180,step:5)
+            } footer: { Text("各日の最初の予定から逆算します。アラームは変更されません。") }
+            Section {
+                Picker("期間",selection:$offset) {
+                    Text("今日から").tag(0)
+                    Text("7日後から").tag(7)
+                }.pickerStyle(.segmented)
+                TimelineView(.periodic(from:.now,by:60)) { context in
+                    VStack(spacing:12) {
+                        ForEach(0..<7,id:\.self) { i in
+                            if let date = calendar.date(byAdding:.day,value:offset+i,to:context.date) {
+                                entry(date,now:context.date).buttonStyle(.plain)
+                                if i < 6 { Divider() }
+                            }
+                        }
+                    }
+                }
+            }
+        }.navigationTitle("起床と就寝").navigationBarTitleDisplayMode(.inline)
     }
 }
 

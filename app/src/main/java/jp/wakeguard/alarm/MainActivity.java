@@ -162,6 +162,9 @@ public class MainActivity extends Activity {
         tomorrowAction=Ui.ghostButton(this, "");
         tomorrowAction.setOnClickListener(v->showAgenda(LocalDate.now().plusDays(1)));
         nextCard.addView(tomorrowAction,Ui.gapTop(this,6));
+        Button sleepPlan = Ui.ghostButton(this,localized("7日間の起床・就寝目安","Wake & bedtime planner","7일 기상 및 취침 계획"));
+        sleepPlan.setOnClickListener(v -> showSleepPlan(0));
+        nextCard.addView(sleepPlan,Ui.gapTop(this,4));
         HorizontalScrollView strip=new HorizontalScrollView(this);
         dayStrip=Ui.row(this);stripSignature="";
         strip.addView(dayStrip);
@@ -226,6 +229,87 @@ public class MainActivity extends Activity {
         LocalDate day = agendaReturnDay;
         agendaReturnDay = null;
         list.post(() -> showAgenda(day));
+    }
+
+    private void showSleepPlan(int offset) {
+        android.content.SharedPreferences prefs = getSharedPreferences("wake_rest_plan",MODE_PRIVATE);
+        LinearLayout body = Ui.card(this);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        AlertDialog dialog = Ui.dialogBuilder(this)
+            .setTitle(localized("起床と就寝","Wake & bedtime","기상 및 취침")).setView(scroll)
+            .setNegativeButton(android.R.string.ok,null).create();
+        LinearLayout days = new LinearLayout(this);
+        days.setOrientation(LinearLayout.VERTICAL);
+        Runnable refresh = () -> {
+            days.removeAllViews();
+            ZoneId zone = ZoneId.systemDefault();
+            DateTimeFormatter clock = DateTimeFormatter.ofPattern("HH:mm",I18n.locale(this));
+            List<AlarmStore.Entry> alarms = AlarmProfiles.all(this);
+            for(int i=0;i<7;i++) {
+                LocalDate day = LocalDate.now().plusDays(offset+i);
+                List<Long> fires = new ArrayList<>();
+                for(AlarmStore.Entry alarm:alarms) {
+                    long at=AlarmScheduler.upcomingOn(this,alarm,day);
+                    if(at>0) fires.add(at);
+                }
+                Collections.sort(fires);
+                String label=day.format(DateTimeFormatter.ofPattern("M/d EEE",I18n.locale(this)));
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(Ui.dp(this,14),Ui.dp(this,12),Ui.dp(this,14),Ui.dp(this,12));
+                row.setBackground(Ui.roundStroke(Ui.SURFACE_2,Ui.BORDER,14,this));
+                row.setOnClickListener(v->{dialog.dismiss();showAgenda(day);});
+                if(fires.isEmpty()) {
+                    row.addView(Ui.text(this,label+"    "+localized("予定なし","No alarms","알람 없음"),16,Ui.MUTED));
+                } else {
+                    ZonedDateTime first=Instant.ofEpochMilli(fires.get(0)).atZone(zone);
+                    ZonedDateTime bed=first.minusMinutes(prefs.getInt("sleep",480));
+                    ZonedDateTime prep=bed.minusMinutes(prefs.getInt("prep",20));
+                    String prev=localized("前日 ","Prev ","전날 ");
+                    row.addView(Ui.title(this,label+"    "+first.format(clock),20));
+                    row.addView(Ui.text(this,localized("準備 ","Prep ","준비 ")+(prep.toLocalDate().equals(day)?"":prev)+prep.format(clock)
+                        +"    "+localized("就寝 ","Bed ","취침 ")+(bed.toLocalDate().equals(day)?"":prev)+bed.format(clock),14,Ui.TEXT),Ui.gapTop(this,4));
+                    boolean close=false;
+                    StringBuilder other=new StringBuilder();
+                    for(int n=1;n<fires.size();n++) {
+                        if(fires.get(n)-fires.get(n-1)<600000)close=true;
+                        if(n<=4)other.append("  ").append(Instant.ofEpochMilli(fires.get(n)).atZone(zone).format(clock));
+                    }
+                    if(fires.size()>1)row.addView(Ui.text(this,agendaCount(fires.size())+other.toString(),13,Ui.MUTED));
+                    if(close)row.addView(Ui.text(this,localized("10分未満の間隔あり","Less than 10 min apart","10분 미만 간격"),13,Ui.ACCENT));
+                    if(prep.isBefore(ZonedDateTime.now()))row.addView(Ui.text(this,bed.isBefore(ZonedDateTime.now())?
+                        localized("就寝目安を過ぎています","Past bedtime","취침 시간 지남"):localized("就寝準備の時間です","Time to wind down","취침 준비 시간"),13,Ui.ACCENT));
+                }
+                days.addView(row,Ui.gapTop(this,8));
+            }
+        };
+        for(String key:new String[]{"sleep","prep"}) {
+            boolean sleep=key.equals("sleep");
+            LinearLayout adjust=Ui.row(this);
+            Button down=Ui.ghostButton(this,"−"),up=Ui.ghostButton(this,"＋");
+            TextView value=Ui.text(this,"",16,Ui.TEXT);
+            value.setGravity(Gravity.CENTER);
+            Runnable bind=()->{
+                int minutes=prefs.getInt(key,sleep?480:20);
+                value.setText((sleep?localized("睡眠 ","Sleep ","수면 "):localized("就寝準備 ","Prep ","준비 ")) + relativeText(minutes*60000L));
+                down.setEnabled(minutes>(sleep?60:0));
+                up.setEnabled(minutes<(sleep?900:180));
+            };
+            View.OnClickListener change=v->{
+                int next=prefs.getInt(key,sleep?480:20)+(v==up?1:-1)*(sleep?15:5);
+                prefs.edit().putInt(key,next).apply();
+                bind.run(); refresh.run();
+            };
+            down.setOnClickListener(change);up.setOnClickListener(change);
+            adjust.addView(down);adjust.addView(value,new LinearLayout.LayoutParams(0,-2,1));adjust.addView(up);
+            body.addView(adjust);bind.run();
+        }
+        body.addView(Ui.text(this,localized("最初の予定から逆算します。予約は変更されません。","Calculated from the first alarm. Alarms stay unchanged.","첫 알람 기준이며 예약은 변경되지 않습니다."),13,Ui.MUTED));
+        Button swap=Ui.ghostButton(this,offset==0?localized("次の7日間","Next 7 days","다음 7일"):localized("今日から","From today","오늘부터"));
+        swap.setOnClickListener(v->{dialog.dismiss();showSleepPlan(offset==0?7:0);});
+        body.addView(swap,Ui.gapTop(this,6));body.addView(days);
+        refresh.run();dialog.show();
     }
 
     private void showAgenda(LocalDate day) {
@@ -613,7 +697,11 @@ public class MainActivity extends Activity {
             allSnoozes.addView(count,new LinearLayout.LayoutParams(0,-2,1));
             Button cancelAll=Ui.ghostButton(this,I18n.tr(this,"すべて取消"));
             cancelAll.setTextColor(Ui.ACCENT_2);
-            cancelAll.setOnClickListener(v->{SnoozeScheduler.cancelAll(this);render();});
+            cancelAll.setOnClickListener(v->Ui.dialogBuilder(this)
+                .setTitle(localized("スヌーズをすべて取り消しますか？","Cancel all snoozes?","다시 알림을 모두 취소할까요?"))
+                .setMessage(localized("スヌーズ中のアラームは再度鳴りません。起床記録はつきません。","No more snooze alerts. No wake-up will be logged.","다시 울리지 않으며 기상으로 기록되지 않습니다."))
+                .setNegativeButton(android.R.string.cancel,null)
+                .setPositiveButton(localized("すべて取り消す","Cancel all","모두 취소"),(dialog,which)->{SnoozeScheduler.cancelAll(this);render();}).show());
             allSnoozes.addView(cancelAll);
             list.addView(allSnoozes);list.addView(Ui.divider(this));
         }
@@ -896,7 +984,12 @@ public class MainActivity extends Activity {
         actions.addView(awake, new LinearLayout.LayoutParams(0,-2,1));
         Button cancel = Ui.ghostButton(this, "取消");
         cancel.setTextSize(13);
-        cancel.setOnClickListener(v -> { SnoozeScheduler.cancel(this,alarm.id); render(); });
+        cancel.setOnClickListener(v -> Ui.dialogBuilder(this)
+            .setTitle(localized("スヌーズを取り消しますか？","Cancel snooze?","다시 알림을 취소할까요?"))
+            .setMessage(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("M/d HH:mm",I18n.locale(this)))+"  ·  "+
+                localized("起床記録はつきません","No wake-up will be logged","기상으로 기록되지 않습니다"))
+            .setNegativeButton(android.R.string.cancel,null)
+            .setPositiveButton(localized("取り消す","Cancel snooze","취소하기"),(d,w)->{SnoozeScheduler.cancel(this,alarm.id);render();}).show());
         LinearLayout.LayoutParams cancelParams = new LinearLayout.LayoutParams(0,-2,1);
         cancelParams.setMarginStart(Ui.dp(this,6));
         actions.addView(cancel, cancelParams);

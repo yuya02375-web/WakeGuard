@@ -150,6 +150,69 @@ function dateDay(day) {
   return Number(day.slice(-2));
 }
 
+function weeklyPrescription(program, rows) {
+  const regions = new Map();
+  let sets = 0, meters = 0, seconds = 0, runs = 0;
+  const lines = rows.filter(row => row.inCourse && row.slot).map(row => {
+    let description;
+    if (row.kind === "run") {
+      const run = row.slot.run ?? {};
+      meters += run.goalMeters || 0;
+      seconds += run.goalSeconds || (run.intervalPlan?.rounds ?? 0) * (run.intervalPlan?.steps ?? []).reduce((n, step) => n + step.seconds, 0);
+      runs++;
+      description = describeCourseRun(run);
+    } else {
+      const snapshot = C.slotProgress(program,row.slot,data.workouts,data.runs,planDraftSnapshot());
+      const items = snapshot.planned.length ? snapshot.planned :
+        C.programSession(program,row.slot,{},data.workouts,new Date(row.day+"T12:00:00")).items;
+      const names = new Set();
+      for (const item of items) {
+        const exercise = T.catalog[item.id];
+        if (!exercise || exercise.mobility) continue;
+        const key = C.regionNames[exercise.region] ?? exercise.group;
+        names.add(key);
+        const group = regions.get(key) ?? { count:0, days:[] };
+        group.count += item.sets;
+        sets += item.sets;
+        if (!group.days.includes(row.day)) group.days.push(row.day);
+        regions.set(key, group);
+      }
+      description = [...names].join("・") || "メニューを確認";
+    }
+    return `<button type="button" data-action="plan-day" data-day="${row.day}"><span>${displayDay(row.day)}　${dayTypes[row.kind]}</span>
+      <small>${escape(description)}</small></button>`;
+  });
+  if (!lines.length) return "";
+  const entries = [...regions].sort((a,b) => b[1].count - a[1].count);
+  const max = entries[0]?.[1].count || 1;
+  return `<details class="week-prescription"><summary>週の配分　${[sets && sets+"セット",runs && "ラン"+runs+"日"].filter(Boolean).join(" · ")}</summary>
+    <p class="form-note">予定の本番セットを主な部位で集計。日付からメニューを開けます。</p>
+    ${entries.map(([name, group]) => {
+      const adjacent = group.days.some((day,i) => i && C.offset(group.days[i-1],1) === day);
+      return `<div class="weekly-muscle"><span>${escape(name)}</span><progress aria-label="${escape(name)}" max="${max}" value="${group.count}"></progress>
+        <strong>${group.count}セット</strong>${adjacent ? "<small>連日の予定あり</small>" : ""}</div>`;
+    }).join("")}
+    ${meters || seconds ? `<p>ランの目標合計　${[meters && number(meters/1000,3)+" km",seconds && R.formatTime(seconds)].filter(Boolean).join(" · ")}</p>` : ""}
+    <div class="plan-transfer">${lines.join("")}</div></details>`;
+}
+
+function chooseCopyDay({day}) {
+  const program = currentProgram();
+  if (!program || !program.slots.some(slot => slot.day === day && !slot.skipped)) return;
+  const today = T.localDate();
+  const options = [];
+  for (let start = today < program.startDay ? program.startDay : today; start <= C.programEnd(program); start = C.offset(start,7)) {
+    for (const row of orderedWeek(program,start)) {
+      if (row.day === day || !row.editable || row.locked) continue;
+      options.push(`<button type="button" data-action="prepare-day-copy" data-day="${row.day}" data-origin="${day}">
+        <span>${displayDay(row.day)}</span><small>${row.slot ? dayTypes[row.kind]+"を置き換え" : "予定なし"}</small></button>`);
+    }
+  }
+  openDialog("コピー先を選ぶ",`<p>${displayDay(day)}の内容を編集画面で確認してから保存します。元の予定は残ります。</p>
+    <div class="plan-transfer">${options.join("") || "<p>固定・記録済みの日を除くと、コピーできる日がありません。</p>"}</div>
+    ${button("戻る","close",{kind:"ghost"})}`);
+}
+
 function weekPlanView() {
   const program = currentProgram();
   if (!program) return `${titleBlock("予定", "")}
@@ -186,6 +249,7 @@ function weekPlanView() {
       <span>今週の予定 <strong>${finished}／${scheduled.length}日完了</strong></span>
       <progress value="${finished}" max="${scheduled.length}" aria-label="今週に完了した運動日"></progress></section>` : ""}
     ${row ? planDayDetails(program, row, today) : ""}
+    ${weeklyPrescription(program,rows)}
     ${courseFollowUp(program, today)}
     ${courseChangeHistory(program, today)}
     <div class="action-row page-end">${button("新しいプランを作る", "coach-setup", { kind: "ghost", glyph: "add" })}</div>`;
@@ -210,6 +274,7 @@ function planDayDetails(program, { day, slot, kind, locked, status, changes = []
     ${isRun ? `<p class="form-note">${describeCourseRun(slot?.run)}</p>` : ""}
     ${changes.length ? `<div class="plan-reasons" aria-label="変更理由">${adaptationRows(changes)}</div>` : ""}
     <div class="action-row page-end">
+      ${slot ? button("別の日にコピー","copy-plan-day",{kind:"ghost",extra:`data-day="${day}"`}) : ""}
       ${isToday && slot && editable ? button(isRun ? "ランの準備" : "今日のメニューを開始", "start-plan", { kind: "primary", glyph: "play" }) : ""}
       ${canResume ? button(status === "unknown" ? "残りを確認" : "残りを再開", "start-plan", { kind: "primary", glyph: "play" }) : ""}
       ${records.length === 1 ? button("保存済みの記録", "record", { extra: `data-type="${isRun ? "run" : "workout"}" data-id="${escape(records[0].id)}"` }) :
@@ -367,13 +432,15 @@ function planItemInput(item, available) {
   </fieldset>`;
 }
 
-function editPlanDay(day) {
+function editPlanDay(day, origin = null) {
   const program = currentProgram();
   const row = program && orderedWeek(program, weekAnchor(day)).find(value => value.day === day);
   if (!row || day < T.localDate() || ["recorded", "draft", "partial", "unknown"].includes(row.status)) return;
-  const { slot } = row;
-  const kind = row.kind ?? slot?.kind ?? (slot ? "strength" : "rest");
-  const base = slot && kind === "strength" ? C.programSession(program, slot, {}, data.workouts, new Date(`${day}T12:00:00`)) : todayPlan();
+  const source = origin ? orderedWeek(program,weekAnchor(origin)).find(value => value.day === origin) : row;
+  if (origin && (!source?.slot || row.locked || !row.editable || day === origin)) return;
+  const { slot,kind } = source;
+  const base = slot && kind === "strength" ? C.programSession(program, slot, {}, data.workouts, new Date(`${source.day}T12:00:00`)) : todayPlan();
+  if (origin) closeDialog();
   const run = slot?.run;
   const steps = run?.intervalPlan?.steps ?? [];
   const values = { kind, locked: Boolean(row.locked), items: (base.items ?? []).map(item => ({ id: item.id, sets: String(item.sets),
@@ -381,7 +448,7 @@ function editPlanDay(day) {
     km: run?.goalMeters ? String(run.goalMeters / 1000) : "", minutes: run?.goalSeconds ? String(run.goalSeconds / 60) : "",
     pace: run?.goalPaceSeconds ? R.formatTime(run.goalPaceSeconds) : "", rounds: String(run?.intervalPlan?.rounds ?? 1),
     steps: steps.map(step => ({ type: step.type, seconds: String(step.seconds) })) };
-  planDayEditor = { day, returnTo: view === "today" ? "today" : "plans", values, initial: JSON.stringify(values) };
+  planDayEditor = { day, returnTo: view === "today" ? "today" : "plans", values, origin, initial: origin ? null : JSON.stringify(values) };
   go("plan-day-edit");
 }
 
@@ -390,7 +457,7 @@ function planDayEditorView() {
   const { day, values } = planDayEditor;
   const available = C.availableExercises(currentProgram() ?? coachProfile());
   return `<div class="work-screen-head">${button("戻る", "plan-editor-back", { kind: "ghost" })}</div>
-    ${titleBlock(`${displayDay(day)}の予定を編集`, "")}
+    ${titleBlock(`${displayDay(day)}の予定を編集`, planDayEditor.origin ? displayDay(planDayEditor.origin)+"からコピー · 保存するとこの日の予定を置き換えます" : "")}
     <form class="home33-day-form" data-form="plan-day-editor" data-day="${day}" novalidate>
     <div class="home33-type-row">${select("kind", "運動", dayTypes, values.kind)}
     <label class="check-line"><input type="checkbox" name="locked" ${values.locked ? "checked" : ""}>この日を固定する</label></div>
@@ -1137,6 +1204,8 @@ const experienceActions = {
   "body-measurement": bodyMeasurement,
   "plan-day": ({ day }) => { if (T.localDate(day) === day) { selectedPlanDay = day; paint(); } },
   "undo-course-change": ({ key }) => undoCourseChange(key),
+  "copy-plan-day": chooseCopyDay,
+  "prepare-day-copy": ({day,origin}) => editPlanDay(day, origin),
   "edit-plan-day": ({ day }) => editPlanDay(day),
   "plan-editor-back": handlePlanDayBack,
   "pick-course-exercise": ({ purpose }, control) => showPlanExercisePicker(purpose, control),

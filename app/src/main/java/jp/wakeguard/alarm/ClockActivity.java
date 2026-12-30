@@ -348,6 +348,72 @@ public class ClockActivity extends Activity {
 
     private boolean worldOverview(){return p().getBoolean("world_overview_v201",true);}
 
+    private Button timePlannerButton() {
+        String label=lapLanguage("時差を調べる","Compare local times","시차 비교");
+        Button open=Ui.ghostButton(this,label);
+        open.setOnClickListener(v->{
+            LinearLayout content=Ui.card(this);
+            ScrollView scroller=new ScrollView(this);
+            scroller.addView(content);
+            LinearLayout controls=Ui.row(this),nav=Ui.row(this);
+            Button date=Ui.ghostButton(this,""),time=Ui.ghostButton(this,"");
+            Button prev=Ui.ghostButton(this,"−1h"),now=Ui.ghostButton(this,lapLanguage("今","Now","지금")),next=Ui.ghostButton(this,"+1h");
+            for(Button b:new Button[]{date,time})controls.addView(b,new LinearLayout.LayoutParams(0,-2,1));
+            for(Button b:new Button[]{prev,now,next})nav.addView(b,new LinearLayout.LayoutParams(0,-2,1));
+            TextView reference=Ui.text(this,"",14,Ui.MUTED);
+            content.addView(reference);content.addView(controls);content.addView(nav);
+            content.addView(Ui.text(this,lapLanguage("都市を選ぶと基準が変わります","Choose a city as the reference","기준 도시를 선택하세요"),13,Ui.MUTED),Ui.gapTop(this,8));
+            LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);
+            content.addView(list);
+            ZonedDateTime[] at={ZonedDateTime.now().withSecond(0).withNano(0)};
+            LinkedHashSet<String> zones=new LinkedHashSet<>();
+            zones.add(ZoneId.systemDefault().getId());zones.addAll(loadZones());
+            StringBuilder share=new StringBuilder();
+            Runnable refresh=new Runnable(){
+                public void run(){
+                    ZonedDateTime base=at[0];
+                    list.removeAllViews();share.setLength(0);
+                    reference.setText(base.getZone().getId());
+                    date.setText(base.format(DateTimeFormatter.ofPattern("yyyy/M/d",I18n.locale(ClockActivity.this))));
+                    time.setText(base.format(DateTimeFormatter.ofPattern("HH:mm",I18n.locale(ClockActivity.this))));
+                    for(String id:zones){
+                        ZoneId zone;
+                        try{zone=ZoneId.of(id);}catch(DateTimeException invalid){continue;}
+                        ZonedDateTime local=base.withZoneSameInstant(zone);
+                        int delta=(local.getOffset().getTotalSeconds()-base.getOffset().getTotalSeconds())/60;
+                        String name=WorldCityCatalog.savedWorldLabel(ClockActivity.this,id,friendlyZoneName(id));
+                        String stamp=local.format(DateTimeFormatter.ofPattern(p().getBoolean(KEY_24H,true)?"M/d EEE  HH:mm":"M/d EEE  h:mm a",I18n.locale(ClockActivity.this)));
+                        String diff=delta==0?"":String.format(java.util.Locale.ROOT,"   %s%d:%02d",delta<0?"−":"+",Math.abs(delta)/60,Math.abs(delta)%60);
+                        share.append(name).append("  ").append(stamp).append("\n");
+                        TextView row=Ui.text(ClockActivity.this,(zone.equals(base.getZone())?"✓  ":"")+name+diff+"\n"+stamp,17,Ui.TEXT);
+                        int pad=Ui.dp(ClockActivity.this,12);
+                        row.setPadding(pad,pad,pad,pad);
+                        row.setBackground(Ui.roundStroke(Ui.SURFACE_2,zone.equals(base.getZone())?Ui.ACCENT:Ui.BORDER,14,ClockActivity.this));
+                        row.setOnClickListener(view->{at[0]=local;this.run();});
+                        list.addView(row,Ui.gapTop(ClockActivity.this,6));
+                    }
+                }
+            };
+            prev.setOnClickListener(x->{at[0]=at[0].minusHours(1);refresh.run();});
+            next.setOnClickListener(x->{at[0]=at[0].plusHours(1);refresh.run();});
+            now.setOnClickListener(x->{at[0]=ZonedDateTime.now(at[0].getZone()).withSecond(0).withNano(0);refresh.run();});
+            date.setOnClickListener(x->new DatePickerDialog(this,(picker,y,m,d)->{
+                at[0]=ZonedDateTime.of(LocalDate.of(y,m+1,d),at[0].toLocalTime(),at[0].getZone());refresh.run();
+            },at[0].getYear(),at[0].getMonthValue()-1,at[0].getDayOfMonth()).show());
+            time.setOnClickListener(x->new TimePickerDialog(this,(picker,h,m)->{
+                at[0]=at[0].withHour(h).withMinute(m);refresh.run();
+            },at[0].getHour(),at[0].getMinute(),p().getBoolean(KEY_24H,true)).show());
+            refresh.run();
+            Ui.dialogBuilder(this).setTitle(label).setView(scroller).setNegativeButton(android.R.string.cancel,null)
+                .setPositiveButton(lapLanguage("共有","Share","공유"),(d,w)->{
+                    android.content.Intent send=new android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(android.content.Intent.EXTRA_TEXT,share.toString());
+                    startActivity(android.content.Intent.createChooser(send,label));
+                }).show();
+        });
+        return open;
+    }
+
     private void buildWorldClock() {
         if(worldOverview()){
             if(stickyWorld!=null)stickyWorld.setVisibility(View.GONE);
@@ -358,6 +424,7 @@ public class ClockActivity extends Activity {
         if(stickyWorld!=null)stickyWorld.setVisibility(View.VISIBLE);
         body.setPadding(Ui.dp(this,22),Ui.dp(this,6),Ui.dp(this,22),Ui.dp(this,36));
         buildStickyWorldHeader();
+        body.addView(timePlannerButton(),Ui.gapTop(this,4));
 
         LinearLayout setting=Ui.row(this);
         setting.setPadding(0,Ui.dp(this,8),0,Ui.dp(this,8));
@@ -389,6 +456,7 @@ public class ClockActivity extends Activity {
         overviewLocalDate.setTextColor(Ui.HERO_TEXT);
         localCard.addView(overviewLocalDate,Ui.gapTop(this,3));
         body.addView(localCard,Ui.cardParams(this));
+        body.addView(timePlannerButton(),Ui.gapTop(this,4));
         TextView citiesHeader=Ui.sectionHeader(this,"登録した都市");
         citiesHeader.setPadding(Ui.dp(this,8),Ui.dp(this,8),0,Ui.dp(this,12));
         body.addView(citiesHeader);

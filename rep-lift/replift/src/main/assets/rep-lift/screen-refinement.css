@@ -373,3 +373,18 @@ button.week-day {
 .home-load summary{font-size:1rem;font-weight:700;padding:16px 0;color:var(--text)}
 .home-load .load-board{border-top:0;padding-top:0}
 .history-totals dd{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+
+.week-prescription,#lap-tracker{padding:12px 0;border-block:1px solid var(--border);font-variant-numeric:tabular-nums;margin-block:12px}
+.week-prescription summary,#lap-tracker summary{font-weight:700;cursor:pointer;padding:10px 0;color:var(--text)}
+.weekly-muscle{display:grid;grid-template-columns:minmax(4em,auto) minmax(30px,1fr) auto;gap:4px 12px;align-items:center;margin:12px 0}
+.weekly-muscle progress{width:100%;height:9px;accent-color:var(--accent)}
+.weekly-muscle small{grid-column:1/-1;color:var(--muted)}
+.plan-transfer{display:grid;margin:12px 0;max-height:45vh;overflow:auto;overscroll-behavior:contain}
+.plan-transfer button{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px 12px;padding:13px 4px;min-height:48px;text-align:start;border:0;border-radius:0;border-bottom:1px solid var(--border);background:none;color:var(--text);font:inherit}
+.plan-transfer button:active,.plan-transfer button:focus-visible{color:var(--accent)}
+.plan-transfer small{color:var(--muted);overflow-wrap:anywhere}
+.strength-set-row .matched-set{color:var(--accent);font-variant-numeric:tabular-nums}
+#lap-running{font-size:1.13rem}
+#lap-stack{margin:0;padding:0;max-height:11rem;overflow:auto}
+#lap-stack li{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--border);font-size:.9rem}
+#lap-stack strong{color:var(--accent)}

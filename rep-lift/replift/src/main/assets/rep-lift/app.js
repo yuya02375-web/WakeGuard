@@ -1209,7 +1209,7 @@ function sessionView() {
   const canUseCamera = nativeApp?.supportsCameraRepCount?.(ex.id);
   const setNumber = Math.min(item.sets, workSetCount(groups) + 1);
   const previousWorking = groups.findLast(T.workingSet);
-  const pastSet = !resting && !draft.elapsedStart && input.setKind !== "warmup" && !previousWorking ? reusablePriorSet(draft, ex) : null;
+  const pastSet = !resting && !draft.elapsedStart && input.setKind !== "warmup" ? reusablePriorSet(draft, ex) : null;
   const canDefer = draft.items.some((row, index) => index !== draft.index && !draft.skippedGroups?.includes(index) && workSetCount(draft.sets[index]) < row.sets);
   const target = sessionTarget(input, item, ex);
   const hand = data.handedness === "left" ? "left" : "right";
@@ -1297,7 +1297,7 @@ function sessionView() {
          ${ex.load && ex.devices?.includes("barbell") && !draft.elapsedStart ? button("プレートの組み方","plate-guide",{kind:"ghost"}) : ""}
          ${previousWorking && !draft.elapsedStart ? button("前セットと同じ値を入力", "copy-last-set", { kind: "ghost" }) : ""}
          ${pastSet ? button(`<strong>前回の${pastSet.ordinal}セット目を入力</strong><small>${escape(setValue(ex, pastSet.set))} · ${displayDay(T.activityDay(pastSet.entry))}</small>`,
-           "copy-prior-set", { kind: "ghost", extra: `data-key="${escape(setCommitKey(draft))}"` }) : ""}
+           "copy-prior-set", { kind: "ghost", extra: `data-key="${escape(setCommitKey(draft))}" data-signature="${escape(priorSetSignature(pastSet))}"` }) : ""}
         </div>
         ${reference}
         ${!alternatingMode(draft) && !input.elapsedStart ? `<div class="set-tools">${button("休憩 " + formatSetTime(exerciseRest(draft)),"rest-picker",{kind:"ghost"})}${priorMemo(draft,ex)}</div>` : ""}
@@ -1439,11 +1439,27 @@ function setLog(draft) {
   const rows = draft.items.flatMap((entry, group) => (draft.sets[group] ?? []).map((set, index) => ({
     entry, group, set, index, workIndex: workSetCount(draft.sets[group].slice(0, index + 1)),
   }))).sort((a, b) => (a.set.order ?? 0) - (b.set.order ?? 0));
+  const priorSets = new Map(), counts = new Map();
   return `<ol class="set-log strength-set-log">${rows.map(({ entry, group, set, index, workIndex }) => {
     const ex = T.catalog[entry.id];
     const label = set.kind === "warmup" ? "ウォームアップ" : `${workIndex}セット目`;
+    const key = ex.id + ":" + (ex.load ? set.weight ?? 0 : 0);
+    const ordinal = counts.get(key) ?? 0;
+    let prior;
+    if (T.workingSet(set) && !ex.mobility) {
+      if (!priorSets.has(key)) priorSets.set(key, previousWorkoutSets(ex,set.weight ?? 0,draft.id));
+      prior = priorSets.get(key)[ordinal];
+      counts.set(key,ordinal + 1);
+    }
+    const compare = (value,old) => {
+      const diff = value-old;
+      return diff === 0 ? "同じ" : (diff > 0 ? "+" : "−")+number(Math.abs(diff))+unit(ex);
+    };
+    const delta = !prior ? "" : usesSides(ex) ? "左 "+compare(set.left,prior.left)+"・右 "+compare(set.right,prior.right) :
+      ex.unit === "sec" ? compare(set.seconds,prior.seconds) : compare(set.reps,prior.reps);
     return `<li class="strength-set-row" data-set-kind="${set.kind === "warmup" ? "warmup" : "work"}">
       <span class="record-content"><strong>${escape(ex.name)}</strong><small>${label} · ${setValue(ex, set)}</small>
+        ${prior ? `<small class="matched-set">前回の同条件 ${ordinal+1}本目　${escape(setSummary(ex,prior))} · ${delta}</small>` : ""}
         ${set.effort ? `<small>${escape(effortNames[set.effort] ?? "")}</small>` : ""}
         ${set.note ? `<small>${escape(set.note)}</small>` : ""}</span>
       ${button("修正", "edit-set", { kind: "ghost", extra: `data-group="${group}" data-index="${index}" aria-label="${escape(ex.name)}の${label}を修正"` })}</li>`;
@@ -1646,16 +1662,29 @@ function previousWorkoutSets(ex, weight, excludeId) {
   return latestWorkoutSetReference(ex, excludeId, matchesLoad)?.sets.filter(matchesLoad) ?? [];
 }
 
+function priorSetSignature({entry,set,ordinal}) {
+  return JSON.stringify([entry.id,ordinal,set.weight,set.reps,set.seconds,set.left,set.right]);
+}
+
 function reusablePriorSet(draft, ex) {
   const eligible = set => {
     const sides = usesSides(ex) ? { left: set.left, right: set.right } : null;
     const count = sides ? sides.left + sides.right : ex.unit === "sec" ? set.seconds : set.reps;
     return Boolean(validatedSet(ex, count, set.weight ?? 0, sides, () => {}));
   };
-  const reference = latestWorkoutSetReference(ex, draft.id, eligible);
-  if (!reference) return null;
-  const index = reference.sets.findIndex(eligible);
-  return { entry: reference.entry, set: reference.sets[index], ordinal: index + 1 };
+  const weight = draft.weight ?? 0;
+  const matches = set => !ex.load || (set.weight ?? 0) === weight;
+  const group = currentGroup(draft).filter(T.workingSet);
+  const index = group.filter(matches).length;
+  const reference = latestWorkoutSetReference(ex,draft.id,set => matches(set) && eligible(set));
+  if (!reference && !group.length) {
+    const fallback = latestWorkoutSetReference(ex,draft.id,eligible);
+    if (!fallback) return null;
+    const ordinal = fallback.sets.findIndex(eligible);
+    return { entry:fallback.entry, set:fallback.sets[ordinal], ordinal:ordinal+1 };
+  }
+  const set = reference?.sets.filter(matches)[index];
+  return set && eligible(set) ? { entry:reference.entry, set, ordinal:index+1 } : null;
 }
 
 function sessionTarget(draft, item, exercise) {
@@ -1677,14 +1706,16 @@ function copyLastWorkoutSet() {
   return copyWorkoutSetValues(set, draft.weight);
 }
 
-async function copyPriorWorkoutSet({ key }) {
+async function copyPriorWorkoutSet({ key, signature }) {
   const draft = activeDraft();
   if (!draft || key !== setCommitKey(draft) || draft.setKind === "warmup" || draft.elapsedStart || draft.reviewing ||
-      pendingWorkoutSet || pendingWorkoutSave || switchingWorkout || (draft.restUntil ?? 0) > Date.now() ||
-      currentGroup(draft).some(T.workingSet)) return;
+      pendingWorkoutSet || pendingWorkoutSave || switchingWorkout || (draft.restUntil ?? 0) > Date.now()) return;
   const ex = T.catalog[currentItem(draft).id];
   const reference = reusablePriorSet(draft, ex);
-  if (!reference) return;
+  if (!reference || signature !== priorSetSignature(reference)) {
+    paint();
+    return notify("重量が変わりました。前回のセットを再確認してください。");
+  }
   if (await copyWorkoutSetValues(reference.set, 0)) announceWorkout(`${setValue(ex, reference.set)}を入力しました。`);
 }
 
@@ -2546,6 +2577,10 @@ function runView() {
     <div class="run-live-time"><span id="run-focus-label">${metric.label}</span><div class="run-metric-number"><strong id="run-focus-value">${metric.value}</strong><small id="run-focus-unit" ${metric.unit ? "" : "hidden"}>${metric.unit}</small></div></div>
     ${runState.interval ? runIntervalPanel() : ""}
     <p id="run-prediction" class="run-prediction" hidden></p>
+    <section id="lap-tracker" hidden>
+      <strong id="lap-running"></strong>
+      <details><summary>区間ごとの記録</summary><ol id="lap-stack"></ol></details>
+    </section>
     <div class="run-live-values">
       <div ${metric.showElapsed ? "" : "hidden"}><span>経過時間</span><strong id="run-time">00:00</strong></div>
       <div><span>距離</span><strong id="run-distance">0.00</strong><small> km</small></div>
@@ -2647,6 +2682,29 @@ function updateRun() {
   if (!split.hidden) split.querySelector("strong").textContent = R.formatPace(runState.splitPaceSeconds);
   const manualLap = $("#run-manual-lap");
   const laps = runState.manualLaps ?? [];
+  const panel = $("#lap-tracker");
+  if (panel) {
+    panel.hidden = !laps.length;
+    if (laps.length) {
+      const [start, distance] = laps.at(-1);
+      const elapsed = Math.max(0,runState.seconds-start);
+      const meters = Math.max(0,runState.distanceMeters-distance);
+      const live = runState.phase !== "finished";
+      write($("#lap-running"), (live ? "計測中 " + (laps.length+1) + "本目　" : "最終区間　") + R.formatTime(elapsed) +
+        (meters && !lostGps ? "　"+number(meters)+" m" : ""));
+      const fingerprint = JSON.stringify(laps);
+      if (panel.dataset.laps !== fingerprint) {
+        panel.dataset.laps = fingerprint;
+        $("#lap-stack").innerHTML = laps.map(([at,total],i) => {
+          const seconds = at-(laps[i-1]?.[0] ?? 0);
+          const length = total-(laps[i-1]?.[1] ?? 0);
+          return `<li><span>${i+1}本目</span><strong>${R.formatTime(seconds)}</strong>
+            <span>${length>0 ? number(length)+" m" : "—"}</span>
+            <span>${length>=50 && seconds>0 ? R.formatPace(1000*seconds/length)+"/km" : "—"}</span></li>`;
+        }).reverse().join("");
+      }
+    }
+  }
   manualLap.hidden = !laps.length;
   if (laps.length) {
     const details = manualLap.querySelector("strong");

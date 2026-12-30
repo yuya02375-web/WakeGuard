@@ -298,6 +298,22 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
         speaker.speak(phrase)
     }
 
+    private var recentPace: Int? {
+        guard phase == "running", state["gps"] as? String == "active", let last = segments.last,
+              last[4] == span, Int(elapsed * 1000) - last[1] < 15000 else { return nil }
+        let threshold = last[3] - 300000
+        let start = state["stepStart"] as? Int ?? 0
+        for row in segments.reversed() {
+            if row[4] != span || row[0] < start { return nil }
+            if row[2] <= threshold && row[3] > row[2] {
+                let fraction = Double(threshold - row[2]) / Double(row[3] - row[2])
+                let duration = Double(last[1] - row[0]) - Double(row[1] - row[0]) * fraction
+                return max(1,Int((duration/300).rounded()))
+            }
+        }
+        return nil
+    }
+
     private func guide() {
         guard phase == "running" else { return }
         let seconds = Int(elapsed)
@@ -321,6 +337,7 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
             }
             if index != (state["lastStep"] as? Int ?? 0) {
                 state["lastStep"] = index
+                state["stepStart"] = Int(elapsed * 1000)
                 cue(message)
             }
         }
@@ -336,11 +353,11 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
               ["500m","1km","target"].contains(mode), distance >= 100 else { return }
         let pace = Int((elapsed * 1000 / distance).rounded())
         if mode == "target" {
-            guard let target = state["goalPaceSeconds"] as? Int, target > 0,
+            guard let recent = recentPace, let target = state["goalPaceSeconds"] as? Int, target > 0,
                   seconds - (state["lastPaceTip"] as? Int ?? 0) >= 60 else { return }
             state["lastPaceTip"] = seconds
-            let diff = pace - target
-            if abs(diff) >= 10 { cue("平均ペースは目標より1キロあたり\(abs(diff))秒" + (diff > 0 ? "遅めです" : "速めです"),pace:true) }
+            let diff = recent - target
+            if abs(diff) >= 10 { cue("直近300メートルは目標より1キロあたり\(abs(diff))秒" + (diff > 0 ? "遅めです" : "速めです"),pace:true) }
         } else {
             let unit = mode == "500m" ? 500 : 1000
             let marker = Int(distance) / unit
@@ -372,6 +389,7 @@ final class BackgroundRun: NSObject, @preconcurrency CLLocationManagerDelegate {
                 "segments":segments, "gaps":allGaps, "truncated":state["proofTruncated"] as? Bool ?? false]
             result["runEvidence"] = proof
         }
+        if let recent = recentPace { result["recentPaceSeconds"] = recent }
         result["foreground"] = UIApplication.shared.applicationState == .active
         return result
     }
